@@ -1,15 +1,18 @@
 //! The engine: maps, programs and links, through `bpf(2)`.
 //!
 //! No libbpf: the commands used are `BPF_MAP_CREATE`, the `BPF_MAP_*_ELEM`
-//! family, `BPF_PROG_LOAD` and `BPF_LINK_CREATE` (with
+//! family and `BPF_MAP_GET_NEXT_KEY`, `BPF_PROG_LOAD`, `BPF_LINK_CREATE` (with
 //! `BPF_RAW_TRACEPOINT_OPEN` as the fallback on a kernel that has no LSM link
-//! type), each with an attribute buffer laid out as in `linux/bpf.h`.
+//! type), and `BPF_OBJ_PIN`, `BPF_OBJ_GET` and `BPF_OBJ_GET_INFO_BY_FD` for a
+//! pinned engine, each with an attribute buffer laid out as in `linux/bpf.h`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use crate::insn::{self, Insn};
 use crate::rules::{self, Merged};
@@ -20,7 +23,11 @@ const BPF_MAP_CREATE: u32 = 0;
 const BPF_MAP_LOOKUP_ELEM: u32 = 1;
 const BPF_MAP_UPDATE_ELEM: u32 = 2;
 const BPF_MAP_DELETE_ELEM: u32 = 3;
+const BPF_MAP_GET_NEXT_KEY: u32 = 4;
 const BPF_PROG_LOAD: u32 = 5;
+const BPF_OBJ_PIN: u32 = 6;
+const BPF_OBJ_GET: u32 = 7;
+const BPF_OBJ_GET_INFO_BY_FD: u32 = 15;
 const BPF_RAW_TRACEPOINT_OPEN: u32 = 17;
 const BPF_LINK_CREATE: u32 = 28;
 
@@ -40,6 +47,13 @@ const LOG_TAIL: usize = 2048;
 const MAX_EXEMPT: u32 = 1024;
 /// Distinct `(hook, scope)` keys: one rule each, at most `MAX_RULES` of them.
 const MAX_KEYS: u32 = rules::MAX_RULES as u32;
+/// `statfs.f_type` of a bpffs mount.
+const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
+/// Names in a pinned engine's directory.
+const PIN_RULES: &str = "rules";
+const PIN_EXEMPT: &str = "exempt";
+/// bpffs refuses a name with a `.` in it (`bpf_lookup`).
+const PIN_LINK: &str = "link_";
 
 /// An attribute buffer for `bpf(2)`, zeroed, 8-byte aligned as the kernel's
 /// `union bpf_attr` is. Fields are written at the offsets of `linux/bpf.h`.
@@ -132,6 +146,113 @@ fn map_delete(map: &OwnedFd, key: &[u8]) -> io::Result<()> {
     let mut a = Attr::new();
     a.u32(0, map.as_raw_fd() as u32).u64(8, key.as_ptr() as u64);
     sys(BPF_MAP_DELETE_ELEM, &mut a).map(drop)
+}
+
+/// The key after `key` in a hash map, or the first with `None`; `None` back
+/// at the end.
+fn map_next_key(map: &OwnedFd, key: Option<&[u8]>, next: &mut [u8]) -> io::Result<bool> {
+    let mut a = Attr::new();
+    a.u32(0, map.as_raw_fd() as u32)
+        .u64(8, key.map_or(0, |k| k.as_ptr() as u64))
+        .u64(16, next.as_mut_ptr() as u64);
+    match sys(BPF_MAP_GET_NEXT_KEY, &mut a) {
+        Ok(_) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Every key in a hash map. Keys deleted or added while it runs may be
+/// missed; the engine only walks maps no program changes the keys of.
+fn map_keys<const N: usize>(map: &OwnedFd) -> io::Result<Vec<[u8; N]>> {
+    let mut keys = Vec::new();
+    let mut next = [0u8; N];
+    let mut at: Option<[u8; N]> = None;
+    while map_next_key(map, at.as_ref().map(|k| &k[..]), &mut next)? {
+        keys.push(next);
+        at = Some(next);
+        if keys.len() > MAX_KEYS as usize + MAX_EXEMPT as usize {
+            return Err(io::Error::other("a map that does not end"));
+        }
+    }
+    Ok(keys)
+}
+
+fn c_path(path: &Path) -> Result<CString, String> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("{}: a path with a NUL in it", path.display()))
+}
+
+fn obj_pin(fd: &OwnedFd, path: &Path) -> Result<(), String> {
+    let name = c_path(path)?;
+    let mut a = Attr::new();
+    a.u64(0, name.as_ptr() as u64).u32(8, fd.as_raw_fd() as u32);
+    sys(BPF_OBJ_PIN, &mut a)
+        .map(drop)
+        .map_err(|e| describe(&format!("pinning {}", path.display()), &e))
+}
+
+fn obj_get(path: &Path) -> Result<OwnedFd, String> {
+    let name = c_path(path)?;
+    let mut a = Attr::new();
+    a.u64(0, name.as_ptr() as u64);
+    sys(BPF_OBJ_GET, &mut a)
+        .map(fd_of)
+        .map_err(|e| describe(&format!("opening {}", path.display()), &e))
+}
+
+/// `(key_size, value_size)` of a map, from `struct bpf_map_info`.
+fn map_sizes(map: &OwnedFd) -> Result<(u32, u32), String> {
+    let mut info = [0u8; 80];
+    let mut a = Attr::new();
+    a.u32(0, map.as_raw_fd() as u32)
+        .u32(4, info.len() as u32)
+        .u64(8, info.as_mut_ptr() as u64);
+    sys(BPF_OBJ_GET_INFO_BY_FD, &mut a).map_err(|e| describe("reading a map's shape", &e))?;
+    let word = |at: usize| u32::from_ne_bytes(info[at..at + 4].try_into().expect("4 bytes"));
+    Ok((word(8), word(12)))
+}
+
+/// Whether `path` is on a bpffs mount, where objects can be pinned.
+fn on_bpffs(path: &Path) -> Result<bool, String> {
+    let name = c_path(path)?;
+    // SAFETY: statfs is plain data, for which all-zero bytes are a value.
+    let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is NUL-terminated and `buf` is a statfs the call writes
+    // into and nothing else holds.
+    let r = unsafe { libc::statfs(name.as_ptr(), &mut buf) };
+    if r != 0 {
+        return Err(format!(
+            "{}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    #[allow(clippy::unnecessary_cast)] // f_type is i64 on some targets, u32 on others
+    Ok(buf.f_type as i64 == BPF_FS_MAGIC)
+}
+
+fn clock_ns(clock: libc::clockid_t) -> u64 {
+    // SAFETY: timespec is plain data, for which all-zero bytes are a value.
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `ts` is a timespec the call writes into; the clocks passed here
+    // always exist, so it cannot fail.
+    unsafe { libc::clock_gettime(clock, &mut ts) };
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
+}
+
+/// Where on the kernel's boot clock the Unix second `expires_at` falls, as
+/// the program compares it (`u64::MAX`: never). A second already past is now.
+fn deadline_ns(expires_at: Option<u64>) -> u64 {
+    let Some(at) = expires_at else {
+        return u64::MAX;
+    };
+    let real = clock_ns(libc::CLOCK_REALTIME);
+    let boot = clock_ns(libc::CLOCK_BOOTTIME);
+    let target = at.saturating_mul(1_000_000_000);
+    boot.saturating_add(target.saturating_sub(real))
 }
 
 fn prog_load(insns: &[Insn], btf_id: u32, name: &str) -> Result<OwnedFd, String> {
@@ -258,18 +379,21 @@ pub fn probe() -> Result<(), String> {
         scope: Scope::Everywhere,
         errno: 1,
         enforce: false,
+        expires_at: None,
     }])
 }
 
 /// One hook's program, and the link that keeps it attached.
 struct Attached {
-    // Field order is drop order: the link goes first, which detaches.
-    _link: OwnedFd,
-    _prog: OwnedFd,
+    // Field order is drop order: the link goes first, which detaches (unless
+    // it is pinned).
+    link: OwnedFd,
+    /// `None` for a link adopted from a pin: the link holds the program.
+    _prog: Option<OwnedFd>,
 }
 
 /// The engine: two maps, and one attached program for each hook that has a
-/// rule. Dropping it detaches everything.
+/// rule. Dropping it detaches everything, unless it is pinned.
 pub struct HookEngine {
     exempt: OwnedFd,
     rules: OwnedFd,
@@ -277,8 +401,16 @@ pub struct HookEngine {
     /// `(st_dev, st_ino)` of the pid namespace tgids are given in.
     pidns: (u64, u64),
     attached: BTreeMap<usize, Attached>,
-    /// What the rules map holds: `(hook index, scope)` to `(errno, enforce)`.
+    /// What the rules map holds: `(hook index, scope)` to
+    /// `(errno, enforce, expires_at)`.
     current: Merged,
+    /// Keys adopted from a pin, whose end is not known here: the next `set`
+    /// writes them whatever they hold.
+    stale: BTreeSet<(usize, Scope)>,
+    /// The bpffs directory this engine pins in, if it does.
+    pin: Option<PathBuf>,
+    /// Whether this engine took over another's pinned maps and links.
+    adopted: bool,
 }
 
 impl std::fmt::Debug for HookEngine {
@@ -304,13 +436,38 @@ fn rule_key(index: usize, scope: Scope) -> [u8; insn::RULE_KEY] {
     k
 }
 
-fn rule_value(errno: i32, enforce: bool, monitored: u64, refused: u64) -> [u8; insn::RULE_VALUE] {
+fn rule_value(
+    errno: i32,
+    enforce: bool,
+    monitored: u64,
+    refused: u64,
+    deadline: u64,
+) -> [u8; insn::RULE_VALUE] {
     let mut v = [0u8; insn::RULE_VALUE];
     v[..4].copy_from_slice(&(errno as u32).to_ne_bytes());
     v[4..8].copy_from_slice(&u32::from(enforce).to_ne_bytes());
     v[8..16].copy_from_slice(&monitored.to_ne_bytes());
     v[16..24].copy_from_slice(&refused.to_ne_bytes());
+    let at = insn::DEADLINE_AT as usize;
+    v[at..at + 8].copy_from_slice(&deadline.to_ne_bytes());
     v
+}
+
+/// The `(hook index, scope)` a rules-map key names, if it is one of ours.
+fn key_of(k: &[u8; insn::RULE_KEY]) -> Option<(usize, Scope)> {
+    let cgroup = u64::from_ne_bytes(k[..8].try_into().expect("8 bytes"));
+    let index = u32::from_ne_bytes(k[8..12].try_into().expect("4 bytes")) as usize;
+    if index >= HOOKS.len() {
+        return None;
+    }
+    Some((
+        index,
+        if cgroup == 0 {
+            Scope::Everywhere
+        } else {
+            Scope::Cgroup(cgroup)
+        },
+    ))
 }
 
 fn counters(v: &[u8; insn::RULE_VALUE]) -> (u64, u64) {
@@ -320,8 +477,12 @@ fn counters(v: &[u8; insn::RULE_VALUE]) -> (u64, u64) {
 }
 
 impl HookEngine {
-    /// Creates the maps; attaches nothing.
+    /// Creates the maps; attaches nothing; pins nothing.
     pub fn new() -> Result<Self, String> {
+        Self::fresh(None)
+    }
+
+    fn fresh(pin: Option<PathBuf>) -> Result<Self, String> {
         let ids = lsm_ids()?;
         let ns = std::fs::metadata("/proc/self/ns/pid")
             .map_err(|e| format!("reading this process's pid namespace: {e}"))?;
@@ -332,7 +493,140 @@ impl HookEngine {
             pidns: (ns.dev(), ns.ino()),
             attached: BTreeMap::new(),
             current: Merged::new(),
+            stale: BTreeSet::new(),
+            pin,
+            adopted: false,
         })
+    }
+
+    /// An engine whose maps and links are pinned in `dir`, a directory on a
+    /// bpffs mount (made if missing), so that its rules outlive this process.
+    ///
+    /// If `dir` holds a previous engine's pins of the same shape, they are
+    /// adopted: its rules stay in force without a gap, its hooks stay
+    /// attached, and [`HookEngine::counts`] goes on from its counters. Its
+    /// exemptions are dropped, since the process they named is gone and its
+    /// tgid may be another's now: the caller exempts itself again. Each
+    /// adopted rule is rewritten by the next `set`, which also fixes its end.
+    /// Pins of another shape (an older engine) are removed, and their rules
+    /// with them, before a fresh engine pins its own.
+    ///
+    /// # Errors
+    ///
+    /// If `dir` is not on bpffs, cannot be made, or a pin cannot be opened or
+    /// made.
+    pub fn pinned(dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !on_bpffs(dir)? {
+            return Err(format!(
+                "{} is not on a bpffs mount (mount -t bpf bpf /sys/fs/bpf)",
+                dir.display()
+            ));
+        }
+        if dir.join(PIN_RULES).exists() || dir.join(PIN_EXEMPT).exists() {
+            match Self::adopt(dir) {
+                Ok(engine) => return Ok(engine),
+                Err(why) => {
+                    eprintln!(
+                        "hv2-shield-bpf: not adopting the pins in {}: {why}; removing them",
+                        dir.display()
+                    );
+                    Self::unpin_dir(dir)?;
+                }
+            }
+        } else {
+            // Links without maps are nobody's: an engine pins its maps first.
+            Self::unpin_dir(dir)?;
+        }
+        let engine = Self::fresh(Some(dir.to_path_buf()))?;
+        obj_pin(&engine.rules, &dir.join(PIN_RULES))?;
+        if let Err(e) = obj_pin(&engine.exempt, &dir.join(PIN_EXEMPT)) {
+            let _ = std::fs::remove_file(dir.join(PIN_RULES));
+            return Err(e);
+        }
+        Ok(engine)
+    }
+
+    /// Whether `dir` holds an engine's pins: rules that may be in force.
+    pub fn has_pins(dir: &Path) -> bool {
+        dir.join(PIN_RULES).exists()
+    }
+
+    /// Whether this engine took over pinned maps and links.
+    pub fn adopted(&self) -> bool {
+        self.adopted
+    }
+
+    /// Remove every pin this crate makes in `dir`: what they kept attached is
+    /// detached once nothing else holds it.
+    fn unpin_dir(dir: &Path) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == PIN_RULES || name == PIN_EXEMPT || name.starts_with(PIN_LINK) {
+                std::fs::remove_file(entry.path())
+                    .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn adopt(dir: &Path) -> Result<Self, String> {
+        let rules_fd = obj_get(&dir.join(PIN_RULES))?;
+        let exempt_fd = obj_get(&dir.join(PIN_EXEMPT))?;
+        let rules_shape = map_sizes(&rules_fd)?;
+        let exempt_shape = map_sizes(&exempt_fd)?;
+        if rules_shape != (insn::RULE_KEY as u32, insn::RULE_VALUE as u32)
+            || exempt_shape != (insn::EXEMPT_KEY as u32, 1)
+        {
+            return Err(format!(
+                "maps of another shape (rules {rules_shape:?}, exempt {exempt_shape:?})"
+            ));
+        }
+        let mut engine = Self::fresh(None)?;
+        engine.rules = rules_fd;
+        engine.exempt = exempt_fd;
+        engine.pin = Some(dir.to_path_buf());
+        engine.adopted = true;
+        // The exempt process is gone.
+        for key in map_keys::<{ insn::EXEMPT_KEY }>(&engine.exempt)
+            .map_err(|e| describe("reading the exempt map", &e))?
+        {
+            map_delete(&engine.exempt, &key)
+                .map_err(|e| describe("clearing the exempt map", &e))?;
+        }
+        for key in map_keys::<{ insn::RULE_KEY }>(&engine.rules)
+            .map_err(|e| describe("reading the rules map", &e))?
+        {
+            let Some(k) = key_of(&key) else {
+                let _ = map_delete(&engine.rules, &key);
+                continue;
+            };
+            let mut v = [0u8; insn::RULE_VALUE];
+            map_lookup(&engine.rules, &key, &mut v)
+                .map_err(|e| describe("reading an adopted rule", &e))?;
+            let errno = u32::from_ne_bytes(v[..4].try_into().expect("4 bytes")) as i32;
+            let enforce = u32::from_ne_bytes(v[4..8].try_into().expect("4 bytes")) != 0;
+            engine.current.insert(k, (errno, enforce, None));
+            engine.stale.insert(k);
+        }
+        for (index, hook) in HOOKS.iter().enumerate() {
+            let path = dir.join(format!("{PIN_LINK}{hook}"));
+            if path.exists() {
+                let link = obj_get(&path)?;
+                engine
+                    .attached
+                    .insert(index, Attached { link, _prog: None });
+            }
+        }
+        Ok(engine)
+    }
+
+    fn link_pin(&self, index: usize) -> Option<PathBuf> {
+        self.pin
+            .as_ref()
+            .map(|dir| dir.join(format!("{PIN_LINK}{}", HOOKS[index])))
     }
 
     /// A process that is never judged, whatever rules say (the caller itself,
@@ -372,8 +666,8 @@ impl HookEngine {
         let prog = prog_load(&program, id, "hv2_shield")?;
         let link = link_create(&prog)?;
         Ok(Attached {
-            _link: link,
-            _prog: prog,
+            link,
+            _prog: Some(prog),
         })
     }
 
@@ -394,7 +688,8 @@ impl HookEngine {
     /// counters being read and written back is lost from them.
     ///
     /// Programs are attached before the rules reach them, so a new hook never
-    /// judges by half a rule list.
+    /// judges by half a rule list. On a pinned engine each new link is pinned
+    /// before any rule changes, and the pin of a detached hook is removed.
     pub fn set(&mut self, rules: &[HookRule]) -> Result<(), String> {
         let available: Vec<&str> = HOOKS
             .iter()
@@ -413,24 +708,41 @@ impl HookEngine {
                 fresh.push((index, self.attach(index)?));
             }
         }
+        let mut pinned: Vec<PathBuf> = Vec::new();
+        for (index, attached) in &fresh {
+            let Some(path) = self.link_pin(*index) else {
+                continue;
+            };
+            let _ = std::fs::remove_file(&path);
+            if let Err(e) = obj_pin(&attached.link, &path) {
+                for done in &pinned {
+                    let _ = std::fs::remove_file(done);
+                }
+                return Err(e);
+            }
+            pinned.push(path);
+        }
         self.attached.extend(fresh);
 
-        for (&(index, scope), &(errno, enforce)) in &merged {
+        for (&(index, scope), &(errno, enforce, expires_at)) in &merged {
             let key = rule_key(index, scope);
+            let stale = self.stale.contains(&(index, scope));
             let value = match self.current.get(&(index, scope)) {
-                Some(&same) if same == (errno, enforce) => continue,
+                Some(&same) if !stale && same == (errno, enforce, expires_at) => continue,
                 Some(_) => {
                     let mut old = [0u8; insn::RULE_VALUE];
                     map_lookup(&self.rules, &key, &mut old)
                         .map_err(|e| describe("reading a rule's counters", &e))?;
                     let (m, r) = counters(&old);
-                    rule_value(errno, enforce, m, r)
+                    rule_value(errno, enforce, m, r, deadline_ns(expires_at))
                 }
-                None => rule_value(errno, enforce, 0, 0),
+                None => rule_value(errno, enforce, 0, 0, deadline_ns(expires_at)),
             };
             map_update(&self.rules, &key, &value)
                 .map_err(|e| describe(&format!("writing a rule for {}", HOOKS[index]), &e))?;
-            self.current.insert((index, scope), (errno, enforce));
+            self.current
+                .insert((index, scope), (errno, enforce, expires_at));
+            self.stale.remove(&(index, scope));
         }
         let gone: Vec<(usize, Scope)> = self
             .current
@@ -445,8 +757,24 @@ impl HookEngine {
                 Err(e) => return Err(describe("deleting a rule", &e)),
             }
             self.current.remove(&(index, scope));
+            self.stale.remove(&(index, scope));
         }
-        self.attached.retain(|index, _| wanted.contains(index));
+        let detached: Vec<usize> = self
+            .attached
+            .keys()
+            .filter(|index| !wanted.contains(index))
+            .copied()
+            .collect();
+        for index in detached {
+            if let Some(path) = self.link_pin(index) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("{}: {e}", path.display())),
+                }
+            }
+            self.attached.remove(&index);
+        }
         Ok(())
     }
 

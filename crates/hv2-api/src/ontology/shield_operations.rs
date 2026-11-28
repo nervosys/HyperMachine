@@ -243,7 +243,9 @@ impl HyperMachineOntology {
                  hook for every process in scope, with no argument tests, and is enforced \
                  only by a kernel running BPF LSM: in a microVM sandbox's guest, on a node \
                  run with --shield-guests and a guest kernel built with it, and never by the \
-                 stock guest kernel. Network rules match by CIDR, \
+                 stock guest kernel. In a guest a hook rule outlives the guest agent (it is \
+                 pinned in bpffs) and still ends at `expiresAt` with no agent running; the \
+                 guest's root can remove it. Network rules match by CIDR, \
                  by name (`host` or `*.domain`), by port range and by protocol, all fields \
                  of a rule having to match; write a CIDR rule as well as a name rule when \
                  an address must be blocked, because a name rule does not block the \

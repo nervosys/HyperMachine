@@ -159,6 +159,52 @@ fn rule(hook: &str, scope: Scope, errno: i32, enforce: bool) -> HookRule {
         scope,
         errno,
         enforce,
+        expires_at: None,
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// bpffs at /sys/fs/bpf, mounted if it is not (a WSL or minimal host has none).
+fn bpffs() -> PathBuf {
+    let root = PathBuf::from("/sys/fs/bpf");
+    let mounted = std::fs::read_to_string("/proc/mounts")
+        .unwrap()
+        .lines()
+        .any(|l| l.split(' ').nth(1) == Some("/sys/fs/bpf") && l.split(' ').nth(2) == Some("bpf"));
+    if !mounted {
+        std::fs::create_dir_all(&root).unwrap();
+        // SAFETY: every pointer is a NUL-terminated constant; no data.
+        let r = unsafe {
+            libc::mount(
+                c"bpf".as_ptr(),
+                c"/sys/fs/bpf".as_ptr(),
+                c"bpf".as_ptr(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(r, 0, "mounting bpffs: {}", std::io::Error::last_os_error());
+    }
+    root
+}
+
+/// A pin directory of this test's own, emptied and removed however it ends.
+struct PinDir(PathBuf);
+
+impl Drop for PinDir {
+    fn drop(&mut self) {
+        if let Ok(entries) = std::fs::read_dir(&self.0) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let _ = std::fs::remove_dir(&self.0);
     }
 }
 
@@ -381,4 +427,96 @@ fn everywhere_judges_all_but_the_exempt() {
     assert_eq!(counts[0].scope, Scope::Everywhere);
     assert_eq!(counts[0].refused, 1, "{counts:?}");
     assert_eq!(counts[0].monitored, 0);
+}
+
+#[test]
+fn a_rule_ends_at_its_deadline_with_nothing_calling_set() {
+    if skip() {
+        return;
+    }
+    let cg = TestCgroup::new();
+    let id = cg.id();
+    let mut engine = HookEngine::new().unwrap();
+    // A deadline already past when it is set never judges.
+    engine
+        .set(&[HookRule {
+            expires_at: Some(unix_now() - 1),
+            ..rule("socket_create", Scope::Cgroup(id), 1, true)
+        }])
+        .unwrap();
+    assert_eq!(cg.socket(), 0, "a rule set after its end judged");
+    assert_eq!(engine.counts().unwrap()[0].refused, 0);
+
+    let end = unix_now() + 2;
+    engine
+        .set(&[HookRule {
+            expires_at: Some(end),
+            ..rule("socket_create", Scope::Cgroup(id), 1, true)
+        }])
+        .unwrap();
+    assert_eq!(cg.socket(), libc::EPERM, "before its end");
+    let refused = engine.counts().unwrap()[0].refused;
+    assert!(refused >= 1);
+    while unix_now() <= end {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(cg.socket(), 0, "after its end, with no set in between");
+    assert_eq!(
+        engine.counts().unwrap()[0].refused,
+        refused,
+        "an ended rule counted"
+    );
+}
+
+#[test]
+fn a_pinned_engine_outlives_itself_and_the_next_adopts_it() {
+    if skip() {
+        return;
+    }
+    let dir = PinDir(bpffs().join(format!("hv2-shield-bpf-test-{}", std::process::id())));
+    let cg = TestCgroup::new();
+    let id = cg.id();
+    assert!(!HookEngine::has_pins(&dir.0));
+
+    let mut first = HookEngine::pinned(&dir.0).unwrap();
+    assert!(!first.adopted());
+    first.exempt(std::process::id()).unwrap();
+    first
+        .set(&[rule("socket_create", Scope::Cgroup(id), 1, true)])
+        .unwrap();
+    assert_eq!(cg.socket(), libc::EPERM);
+    assert!(dir.0.join("link_socket_create").exists());
+
+    // The engine goes, as with a process that dies: the rule stays.
+    drop(first);
+    assert!(HookEngine::has_pins(&dir.0));
+    assert_eq!(cg.socket(), libc::EPERM, "the rule went with its engine");
+
+    let mut next = HookEngine::pinned(&dir.0).unwrap();
+    assert!(next.adopted());
+    assert_eq!(next.attached_hooks(), ["socket_create"]);
+    let counts = next.counts().unwrap();
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert!(
+        counts[0].refused >= 2,
+        "the counters did not carry over: {counts:?}"
+    );
+    assert_eq!(cg.socket(), libc::EPERM, "adopting changed the rule");
+
+    // An adopted rule is rewritten by the next set, end and all; an ended one
+    // then lets the operation go.
+    next.set(&[HookRule {
+        expires_at: Some(unix_now() - 1),
+        ..rule("socket_create", Scope::Cgroup(id), 1, true)
+    }])
+    .unwrap();
+    assert_eq!(cg.socket(), 0, "the adopted rule kept its old end");
+
+    // Lifting everything detaches the hook and removes its pin.
+    next.set(&[]).unwrap();
+    assert!(next.attached_hooks().is_empty());
+    assert!(!dir.0.join("link_socket_create").exists());
+    drop(next);
+    assert_eq!(cg.socket(), 0);
 }

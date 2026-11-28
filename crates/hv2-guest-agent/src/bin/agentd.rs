@@ -317,7 +317,16 @@ mod linux {
 
         let mut first_accept = true;
         loop {
-            let fd = unsafe { libc::accept(listener, std::ptr::null_mut(), std::ptr::null_mut()) };
+            // Close-on-exec, like the listener: a connection a program the
+            // agent runs inherited would stay open after the agent let it go.
+            let fd = unsafe {
+                libc::accept4(
+                    listener,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    libc::SOCK_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 let err = std::io::Error::last_os_error();
                 if err.kind() == std::io::ErrorKind::Interrupted {
@@ -358,8 +367,21 @@ mod linux {
     }
 
     /// Create and bind the listening socket.
+    /// `dup`, close-on-exec: a copy that a program started meanwhile on
+    /// another thread does not inherit. -1 on failure, like `dup`. (A copy
+    /// handed to a child as its stdio is still inherited: the child's
+    /// `dup2` onto 0, 1 or 2 clears the flag on the target.)
+    fn dup_cloexec(fd: libc::c_int) -> libc::c_int {
+        // SAFETY: F_DUPFD_CLOEXEC reads no memory; a bad `fd` gives -1.
+        unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) }
+    }
+
     fn bind() -> std::io::Result<libc::c_int> {
-        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0) };
+        // Close-on-exec: every program the agent runs would otherwise inherit
+        // the listener, and could accept the host's connections on it; one
+        // left running in the background would also keep the port bound
+        // after the agent died, so a new agent could never take it.
+        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -631,7 +653,7 @@ mod linux {
         use hv2_guest_agent::datagram::{read_frame, write_frame, MAX_PAYLOAD};
         use std::os::fd::FromRawFd;
         use std::sync::atomic::{AtomicBool, Ordering};
-        let duplicate = unsafe { libc::dup(fd) };
+        let duplicate = dup_cloexec(fd);
         if duplicate < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -866,7 +888,7 @@ mod linux {
         // The caller closes `fd` when this returns: the copies use their
         // own duplicates, so each closes its half cleanly.
         let dup = |fd: libc::c_int| {
-            let d = unsafe { libc::dup(fd) };
+            let d = dup_cloexec(fd);
             (d >= 0).then(|| unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(d) })
         };
         let (Some(mut from_host), Some(mut to_host)) = (dup(fd), dup(fd)) else {
@@ -2291,7 +2313,7 @@ mod linux {
         // `Stdio::from_raw_fd` would treat as a real descriptor, so that case
         // becomes a closed stream instead -- the child then fails to start,
         // which is reported, rather than reading from an arbitrary fd.
-        let copy = unsafe { libc::dup(fd) };
+        let copy = dup_cloexec(fd);
         if copy < 0 {
             return Stdio::null();
         }

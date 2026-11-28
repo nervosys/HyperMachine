@@ -18,7 +18,12 @@ b. Monitor mode: `mount -t tmpfs none <dir>` in the guest SUCCEEDS, and GET /shi
 c. Enforce (signed directive): the same mount FAILS with EPERM (exit != 0),
    hits show an entry with enforced true and the tally counts refused >= 1, and exec itself
    still works (the agent is not judged).
-d. Remove (signed directive): the mount succeeds again.
+e. The agent dies (`kill -9`): with no agent running, a mount tried by a process the
+   kernel starts (a core_pattern helper, so it carries no seccomp filter inherited from
+   the agent) is refused with EPERM, and the rule's link is pinned in
+   /sys/fs/bpf/hv2-shield. The helper then starts a new agent, which answers.
+d. Remove (signed directive): the mount succeeds again, through the restarted agent
+   (which adopts the pins to lift them), and no link is left pinned.
 
 --expect unsupported: a stock kernel without BPF LSM.
 
@@ -31,7 +36,7 @@ c. The mount succeeds in monitor mode, and still succeeds after the shield is en
 Writes report.json and the daemon's log into --output; exits nonzero on any failure.
 The daemon is the one process this script spawns, and the only one it stops.
 """
-import argparse, hashlib, json, os, shutil, signal, socket, subprocess, tempfile, time
+import argparse, base64, hashlib, json, os, shutil, signal, socket, subprocess, tempfile, time
 import urllib.error, urllib.request
 from pathlib import Path
 
@@ -129,6 +134,15 @@ def main():
                 return last
             assert time.monotonic() < deadline, f"timed out after {seconds}s waiting for {what}"
             time.sleep(step)
+
+    def try_run(sandbox, cmd):
+        """exec, or None while the agent is not answering."""
+        try:
+            status, value = request("POST", f"/sandboxes/{sandbox}/exec", {"cmd": cmd, "timeout_secs": 30},
+                                    timeout=60)
+        except OSError:
+            return None
+        return value if status == 200 and isinstance(value, dict) else None
 
     def run(sandbox, cmd):
         status, value = request("POST", f"/sandboxes/{sandbox}/exec", {"cmd": cmd, "timeout_secs": 30})
@@ -246,13 +260,71 @@ def main():
                         "entry": hook_entries(snapshot, digest, True)[0], "tally": tally}
             case("c. enforce: the mount is refused, a hit is recorded as enforced, exec still works", enforce)
 
+            def agent_dies():
+                # Every program the agent starts carries its seccomp filter (syscall
+                # shields), and so does anything they start. With the agent dead their
+                # trapped calls fail with ENOSYS before any LSM hook is asked: `mount`,
+                # and `execve`, which is always trapped, so the watcher can run nothing
+                # but shell builtins once it has killed the agent, and an agent it
+                # restarted would inherit the filter. So the mount after the agent's
+                # death is tried by a process the kernel starts itself: a core_pattern
+                # pipe helper, root and unfiltered, run when the watcher crashes itself
+                # (`kill` is a builtin). The helper then starts a clean agent.
+                helper = "\n".join([
+                    "#!/bin/sh",
+                    "cat > /dev/null",
+                    "sleep 1",
+                    "grep Seccomp: /proc/self/status > /tmp/after-kill.seccomp",
+                    "mkdir -p /mnt/after-kill",
+                    "mount -t tmpfs none /mnt/after-kill 2> /tmp/after-kill.err",
+                    "echo $? > /tmp/after-kill",
+                    "umount /mnt/after-kill 2> /dev/null",
+                    "ls /sys/fs/bpf/hv2-shield > /tmp/pins 2>&1",
+                    "echo core > /proc/sys/kernel/core_pattern",
+                    "setsid /bin/hv2-guest-agentd > /dev/null 2>&1 < /dev/null &",
+                    ""])
+                watcher = "\n".join([
+                    "sleep 2",
+                    "agent=$(pidof hv2-guest-agentd)",
+                    "echo '|/tmp/after-kill.sh' > /proc/sys/kernel/core_pattern",
+                    "kill -9 $agent",
+                    "kill -SEGV $$",
+                    ""])
+                for name, text in [("after-kill.sh", helper), ("watch.sh", watcher)]:
+                    encoded = base64.b64encode(text.encode()).decode()
+                    wrote = run(sandbox, f"echo {encoded} | base64 -d > /tmp/{name} && chmod 755 /tmp/{name}")
+                    assert wrote["exit_code"] == 0, (name, wrote)
+                started = run(sandbox, "setsid sh /tmp/watch.sh > /dev/null 2>&1 < /dev/null &")
+                assert started["exit_code"] == 0, started
+                time.sleep(4)
+
+                def answered():
+                    got = try_run(sandbox, "cat /tmp/after-kill /tmp/after-kill.seccomp /tmp/after-kill.err; "
+                                           "echo PINS; cat /tmp/pins")
+                    return got if got and got.get("exit_code") == 0 else None
+                got = poll("the restarted agent to answer", answered, seconds=90, step=2)
+                text = got["stdout"]
+                head, _, pins = text.partition("PINS")
+                lines = head.strip().splitlines()
+                assert lines and lines[0].strip() != "0", ("the mount went through while the agent was dead", got)
+                assert any(l.split() == ["Seccomp:", "0"] for l in lines), (
+                    "the helper was filtered, so the refusal proves nothing", got)
+                assert "permission denied" in head.lower() or "not permitted" in head.lower(), (
+                    "refused, but not with EPERM", got)
+                assert f"link_{HOOK}" in pins.split(), ("the rule's link was not pinned", got)
+                return {"mount_with_no_agent": head.strip(), "pins": pins.split()}
+            case("e. the agent dies: with no agent the mount is still refused (EPERM), and the agent restarts",
+                 agent_dies)
+
             def remove():
                 hm("remove", "--key", str(key_file), digest)
                 ok, code, output = poll("the mount to succeed again after removal",
                                         lambda: (lambda r: r if r[0] else None)(try_mount(sandbox)),
                                         seconds=60, step=2)
-                return {"mount_exit": code}
-            case("d. remove: the mount succeeds again", remove)
+                pins = run(sandbox, "ls /sys/fs/bpf/hv2-shield")
+                assert "link_" not in pins["stdout"], ("a link is still pinned after removal", pins)
+                return {"mount_exit": code, "pins_left": pins["stdout"].split()}
+            case("d. remove: the mount succeeds again, and no link is left pinned", remove)
         else:
             def starts():
                 alive = run(sandbox, "echo alive")
@@ -311,7 +383,7 @@ def main():
         text = log_path.read_text(errors="replace")
         report["platform_lines"] = {"Kvm": text.count("Detected hypervisor platform: Kvm"),
                                     "Tcg": text.count("Detected hypervisor platform: Tcg")}
-        want = 4 if expect == "applied" else 3
+        want = 5 if expect == "applied" else 3
         if all(row["success"] for row in report["cases"]) and len(report["cases"]) == want:
             if report["platform_lines"]["Tcg"] != 0:
                 report["error"] = f"the guest ran on TCG, not KVM: {report['platform_lines']}"

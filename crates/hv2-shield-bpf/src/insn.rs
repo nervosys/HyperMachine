@@ -35,6 +35,8 @@ pub(crate) const R1: u8 = 1;
 pub(crate) const R2: u8 = 2;
 pub(crate) const R3: u8 = 3;
 pub(crate) const R4: u8 = 4;
+/// Kept across helper calls (callee-saved).
+pub(crate) const R6: u8 = 6;
 /// The read-only frame pointer.
 pub(crate) const R10: u8 = 10;
 
@@ -68,6 +70,8 @@ const MOV: u8 = 0xb0;
 // Jump operations.
 pub(crate) const JEQ: u8 = 0x10;
 pub(crate) const JNE: u8 = 0x50;
+/// Unsigned `>`.
+pub(crate) const JGT: u8 = 0x20;
 const CALL: u8 = 0x80;
 const EXIT: u8 = 0x90;
 
@@ -79,6 +83,7 @@ const PSEUDO_MAP_FD: u8 = 1;
 pub(crate) const HELPER_MAP_LOOKUP_ELEM: i32 = 1;
 pub(crate) const HELPER_GET_NS_CURRENT_PID_TGID: i32 = 120;
 pub(crate) const HELPER_GET_CURRENT_CGROUP_ID: i32 = 80;
+pub(crate) const HELPER_KTIME_GET_BOOT_NS: i32 = 125;
 
 const fn regs(dst: u8, src: u8) -> u8 {
     (src << 4) | (dst & 0x0f)
@@ -175,6 +180,16 @@ pub(crate) const fn jmp_imm(op: u8, dst: u8, imm: i32, off: i16) -> Insn {
     }
 }
 
+/// `if dst op src goto +off`.
+pub(crate) const fn jmp_reg(op: u8, dst: u8, src: u8, off: i16) -> Insn {
+    Insn {
+        code: JMP | op | X,
+        regs: regs(dst, src),
+        off,
+        imm: 0,
+    }
+}
+
 /// Call a kernel helper.
 pub(crate) const fn call(helper: i32) -> Insn {
     Insn {
@@ -235,8 +250,12 @@ pub(crate) const fn ld_imm64(dst: u8, imm: u64) -> [Insn; 2] {
 pub(crate) const EXEMPT_KEY: usize = 4;
 /// Bytes in the rules map's key: `{ u64 cgroup; u32 hook; u32 pad }`.
 pub(crate) const RULE_KEY: usize = 16;
-/// Bytes in the rules map's value: `{ u32 errno; u32 enforce; u64 monitored; u64 refused }`.
-pub(crate) const RULE_VALUE: usize = 24;
+/// Bytes in the rules map's value:
+/// `{ u32 errno; u32 enforce; u64 monitored; u64 refused; u64 deadline }`, the
+/// deadline in nanoseconds of the kernel's boot clock (`u64::MAX`: none).
+pub(crate) const RULE_VALUE: usize = 32;
+/// Where the deadline is in a rule's value.
+pub(crate) const DEADLINE_AT: i16 = 24;
 
 /// The program for one hook.
 ///
@@ -248,7 +267,10 @@ pub(crate) const RULE_VALUE: usize = 24;
 /// 2. Look up `{ cgroup id, hook index, 0 }` in the rules map; if there is no
 ///    such rule, look up the same key with cgroup id 0 (every cgroup); if
 ///    there is still none, return 0.
-/// 3. An enforcing rule counts a refusal and returns `-errno`; a monitoring
+/// 3. A rule whose deadline is before now on the boot clock
+///    (`bpf_ktime_get_boot_ns`) is ignored: return 0, count nothing. This is
+///    what ends a pinned rule whose setter is gone.
+/// 4. An enforcing rule counts a refusal and returns `-errno`; a monitoring
 ///    rule counts a match and returns 0.
 ///
 /// The errno is masked to 0..4095 before it is negated, because the verifier
@@ -305,13 +327,19 @@ pub(crate) fn lsm_program(
     let to_ret0_none = p.len();
     p.push(jmp_imm(JEQ, R0, 0, 0));
 
+    // The rule, in r6 from here: a helper call clobbers r0 to r5.
     let found = p.len();
-    p.push(ldx(W, R1, R0, 4)); // enforce
+    p.push(mov64_reg(R6, R0));
+    p.push(call(HELPER_KTIME_GET_BOOT_NS));
+    p.push(ldx(DW, R1, R6, DEADLINE_AT));
+    let to_ret0_expired = p.len();
+    p.push(jmp_reg(JGT, R0, R1, 0));
+    p.push(ldx(W, R1, R6, 4)); // enforce
     let to_monitor = p.len();
     p.push(jmp_imm(JEQ, R1, 0, 0));
     p.push(mov64_imm(R2, 1));
-    p.push(atomic_add(DW, R0, R2, 16)); // refused += 1
-    p.push(ldx(W, R1, R0, 0)); // errno
+    p.push(atomic_add(DW, R6, R2, 16)); // refused += 1
+    p.push(ldx(W, R1, R6, 0)); // errno
     p.push(alu64_imm(AND, R1, 0xfff));
     p.push(mov64_imm(R0, 0));
     p.push(alu64_reg(SUB, R0, R1));
@@ -319,7 +347,7 @@ pub(crate) fn lsm_program(
 
     let monitor = p.len();
     p.push(mov64_imm(R2, 1));
-    p.push(atomic_add(DW, R0, R2, 8)); // monitored += 1
+    p.push(atomic_add(DW, R6, R2, 8)); // monitored += 1
     let ret0 = p.len();
     p.push(mov64_imm(R0, 0));
     p.push(exit());
@@ -332,6 +360,7 @@ pub(crate) fn lsm_program(
     patch(&mut p, to_ret0_exempt, ret0);
     patch(&mut p, to_found, found);
     patch(&mut p, to_ret0_none, ret0);
+    patch(&mut p, to_ret0_expired, ret0);
     patch(&mut p, to_monitor, monitor);
     p
 }
@@ -406,7 +435,10 @@ mod tests {
         let p = lsm_program(3, 4, 7, (0x1_0000_0002, 0x30));
         assert_eq!(p.last().unwrap().to_bytes(), exit().to_bytes());
         for (i, insn) in p.iter().enumerate() {
-            if insn.code == (JMP | JNE | K) || insn.code == (JMP | JEQ | K) {
+            if insn.code == (JMP | JNE | K)
+                || insn.code == (JMP | JEQ | K)
+                || insn.code == (JMP | JGT | X)
+            {
                 let target = i as i64 + 1 + i64::from(insn.off);
                 assert!(
                     target > i as i64 && (target as usize) < p.len(),
@@ -436,5 +468,29 @@ mod tests {
             .flat_map(|(n, i)| [i.imm, p[n + 1].imm])
             .collect();
         assert_eq!(plain, [2, 1, 0x30, 0]);
+        // The deadline is read from the rule and compared, unsigned, with the
+        // boot clock, and a later deadline lets the rule judge.
+        let at = p
+            .iter()
+            .position(|i| *i == call(HELPER_KTIME_GET_BOOT_NS))
+            .expect("the boot clock is read");
+        assert_eq!(p[at - 1], mov64_reg(R6, R0));
+        assert_eq!(p[at + 1], ldx(DW, R1, R6, DEADLINE_AT));
+        assert_eq!(p[at + 2].code, JMP | JGT | X);
+        assert_eq!(p[at + 2].regs, regs(R0, R1));
+        // After it, the rule is only ever reached through r6.
+        assert!(p[at..]
+            .iter()
+            .filter(|i| i.code == (STX | ATOMIC | DW) || i.code == (LDX | MEM | W))
+            .all(|i| i.regs & 0x0f == R6 || i.regs >> 4 == R6));
+    }
+
+    #[test]
+    fn a_register_jump_is_encoded_as_the_kernel_reads_it() {
+        // if r0 > r1 goto +2
+        assert_eq!(
+            jmp_reg(JGT, R0, R1, 2).to_bytes(),
+            [0x2d, 0x10, 2, 0, 0, 0, 0, 0]
+        );
     }
 }

@@ -26,6 +26,21 @@ impl HookEngine {
         Err(WHY.into())
     }
 
+    /// Always an error here.
+    pub fn pinned(_dir: &std::path::Path) -> Result<Self, String> {
+        Err(WHY.into())
+    }
+
+    /// No pins on this host.
+    pub fn has_pins(_dir: &std::path::Path) -> bool {
+        false
+    }
+
+    /// Never reached: there is no engine.
+    pub fn adopted(&self) -> bool {
+        match self._never {}
+    }
+
     /// Never reached: there is no engine.
     pub fn exempt(&self, _tgid: u32) -> Result<(), String> {
         match self._never {}

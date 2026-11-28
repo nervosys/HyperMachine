@@ -13,9 +13,21 @@
 //!
 //! Nothing is loaded into the kernel until the host sends a non-empty list
 //! with `SetHookShields`: an empty list sent to an agent that has no engine
-//! creates nothing, so a guest with no hook shields pays nothing. The engine
-//! is created once and kept; programs are attached only while a rule names
-//! their hook.
+//! creates nothing, so a guest with no hook shields pays nothing (unless an
+//! earlier agent left rules pinned, below). The engine is created once and
+//! kept; programs are attached only while a rule names their hook.
+//!
+//! # Outliving the agent
+//!
+//! The engine's maps and links are pinned in [`PIN_DIR`] on bpffs (mounted
+//! there if it is not), so the rules stay in force if this agent dies: a
+//! crash, an out-of-memory kill or a `kill -9` no longer lifts them. They end
+//! on their own at their expiry, which the kernel program itself checks, so a
+//! rule never outlives its shield for want of an agent to remove it. An agent
+//! started later adopts the pins: it takes the kernel's counters as already
+//! read (matches between the two agents are not credited), drops the dead
+//! agent's exemption and exempts itself, and lifts the rules when the host's
+//! list says so, even when that list is empty.
 //!
 //! # Hits are counts
 //!
@@ -29,10 +41,12 @@
 //!
 //! # Expiry
 //!
-//! Each rule may carry the guest-clock second it expires at. A thread sleeps
-//! until the earliest and, if the list has not been replaced meanwhile,
-//! applies the list again without the expired rules, so a host that stops
-//! talking cannot leave a hook rule in force past its expiry.
+//! Each rule may carry the guest-clock second it expires at. The kernel
+//! program stops judging by it then (see `hv2_shield_bpf::HookRule`), and a
+//! thread sleeps until the earliest and, if the list has not been replaced
+//! meanwhile, applies the list again without the expired rules, so neither a
+//! host that stops talking nor an agent that dies can leave a hook rule in
+//! force past its expiry.
 //!
 //! # Where this is not safe to rely on
 //!
@@ -40,13 +54,17 @@
 //!   parameter), BTF, and a root agent; otherwise `SetHookShields` answers
 //!   `hook shields unavailable:` and nothing is applied. The stock guest
 //!   kernel configuration does not have them.
-//! - A guest process that is root can kill this agent, and the programs are
-//!   detached with it: the engine's links live and die with this process.
+//! - A guest process that is root can remove the pins (or unmount bpffs) and
+//!   so the rules: a hook shield is not a barrier against guest root.
+//! - The exemption is by process id. Once this agent is dead, a process that
+//!   is given its id (after the guest's pids wrap around) is not judged until
+//!   the rules end or another agent adopts them.
 //! - A hook is a coarse tool: the operation is refused for everything in the
 //!   guest, so a rule on `sb_mount` or `socket_create` also refuses it to the
 //!   guest's own init and services.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -57,6 +75,9 @@ use hv2_shield_bpf::{HookEngine, HookRule, Scope, HOOKS};
 /// What `SetHookShields` answers, up to the reason, when this guest cannot
 /// shield hooks: the host matches on it.
 pub const UNAVAILABLE: &str = "hook shields unavailable:";
+
+/// Where the engine pins its maps and links, so its rules outlive this agent.
+pub const PIN_DIR: &str = "/sys/fs/bpf/hv2-shield";
 
 /// How often a waiting expiry thread looks at whether it was superseded.
 const EXPIRY_POLL: Duration = Duration::from_secs(10);
@@ -78,10 +99,16 @@ struct Hooks {
     /// Bumped on every change of `rules`, so an expiry thread knows it is
     /// stale.
     generation: u64,
+    /// Where the engine pins: [`PIN_DIR`], or a test's own directory.
+    pin_dir: PathBuf,
 }
 
 impl Hooks {
     fn new() -> Self {
+        Self::pinned_at(PathBuf::from(PIN_DIR))
+    }
+
+    fn pinned_at(pin_dir: PathBuf) -> Self {
         Self {
             engine: None,
             rules: Vec::new(),
@@ -89,6 +116,7 @@ impl Hooks {
             hits: Vec::new(),
             dropped: 0,
             generation: 0,
+            pin_dir,
         }
     }
 
@@ -118,12 +146,7 @@ impl Hooks {
         let Some(engine) = &self.engine else {
             return Ok(());
         };
-        let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-        for count in engine.counts()? {
-            let entry = totals.entry(count.hook).or_default();
-            entry.0 = entry.0.saturating_add(count.monitored);
-            entry.1 = entry.1.saturating_add(count.refused);
-        }
+        let totals = totals(engine)?;
         // What the engine has is what was in force, whatever the clock says
         // now: an expired rule is dropped when the expiry thread runs, not
         // when the second passes, and matches until then are its.
@@ -147,6 +170,17 @@ impl Hooks {
         self.seen = totals;
         Ok(())
     }
+}
+
+/// The kernel's cumulative `(monitored, refused)` per hook.
+fn totals(engine: &HookEngine) -> Result<BTreeMap<String, (u64, u64)>, String> {
+    let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for count in engine.counts()? {
+        let entry = totals.entry(count.hook).or_default();
+        entry.0 = entry.0.saturating_add(count.monitored);
+        entry.1 = entry.1.saturating_add(count.refused);
+    }
+    Ok(totals)
 }
 
 fn delta(now: u64, before: u64) -> u64 {
@@ -191,12 +225,26 @@ fn set_rules_in(shared: &Arc<Mutex<Hooks>>, rules: Vec<GuestHookRule>) -> OpResu
         };
     }
     let mut hooks = lock(shared);
-    if rules.is_empty() && hooks.engine.is_none() {
+    // An earlier agent's pinned rules are in force until lifted: an empty
+    // list must reach them.
+    if rules.is_empty() && hooks.engine.is_none() && !HookEngine::has_pins(&hooks.pin_dir) {
         return OpResult::Acknowledged;
     }
     if hooks.engine.is_none() {
-        match create_engine() {
-            Ok(engine) => hooks.engine = Some(engine),
+        match create_engine(&hooks.pin_dir) {
+            Ok(engine) => {
+                if engine.adopted() {
+                    // What the counters hold was the dead agent's to report;
+                    // it is gone, and with it what it had not reported yet.
+                    match totals(&engine) {
+                        Ok(seen) => hooks.seen = seen,
+                        Err(why) => eprintln!(
+                            "hv2-guest-agentd: reading adopted hook shield counters: {why}"
+                        ),
+                    }
+                }
+                hooks.engine = Some(engine);
+            }
             Err(why) => {
                 return OpResult::Failed {
                     message: format!("{UNAVAILABLE} {why}"),
@@ -219,14 +267,47 @@ fn set_rules_in(shared: &Arc<Mutex<Hooks>>, rules: Vec<GuestHookRule>) -> OpResu
     }
 }
 
-/// The engine, ready: the kernel can load programs, and this agent is never
+/// The engine, ready: the kernel can load programs, its maps and links are
+/// pinned in `pin_dir` (an earlier agent's adopted), and this agent is never
 /// judged by them.
-fn create_engine() -> Result<HookEngine, String> {
+fn create_engine(pin_dir: &Path) -> Result<HookEngine, String> {
     mount_securityfs();
+    mount_bpffs(pin_dir);
     hv2_shield_bpf::probe()?;
-    let engine = HookEngine::new()?;
+    let engine = HookEngine::pinned(pin_dir)?;
     engine.exempt(std::process::id())?;
     Ok(engine)
+}
+
+/// Mount bpffs at `/sys/fs/bpf` if `pin_dir` is under it and nothing is
+/// mounted there: a minimal guest init mounts only proc, sys and dev. A
+/// failure is left for `HookEngine::pinned` to report.
+fn mount_bpffs(pin_dir: &Path) {
+    const TARGET: &std::ffi::CStr = c"/sys/fs/bpf";
+    const FS: &std::ffi::CStr = c"bpf";
+    if !pin_dir.starts_with("/sys/fs/bpf") {
+        return;
+    }
+    let mounted = std::fs::read_to_string("/proc/mounts").is_ok_and(|m| {
+        m.lines().any(|l| {
+            let mut f = l.split(' ');
+            f.nth(1) == Some("/sys/fs/bpf") && f.next() == Some("bpf")
+        })
+    });
+    if mounted {
+        return;
+    }
+    let _ = std::fs::create_dir_all("/sys/fs/bpf");
+    // SAFETY: every pointer is a NUL-terminated constant, and no data is passed.
+    unsafe {
+        libc::mount(
+            FS.as_ptr(),
+            TARGET.as_ptr(),
+            FS.as_ptr(),
+            0,
+            std::ptr::null(),
+        );
+    }
 }
 
 /// The probe reads the active LSMs from securityfs, which a minimal guest init
@@ -270,6 +351,7 @@ fn apply(
             scope: Scope::Everywhere,
             errno: r.errno,
             enforce: r.enforce,
+            expires_at: (r.expires_at != 0).then_some(r.expires_at),
         })
         .collect();
     let Some(engine) = hooks.engine.as_mut() else {
@@ -362,6 +444,60 @@ mod tests {
     use std::process::Command;
 
     const CHILD: &str = "HV2_HOOK_SHIELD_CHILD";
+
+    /// Held by every test that puts a rule in force: the rules judge every
+    /// process on the machine, so two at once would see each other's.
+    static IN_FORCE: Mutex<()> = Mutex::new(());
+
+    /// A pin directory of a test's own on bpffs, emptied and removed however
+    /// the test ends: never the agent's real one.
+    struct TestPins(PathBuf);
+
+    impl TestPins {
+        fn new(name: &str) -> Self {
+            let dir = PathBuf::from(format!(
+                "/sys/fs/bpf/hv2-agent-test-{}-{name}",
+                std::process::id()
+            ));
+            mount_bpffs(&dir);
+            TestPins(dir)
+        }
+
+        fn hooks(&self) -> Arc<Mutex<Hooks>> {
+            Arc::new(Mutex::new(Hooks::pinned_at(self.0.clone())))
+        }
+    }
+
+    impl Drop for TestPins {
+        fn drop(&mut self) {
+            if let Ok(entries) = std::fs::read_dir(&self.0) {
+                for entry in entries.flatten() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    /// Root, and a kernel with BPF LSM; a reason to skip otherwise.
+    fn cannot_shield() -> Option<String> {
+        // SAFETY: geteuid takes no arguments.
+        if unsafe { libc::geteuid() } != 0 {
+            return Some("needs root".into());
+        }
+        hv2_shield_bpf::probe().err()
+    }
+
+    fn refused_by(shared: &Mutex<Hooks>, digest: &str) -> u64 {
+        let OpResult::HookShieldHits { hits, dropped } = drain_hits_in(shared) else {
+            panic!("not a hits answer");
+        };
+        assert_eq!(dropped, 0);
+        hits.iter()
+            .filter(|h| h.digest == digest && h.enforced && h.hook == "ptrace_traceme")
+            .map(|h| h.count)
+            .sum()
+    }
 
     fn rule(digest: &str, hook: &str, enforce: bool) -> GuestHookRule {
         GuestHookRule {
@@ -518,7 +654,9 @@ mod tests {
             eprintln!("skipping: {why}");
             return;
         }
-        let shared = Arc::new(Mutex::new(Hooks::new()));
+        let _serial = IN_FORCE.lock().unwrap_or_else(|e| e.into_inner());
+        let pins = TestPins::new("refuses");
+        let shared = pins.hooks();
         let result = set_rules_in(&shared, vec![rule("a", "ptrace_traceme", true)]);
         assert!(matches!(result, OpResult::Acknowledged), "{result:?}");
         assert_eq!(traceme(), (false, libc::EPERM));
@@ -541,5 +679,56 @@ mod tests {
         let result = set_rules_in(&shared, Vec::new());
         assert!(matches!(result, OpResult::Acknowledged), "{result:?}");
         assert_eq!(traceme(), (true, 0));
+    }
+
+    /// Root only, and a kernel with BPF LSM: an agent that dies leaves its
+    /// rule in force; the next adopts it without crediting a match twice; and
+    /// an agent whose first list is empty lifts what an earlier one pinned.
+    #[test]
+    fn a_dead_agents_rules_stay_and_the_next_agent_adopts_and_lifts_them() {
+        if let Some(why) = cannot_shield() {
+            eprintln!("skipping: {why}");
+            return;
+        }
+        let _serial = IN_FORCE.lock().unwrap_or_else(|e| e.into_inner());
+        let pins = TestPins::new("adopt");
+        let first = pins.hooks();
+        let result = set_rules_in(&first, vec![rule("a", "ptrace_traceme", true)]);
+        assert!(matches!(result, OpResult::Acknowledged), "{result:?}");
+        assert_eq!(traceme(), (false, libc::EPERM));
+        assert!(refused_by(&first, "a") >= 1);
+
+        // The agent dies: its engine goes, the pins stay.
+        drop(first);
+        assert_eq!(
+            traceme(),
+            (false, libc::EPERM),
+            "the rule died with its agent"
+        );
+
+        // The next agent is sent the same list: one refusal after it took
+        // over is credited once, not the dead agent's counts again.
+        let next = pins.hooks();
+        let result = set_rules_in(&next, vec![rule("a", "ptrace_traceme", true)]);
+        assert!(matches!(result, OpResult::Acknowledged), "{result:?}");
+        assert!(lock(&next).engine.as_ref().is_some_and(HookEngine::adopted));
+        assert_eq!(
+            refused_by(&next, "a"),
+            0,
+            "the dead agent's counts were credited again"
+        );
+        assert_eq!(traceme(), (false, libc::EPERM));
+        assert_eq!(refused_by(&next, "a"), 1);
+        drop(next);
+
+        // An agent whose first list is empty still reaches the pinned rule.
+        let last = pins.hooks();
+        let result = set_rules_in(&last, Vec::new());
+        assert!(matches!(result, OpResult::Acknowledged), "{result:?}");
+        assert_eq!(
+            traceme(),
+            (true, 0),
+            "an empty list did not lift the pinned rule"
+        );
     }
 }

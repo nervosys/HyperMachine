@@ -22,7 +22,9 @@
 //!    judged.
 //! 2. The rule for the current cgroup and this hook is looked up, then the
 //!    rule for [`Scope::Everywhere`]. With neither, the operation goes on.
-//! 3. An enforcing rule counts a refusal and returns `-errno`; a monitoring
+//! 3. A rule past its deadline (see [`HookRule::expires_at`]) is as if it
+//!    were not there: the operation goes on and nothing is counted.
+//! 4. An enforcing rule counts a refusal and returns `-errno`; a monitoring
 //!    rule counts a match and lets the operation go on.
 //!
 //! [`Scope::Cgroup`] is an exact match on the cgroup the process is in when
@@ -35,8 +37,17 @@
 //! option), BTF for itself in `/sys/kernel/btf/vmlinux`, and the caller needs
 //! `CAP_BPF` and `CAP_SYS_ADMIN` (or `CAP_PERFMON` and `CAP_MAC_ADMIN`
 //! depending on the kernel; root has them). [`probe`] says whether a host can
-//! do it, by doing it. Dropping a [`HookEngine`] closes every link and so
-//! detaches everything; nothing is pinned, and nothing outlives the process.
+//! do it, by doing it.
+//!
+//! # Lifetime
+//!
+//! An engine from [`HookEngine::new`] pins nothing: dropping it, or the end of
+//! the process, detaches everything. One from [`HookEngine::pinned`] pins its
+//! maps and links in a bpffs directory, so its rules stay in force when the
+//! process that set them dies (crashes, is killed, runs out of memory), and a
+//! later engine pinned at the same directory adopts them. Such rules end at
+//! their own deadline in the kernel, with nobody left to remove them, and are
+//! lifted by `set(&[])` or by removing the directory's files.
 
 /// LSM hooks a shield may name: all return int, none needs its arguments read.
 pub const HOOKS: &[&str] = &[
@@ -93,6 +104,16 @@ pub struct HookRule {
     pub errno: i32,
     /// Refuse (true), or only count (false: monitor mode).
     pub enforce: bool,
+    /// The Unix second the rule stops judging at, enforced by the program
+    /// itself: past it the operation goes on and is not counted, whether or
+    /// not anything calls `set` again. `None`: no end.
+    ///
+    /// Rules merged into one `(hook, scope)` end together: an enforcing key at
+    /// the latest end among its enforcing rules, a monitoring one at the latest
+    /// among all of them. The wall clock is read when the rule is set and the
+    /// deadline kept on the kernel's boot clock, so setting the wall clock
+    /// afterwards neither shortens nor lengthens it.
+    pub expires_at: Option<u64>,
 }
 
 /// What a `(hook, scope)` has done so far.

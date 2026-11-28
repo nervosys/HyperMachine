@@ -112,10 +112,11 @@ trip to the agent, whatever the rules say. Its limits:
 - Only programs the agent starts are trapped, with their children. A program
   started before the first list arrived, or by anything else in the guest
   (init, a daemon it launched itself), is not.
-- Root in the guest can kill the agent. Its trapped calls then fail with
-  `ENOSYS` until it is restarted, and programs started after that are not
-  trapped. A guest shield stops an unprivileged process; it is not a barrier
-  against guest root.
+- Root in the guest can kill the agent. The programs it started then get
+  `ENOSYS` from every trapped call, `execve` included, for the rest of their
+  lives (a restarted agent does not take over their filters), and programs
+  started by anything else after that are not trapped. A guest shield stops
+  an unprivileged process; it is not a barrier against guest root.
 - `io_uring_enter`, `splice`, `tee` and `vmsplice` are trapped only in
   programs started while a rule names them.
 - In a guest, `HV2_SHIELDS=off` in the agent's environment turns it off, and
@@ -175,6 +176,15 @@ leads there. It is a BPF LSM program, and the engine is `hv2-shield-bpf`:
   the syscall status). An empty list is not sent to a guest that was never sent
   one. The agent also drops a rule on its own at its expiry, on the guest's
   clock, if the host has stopped talking.
+- The rules outlive the agent. Its maps and links are pinned in
+  `/sys/fs/bpf/hv2-shield` (bpffs, mounted by the agent if init did not), so
+  a crash, an out-of-memory kill or `kill -9` of the agent leaves them in
+  force. They still end at their expiry: each rule carries its deadline on
+  the kernel's boot clock, and the program itself ignores a rule past it,
+  with no agent needed. An agent started later adopts the pins, takes their
+  counters as already reported (matches between the two agents are not
+  credited to anyone), and lifts them when the host's list says so, an empty
+  list included.
 
 What it needs, and where it stops:
 
@@ -201,9 +211,11 @@ What it needs, and where it stops:
 - A hook is coarse. The operation is refused for everything in scope, so a
   rule on `sb_mount` or `socket_create` also refuses it to the guest's own
   init and services.
-- Root in the guest can unload it by killing the agent: the programs are
-  attached by links the agent holds, and they go when it does. A hook shield
-  is not a barrier against guest root.
+- Root in the guest can still remove it, by deleting the pins or unmounting
+  bpffs. A hook shield is not a barrier against guest root.
+- The agent is exempt by process id. Once it is dead, a process that is given
+  its id (after the guest's pids wrap around, or by forking until it gets it)
+  is not judged until the rules end or a new agent adopts them.
 - There are no per-argument tests, and no cgroup scope inside a guest.
 
 ## Operating it
