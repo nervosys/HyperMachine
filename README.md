@@ -435,6 +435,7 @@ deploy/
 - **[Guest Programming Guide](docs/GUEST_PROGRAMMING_GUIDE.md)** — Writing code for guest VMs
 - **[Sandboxes](docs/SANDBOXES.md)**, **[Machines](docs/MACHINES.md)**, **[Teams](docs/TEAMS.md)**, **[API keys](docs/API_KEY_ROTATION.md)**: the sandbox node and control plane
 - **[Parity scorecard](docs/BOAT_PARITY.md)**: each capability against a hosted agent-VM service, with its evidence
+- **[open-daytona scorecard](docs/OPEN_DAYTONA_PARITY.md)**: against rootless gVisor sandboxes for agent RL on Slurm, and the gaps ranked
 
 ## Troubleshooting
 

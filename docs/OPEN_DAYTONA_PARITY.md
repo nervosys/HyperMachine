@@ -1,0 +1,130 @@
+# HyperMachine against open-daytona
+
+[open-daytona](https://github.com/andylizf/open-daytona) runs isolated Linux
+sandboxes for agent reinforcement learning inside ordinary Slurm jobs, with no
+root, no Docker and no KVM: each sandbox is a gVisor `runsc` container started
+by a node daemon that runs as root of a user namespace of its own. One gateway
+admits creates in FIFO order and places them across the nodes, and it serves
+the API that the official `daytona` Python SDK speaks, both its 0.x and 2.x
+protocols, so an RL harness written for Daytona's hosted service points at it
+with one environment variable.
+
+HyperMachine's part that plays the same game is the microVM sandbox served by
+`hv2-sandboxd` and `hv2-control-plane`, and its process sandbox
+(`hv2-sandbox`), which is what `hm sandbox run`, `hm jobs` and the agent's
+`sandbox.*` tools use. This page sits beside [boat](BOAT_PARITY.md),
+[boxd and exe.dev](PLATFORM_PARITY.md) and [mxc](MXC_PARITY.md).
+
+open-daytona's column is from its repository (README, `docs/design.md`,
+`docs/daytona-compat.md`, `docs/semantics.md`, `docs/known-gaps.md`,
+`docs/results.md`), read on 2026-11-30 at the head of its default branch. It is
+a reading of what the project says, not a test of it: open-daytona has not been
+run here, and nothing on this page is a measured win. HyperMachine's column
+was written from its code on the same day at `fee69dd9`, not from its own
+documentation.
+
+## The two designs
+
+open-daytona trades isolation strength for deployability. A gVisor sentry is a
+user-space kernel, so a sandbox needs neither root, nor `/dev/kvm`, nor a
+delegated cgroup, nor `/dev/net/tun`: anything a Slurm job may do, it may do.
+The price is that the limits a kernel would hold are polled from outside
+(memory every 50 ms, with about 8% overshoot), CPU is a pinned set of at least
+four cores with no hard cap, and a stopped sandbox keeps its files but not its
+processes.
+
+HyperMachine's microVM sandbox puts each workload behind a hardware
+virtualization boundary with its own guest kernel, so its limits are a guest's
+own (a VM with N vCPUs cannot use N+1 host cores; a guest's OOM killer acts
+inside the guest), and a paused sandbox keeps its memory and processes. The
+price is that it needs KVM (or WHPX/HVF) on the node, which an HPC compute node
+rarely gives a user.
+
+## The matrix
+
+| | open-daytona | HyperMachine | Evidence (HyperMachine) |
+|---|---|---|---|
+| Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); process sandbox with namespaces, seccomp, Landlock-style path confinement | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandbox/src/process/linux.rs` |
+| Runs with no root | yes: only unprivileged user namespaces | process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs` |
+| Runs with no KVM | yes | process sandbox only | as above |
+| Long-lived sandbox with exec and files, rootless | yes | **no**: the process sandbox is one-shot (one command per sandbox), and `hv2-sandboxd` does not use it | `crates/hm-cli/src/sandbox_cmd.rs` |
+| OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | microVM only: pulled and packed as an initramfs; the process sandbox takes a prepared directory | `crates/hv2-sandboxd/src/oci.rs` |
+| Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM | `crates/hm-cli/src/dockerfile.rs`, `crates/hv2-sandboxd/src/builds.rs` |
+| Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
+| CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
+| Disk cap (ENOSPC inside) | yes, per-sandbox overlay `size=` | volumes with quotas (off by default); fixed-size disks; the microVM root is in guest RAM | `crates/hv2-sandboxd/src/ninep/quota.rs`, `disks.rs` |
+| Own network stack; block all | yes (gVisor netstack); `network_block_all` | yes: no network device by default; with `--network`, virtio-net behind a policy gateway | `main.rs` `--network`, `crates/hv2-net` |
+| Egress allowlist | `--net-mode egress`: names only, TLS SNI checked, public addresses only | per-sandbox policy by name and CIDR, header rules, shields on DNS/SYN/SNI | `crates/hv2-net/src/network_policy.rs`, `SHIELDS.md` |
+| Inbound ports, preview URLs | no | yes, `{port}-{id}.{domain}`, native port gateway, custom domains | `crates/hv2-api/src/sandbox_proxy.rs` |
+| Docker in a sandbox | no | yes, with the tools image built `--docker` | `tools/check-docker-sandbox-kvm.py` |
+| GPU sandboxes | no | no (`enable_gpu` refused) | `crates/hv2-core/src/vm.rs` |
+| Stop and start | files kept (`runsc checkpoint`), processes lost | pause keeps memory and processes (diff snapshots); fork; snapshots | `main.rs` pause/resume/fork |
+| Idle TTL | `idle_ttl_sec` (900 s) deletes | timeout deletes or pauses; idle pause | `crates/hv2-sandboxd/src/idle.rs` |
+| Labels, list by labels | yes | yes (`metadata`) | `main.rs` list filter |
+| Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
+| Shell sessions keeping cwd, exported env and functions | yes | **no**: REST exec takes neither cwd nor env; envd `process.Start` takes them per call | `main.rs` `ExecRequest`; `crates/hv2-api/src/envd_process.rs` |
+| Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
+| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | **absent** | no Daytona code in `crates/` |
+| E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
+| Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
+| Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
+| HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | **absent** | none |
+| Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
+| Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | **absent** (no `AGENTS.md`, no skills); an MCP server and a tool ontology exist | `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
+| TLS on the API | no: one gateway over plain HTTP | yes, mTLS between nodes, TLS on the API, FIPS option | `crates/hv2-tls` |
+| Policy over running sandboxes | no | signed shields: syscalls, network, BPF LSM hooks | `SHIELDS.md` |
+
+## Figures
+
+open-daytona reports, from replaying 1,536 recorded terminal-agent RL episodes
+on 48 to 96-core HPC nodes: command round trip 0.070 s median with admission
+(0.14 s with all 1,536 at once) against 0.156 s on Daytona's service; a
+sandbox ready 4.0 s median after its create with all 1,536 started at once,
+against 32.1 s on Daytona; 150 creates at once on one 48-core node ready in
+3.8 s p50 with warm images.
+
+HyperMachine's kept figures are not the same measurement and are not compared
+here: create one at a time 18.89 ms median cold and 0.65 ms from the warm pool
+([report](benchmarks/2026-10-08/warm-pool-kvm/README.md)); 100 cold creates at
+once P50 4.3 to 5.1 s with 16 boot slots
+([report](benchmarks/2026-10-03/current-admission-sixteen/README.md)); all on
+nested KVM under WSL2 on one workstation. There is no kept figure for command
+round trip under hundreds of live sandboxes, and none at 1,536.
+
+## Where open-daytona is ahead
+
+Ranked by what an RL team choosing between the two would hit first:
+
+1. **The Daytona SDK.** A harness written for Daytona (Harbor and others) runs
+   against open-daytona unchanged. HyperMachine speaks E2B's API only. Closing
+   it means serving both Daytona protocols, 0.x (`/api` plus its toolbox) and
+   2.x (`/api/v2`), from `hv2-sandboxd` and the control plane, including shell
+   sessions that keep the working directory, exported variables and functions
+   between commands, which HyperMachine has nowhere.
+2. **A long-lived sandbox where there is no KVM and no root.** This is
+   open-daytona's reason to exist: HPC compute nodes. HyperMachine's rootless
+   sandbox is one-shot and takes no image. Closing it means a long-lived
+   rootless backend for `hv2-sandboxd` that runs an OCI image on a shared
+   read-only layer with a per-sandbox writable layer and disk cap, exec and
+   files into a running sandbox, and the same API, with the process sandbox's
+   namespaces, seccomp and shields as the boundary; and stating plainly that a
+   shared host kernel is a weaker boundary than gVisor's or a VM's.
+3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
+   the control plane finds them, drain on SIGTERM and reload; a shared image
+   cache across nodes.
+4. **A pool-wide FIFO admission queue.** Creates past capacity wait in order
+   at the control plane, with queue ids and retry-in-place, instead of a 503.
+5. **Measured at their scale.** Command round trip and create-to-ready with
+   1,536 sandboxes, from recorded episodes; and the record, replay and compare
+   tool that makes such a run repeatable.
+6. **An agent-native repository.** `AGENTS.md` and skills for deploying a node
+   and connecting a harness.
+
+## Where HyperMachine is ahead
+
+Per open-daytona's own documentation, it has no inbound ports or preview links,
+no Docker in a sandbox, no PTY, no streaming before a command ends, no TLS, no
+pause that keeps processes, no fork or snapshots, no hard CPU cap, and a polled
+memory limit. HyperMachine has each of those (GPU sandboxes neither has). It
+also has a hardware isolation boundary, the E2B SDK, multi-stage Dockerfiles,
+signed policy over running sandboxes, and FIPS builds.
