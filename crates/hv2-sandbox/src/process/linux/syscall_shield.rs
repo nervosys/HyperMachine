@@ -1,4 +1,4 @@
-//! [`Control::SyscallShield`]: system calls trapped to the host, so rules that
+//! [`Control::SyscallShield`](crate::Control::SyscallShield): system calls trapped to the host, so rules that
 //! refuse them can be added to and taken from a workload that is running.
 //!
 //! A seccomp filter cannot be changed once it is installed, and only the

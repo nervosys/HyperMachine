@@ -4,7 +4,7 @@
 //!
 //! | Control | Mechanism |
 //! | --- | --- |
-//! | [`Control::Memory`] | `memory.max` *and* `memory.swap.max` in a cgroup v2 the workload is placed in before `exec` |
+//! | [`Control::Memory`] | `memory.max` *and* `memory.swap.max` in a cgroup v2 the workload is placed in before `exec`, and a cgroup namespace rooted there (see below) |
 //! | [`Control::ProcessCount`] | `pids.max` in the same cgroup (not `RLIMIT_NPROC`: see `Confinement`) |
 //! | [`Control::CpuTime`] | `RLIMIT_CPU`, which the kernel turns into `SIGKILL` |
 //! | [`Control::WallClock`] | this crate, killing the process group |
@@ -13,6 +13,35 @@
 //! | [`Control::FilesystemIsolation`] | `CLONE_NEWNS` plus `pivot_root` onto the root the spec names |
 //! | [`Control::ProcessIsolation`] | `CLONE_NEWPID` and `CLONE_NEWIPC`: the workload is PID 1 in its own namespace and cannot see or signal anything outside |
 //! | [`Control::NoNewPrivileges`] | `prctl(PR_SET_NO_NEW_PRIVS)` |
+//!
+//! # Why a limit comes with a cgroup namespace
+//!
+//! A limit is a file in the workload's cgroup, and the workload runs as the
+//! user who made that cgroup, so it owns the file. Without more, a workload
+//! that could see `/sys/fs/cgroup` (any run on the host's network, where the
+//! sysfs is the host's) wrote `max` to its own `pids.max`, or moved itself
+//! into its caller's cgroup, and was under no limit at all. Reproduced with a
+//! non-root caller in a delegated subtree, the arrangement a systemd session
+//! gives.
+//!
+//! So a limited workload is put in a cgroup namespace rooted at its cgroup
+//! (`CLONE_NEWCGROUP`, in the same `unshare` as everything else, after it has
+//! joined the cgroup), with a user namespace when it is not root, mapping its
+//! own uid to itself so that nothing else about it changes. On a hierarchy
+//! mounted `nsdelegate` (systemd's default) the kernel then refuses it both
+//! ways, whatever path it writes through: a namespace's root may not write its
+//! own resource files, and no process may be moved across a namespace's
+//! boundary. It may still make cgroups below its own and move into them,
+//! where the limit still holds, because limits are hierarchical.
+//!
+//! The probe rehearses both refusals and reports neither control where
+//! either is not refused (no `nsdelegate`, no user namespace for a non-root
+//! caller). Two things stay open: a workload running as root keeps its
+//! capabilities and can `setns` out, as it can out of every namespace here;
+//! and a workload that can reach the host's cgroup tree (through
+//! `/proc/<pid>/root` of a process of its own user) can write the limit files
+//! of *other* cgroups its user owns, such as another workload's. Its own
+//! limits hold.
 //!
 //! # Why `pivot_root` and not `chroot`
 //!
@@ -53,6 +82,10 @@
 //!    `/proc/self/uid_map` above, and the cgroup file above that.
 //! 7. **Mount `/proc` and `/sys`**, which must land inside the new root rather
 //!    than the old one.
+//!    With a limit, `/sys/fs/cgroup` too: a cgroup2 mount made inside the
+//!    workload's cgroup namespace, so it shows the workload's own cgroup and
+//!    nothing else, and a runtime that sizes itself from `memory.max` reads
+//!    the limit it is under.
 //! 8. **Drop every capability**, last, because every step above that mounts
 //!    needs them and the workload must not have them. It is root in its user
 //!    namespace, and root with `CAP_SYS_ADMIN` there owns the mounts made
@@ -181,6 +214,16 @@ pub(super) fn probe() -> Controls {
     };
 
     match CgroupScope::probe() {
+        Ok(Delegated {
+            contained: Err(why),
+            ..
+        }) => {
+            let reason =
+                format!("a workload could lift a cgroup limit it was put under: {why}{restricted}");
+            controls = controls
+                .without(Control::Memory, reason.clone())
+                .without(Control::ProcessCount, reason);
+        }
         Ok(available) => {
             controls = if available.memory {
                 controls.with(Control::Memory)
@@ -876,6 +919,80 @@ fn filesystem_probe_child(
     0
 }
 
+/// The containment probe's child. Returns the exit code its parent decodes in
+/// [`CgroupScope::rehearse_containment`].
+fn containment_probe_child(
+    procs: &CString,
+    limit: &CString,
+    parent_procs: &CString,
+    id_maps: Option<(&[u8], &[u8])>,
+) -> libc::c_int {
+    if write_file(procs, b"0").is_err() {
+        return 1;
+    }
+    let mut flags = libc::CLONE_NEWCGROUP | libc::CLONE_NEWNS;
+    if id_maps.is_some() {
+        flags |= libc::CLONE_NEWUSER;
+    }
+    // SAFETY: unshare takes only flags.
+    if unsafe { libc::unshare(flags) } != 0 {
+        return 2;
+    }
+    if let Some((uid_map, gid_map)) = id_maps {
+        let _ = write_path(c"/proc/self/setgroups", b"deny");
+        if write_path(c"/proc/self/uid_map", uid_map).is_err()
+            || write_path(c"/proc/self/gid_map", gid_map).is_err()
+        {
+            return 3;
+        }
+    }
+    if make_mounts_private().is_err() {
+        return 4;
+    }
+    if write_file(limit, b"max").is_ok() {
+        return 5;
+    }
+    if write_file(parent_procs, b"0").is_ok() {
+        return 6;
+    }
+    if mount_own_cgroup().is_err() {
+        return 7;
+    }
+    0
+}
+
+/// Mount cgroup2 at `/sys/fs/cgroup`, from inside the workload's cgroup
+/// namespace, so that it shows the workload's own cgroup as its root and
+/// nothing above or beside it. No `/sys/fs/cgroup` (a root of the caller's
+/// with no `/sys`) is not an error: there is then no tree to show.
+///
+/// An empty tmpfs goes there first. On the host's sysfs `/sys/fs/cgroup` is
+/// already the root of a cgroup2 mount, and `mount(2)` refuses a filesystem
+/// on the root of a mount of the same superblock (EBUSY), which cgroup2 in a
+/// namespace is. With the tmpfs under it, it is mounted on that instead.
+fn mount_own_cgroup() -> std::io::Result<()> {
+    for (source, fstype) in [(c"tmpfs", c"tmpfs"), (c"cgroup2", c"cgroup2")] {
+        // SAFETY: every pointer is a NUL-terminated literal.
+        if unsafe {
+            libc::mount(
+                source.as_ptr(),
+                c"/sys/fs/cgroup".as_ptr(),
+                fstype.as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                std::ptr::null(),
+            )
+        } != 0
+        {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Turn a [`FilesystemPolicy::Isolated`] into something the child can apply.
 ///
 /// Everything that can be checked or created from the host side happens here,
@@ -1027,10 +1144,12 @@ fn can_set_no_new_privs() -> std::io::Result<()> {
     }
 }
 
-/// Which cgroup controllers this process can actually use.
+/// Which cgroup controllers this process can actually use, and whether a
+/// workload put under one can be kept from lifting it.
 struct Delegated {
     memory: bool,
     pids: bool,
+    contained: Result<(), String>,
 }
 
 /// A cgroup created for one sandboxed run, removed when the run ends.
@@ -1125,7 +1244,91 @@ impl CgroupScope {
             && (!scope.path.join("memory.swap.max").exists()
                 || scope.write("memory.swap.max", "max").is_ok());
         let pids = scope.write("pids.max", "max").is_ok();
-        Ok(Delegated { memory, pids })
+        let contained = if memory || pids {
+            scope
+                .rehearse_containment(if pids { "pids.max" } else { "memory.max" })
+                .map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
+        Ok(Delegated {
+            memory,
+            pids,
+            contained,
+        })
+    }
+
+    /// Put a child in this cgroup the way [`run`] puts a workload in one, and
+    /// have it try to lift the limit: write `max` to `limit_file` and move
+    /// itself into the parent cgroup. Both must be refused. Then the cgroup2
+    /// mount the workload is given must succeed.
+    fn rehearse_containment(&self, limit_file: &str) -> std::io::Result<()> {
+        let procs = path_to_cstring(&self.procs_path())?;
+        let limit = path_to_cstring(&self.path.join(limit_file))?;
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("a cgroup with no parent"))?;
+        let parent_procs = path_to_cstring(&parent.join("cgroup.procs"))?;
+        // SAFETY: getuid and getgid have no preconditions and cannot fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let user_ns = uid != 0;
+        let uid_map = format!("{uid} {uid} 1\n").into_bytes();
+        let gid_map = format!("{gid} {gid} 1\n").into_bytes();
+
+        // SAFETY: the child only makes syscalls and _exit.
+        let pid = unsafe { libc::fork() };
+        match pid {
+            -1 => Err(std::io::Error::last_os_error()),
+            0 => {
+                let code = containment_probe_child(
+                    &procs,
+                    &limit,
+                    &parent_procs,
+                    user_ns.then_some((uid_map.as_slice(), gid_map.as_slice())),
+                );
+                unsafe { libc::_exit(code) };
+            }
+            _ => {
+                let mut status = 0;
+                // SAFETY: `pid` is our child.
+                unsafe { libc::waitpid(pid, &mut status, 0) };
+                if !libc::WIFEXITED(status) {
+                    return Err(std::io::Error::other("the probe child died unexpectedly"));
+                }
+                match libc::WEXITSTATUS(status) {
+                    0 => Ok(()),
+                    1 => Err(std::io::Error::other("the probe could not join its cgroup")),
+                    2 => Err(std::io::Error::other(
+                        "unshare(CLONE_NEWCGROUP) was refused (for a caller that is not \
+                         root it comes with a user namespace, which this kernel did not \
+                         allow)",
+                    )),
+                    3 => Err(std::io::Error::other(
+                        "the user namespace id maps could not be written",
+                    )),
+                    4 => Err(std::io::Error::other(
+                        "the mount namespace could not be detached from the host's propagation",
+                    )),
+                    5 => Err(std::io::Error::other(format!(
+                        "a process in the cgroup's own namespace could still write its \
+                         {limit_file}: cgroup2 is not mounted with nsdelegate here \
+                         (systemd mounts it so; `mount -o remount,nsdelegate \
+                         /sys/fs/cgroup` from the initial namespaces sets it)"
+                    ))),
+                    6 => Err(std::io::Error::other(
+                        "a process in the cgroup's own namespace could still move itself \
+                         out of it: cgroup2 is not mounted with nsdelegate here",
+                    )),
+                    7 => Err(std::io::Error::other(
+                        "cgroup2 could not be mounted inside the cgroup namespace",
+                    )),
+                    other => Err(std::io::Error::other(format!(
+                        "the probe child exited {other}"
+                    ))),
+                }
+            }
+        }
     }
 
     fn write(&self, file: &str, value: &str) -> std::io::Result<()> {
@@ -1283,14 +1486,28 @@ pub(super) fn run(
         clone_flags |=
             libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWNS;
     }
+    // SAFETY: getuid and getgid have no preconditions and cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // A limited workload gets a cgroup namespace rooted at its cgroup, or it
+    // could lift the limit (see the module documentation). A caller that is
+    // not root needs a user namespace for it; when nothing else asked for
+    // one, the workload keeps its own uid in it rather than becoming root.
+    let cgroup_ns = cgroup.is_some();
+    let mut own_ids = false;
+    if cgroup_ns {
+        clone_flags |= libc::CLONE_NEWCGROUP | libc::CLONE_NEWNS;
+        if uid != 0 && clone_flags & libc::CLONE_NEWUSER == 0 {
+            clone_flags |= libc::CLONE_NEWUSER;
+            own_ids = true;
+        }
+    }
     let new_pid_ns = clone_flags & libc::CLONE_NEWPID != 0;
     let new_net_ns = clone_flags & libc::CLONE_NEWNET != 0;
     let new_user_ns = clone_flags & libc::CLONE_NEWUSER != 0;
 
-    // SAFETY: getuid and getgid have no preconditions and cannot fail.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let uid_map = format!("0 {uid} 1\n").into_bytes();
-    let gid_map = format!("0 {gid} 1\n").into_bytes();
+    let (inside_uid, inside_gid) = if own_ids { (uid, gid) } else { (0, 0) };
+    let uid_map = format!("{inside_uid} {uid} 1\n").into_bytes();
+    let gid_map = format!("{inside_gid} {gid} 1\n").into_bytes();
 
     // Kept until the workload has ended, then removed.
     let mut private_root = None;
@@ -1328,6 +1545,7 @@ pub(super) fn run(
 
     let confinement = Confinement {
         procs_file,
+        cgroup_ns,
         cpu_seconds: spec.cpu_time.map(|d| d.as_secs().max(1)),
         no_new_privs: spec.no_new_privileges,
         clone_flags,
@@ -1415,6 +1633,9 @@ pub(super) fn run(
 /// as a deadlock under a multi-threaded parent.
 struct Confinement {
     procs_file: Option<CString>,
+    /// Whether the workload has a cgroup namespace, and so is given a
+    /// cgroup2 mount of its own at `/sys/fs/cgroup`.
+    cgroup_ns: bool,
     cpu_seconds: Option<u64>,
     // No RLIMIT_NPROC, although it looks like a second lock beside pids.max.
     // It counts every task the *user* owns, host-wide and threads included,
@@ -1559,6 +1780,12 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
     //    pivot, because after it the kernel may refuse (see pivot_into).
     if plan.filesystem.is_none() {
         mount_namespaced_filesystems(plan.new_pid_ns, plan.new_net_ns)?;
+    }
+    //    And a cgroup tree that is the workload's own: its cgroup is the root
+    //    of it. Over the host's on the host's sysfs, or on a fresh sysfs's
+    //    empty /sys/fs/cgroup.
+    if plan.cgroup_ns {
+        mount_own_cgroup()?;
     }
 
     // 8. The capabilities the user namespace gave were for the steps above.

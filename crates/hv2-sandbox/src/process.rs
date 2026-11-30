@@ -1046,6 +1046,59 @@ mod tests {
         );
     }
 
+    /// A workload cannot lift the limit it runs under. On the host's network
+    /// it sees a sysfs with the cgroup tree in it, and it runs as the user
+    /// who owns its cgroup's files: before the cgroup namespace it wrote
+    /// `max` to its own `pids.max` and moved itself into its caller's
+    /// cgroup, both through the caller's root at `/proc/<pid>/root`, and was
+    /// under no limit. Now it sees its own cgroup as the root of the tree,
+    /// with its limit in it, and both writes are refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workload_cannot_lift_the_limit_it_runs_under() {
+        let sandbox = ProcessSandbox::new();
+        if !sandbox.controls().enforces(Control::ProcessCount) {
+            eprintln!("skipping: the pids controller is not delegated to this cgroup");
+            return;
+        }
+        let ours = std::fs::read_to_string("/proc/self/cgroup").expect("our cgroup");
+        let ours = ours.trim().trim_start_matches("0::").to_string();
+
+        let script = r#"
+exec 2>&1
+host=/proc/$CALLER/root/sys/fs/cgroup
+echo "sees $(cat /proc/self/cgroup) limit $(cat /sys/fs/cgroup/pids.max)"
+echo max > /sys/fs/cgroup/pids.max && echo RAISED
+echo $$ > "$host$CALLER_CGROUP/cgroup.procs" && echo LEFT
+echo "after $(cat /proc/self/cgroup) limit $(cat /sys/fs/cgroup/pids.max) uid $(id -u)"
+"#;
+        let mut command = SandboxCommand::new("/bin/sh").args(["-c", script]);
+        command
+            .env
+            .insert("CALLER".into(), std::process::id().to_string());
+        command.env.insert("CALLER_CGROUP".into(), ours);
+        let spec = SandboxSpec {
+            max_processes: Some(16),
+            wall_clock: Some(Duration::from_secs(30)),
+            network: NetworkPolicy::Host,
+            ..SandboxSpec::default()
+        };
+        let out = sandbox.run(&command, &spec).expect("run");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("sees 0::/ limit 16"),
+            "the workload should see its own cgroup as the root, with its limit: {text}"
+        );
+        assert!(!text.contains("RAISED"), "it raised its own limit: {text}");
+        assert!(!text.contains("LEFT"), "it left its cgroup: {text}");
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        assert!(
+            text.contains(&format!("after 0::/ limit 16 uid {uid}")),
+            "it should end where it started, as the caller's uid: {text}"
+        );
+    }
+
     /// The limit is the workload's, not the user's. With `RLIMIT_NPROC` set
     /// beside `pids.max`, a caller whose user already owned more threads than
     /// the limit -- counted host-wide -- had every spawn refused with EAGAIN.

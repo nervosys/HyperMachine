@@ -52,8 +52,8 @@ caller asks for it.
 
 | Control | Linux process | Windows process | macOS process | microVM |
 | --- | --- | --- | --- | --- |
-| Memory | cgroup v2 `memory.max` | job object `JobMemoryLimit` | ✗ (`RLIMIT_AS` bounds address space, not usage) | the VM's own memory size |
-| Process count | `pids.max` | job `ActiveProcessLimit` | ✗ (`RLIMIT_NPROC` counts the user's processes, not the workload's) | the guest |
+| Memory | cgroup v2 `memory.max`, in a cgroup namespace rooted at the workload's cgroup | job object `JobMemoryLimit` | ✗ (`RLIMIT_AS` bounds address space, not usage) | the VM's own memory size |
+| Process count | `pids.max`, in the same cgroup namespace | job `ActiveProcessLimit` | ✗ (`RLIMIT_NPROC` counts the user's processes, not the workload's) | the guest |
 | CPU time | `RLIMIT_CPU` | job `PerJobUserTimeLimit` | `RLIMIT_CPU` | guest agent |
 | Wall clock | kill the process group | terminate the job | kill the process group | guest agent |
 | Network isolation | `CLONE_NEWNET` + its own sysfs | an AppContainer with no capabilities | a sandbox profile denying `network*` | no network device |
@@ -146,6 +146,43 @@ the claim is true: is a file inside the root still visible, is a file outside it
 gone, and does the read-only mount refuse a write. A probe that stopped at
 "`pivot_root` returned 0" would report the control on a host where the old root
 was still reachable.
+
+**A limit comes with a cgroup namespace, or a workload lifts it.** A limit is
+a file in the workload's cgroup, and the workload runs as the user who made the
+cgroup, so it owns the file. Until 2026-11-30 a workload on the host's network,
+whose sysfs shows the whole cgroup tree, could write `max` to its own
+`pids.max`, or move itself into its caller's cgroup, and then run under no
+limit. This was reproduced with a non-root caller in a delegated subtree, the
+arrangement a systemd session gives. A workload with the network denied
+could not do it, but only because its fresh sysfs happened to hide the tree.
+
+Now a limited workload unshares `CLONE_NEWCGROUP` after it joins its cgroup,
+with a user namespace when the caller is not root. If nothing else asked for
+that user namespace, the workload's uid maps to itself, so `id` does not
+change. On a hierarchy mounted `nsdelegate` (systemd's default) the kernel
+then refuses both moves, whatever path the workload writes through, including
+the caller's root at `/proc/<pid>/root`:
+
+- a namespace's root may not write its own resource files;
+- no process may be moved across a namespace's boundary.
+
+The workload may still make cgroups below its own and move into them. Limits
+are hierarchical, so that changes nothing. It also gets a cgroup2 mount of
+its own at `/sys/fs/cgroup`, showing its cgroup as the root, so a runtime that
+sizes itself from `memory.max` reads the limit it is under. The mount goes on
+an empty tmpfs, because `mount(2)` refuses cgroup2 on the root of the host's
+cgroup2 mount (`EBUSY`, same superblock).
+
+The probe rehearses both refusals in a throwaway child. Where either one is
+not refused (no `nsdelegate`, or no user namespace for a non-root caller),
+memory and process count are reported as unenforced. Two gaps remain:
+
+- A workload running as root keeps its capabilities and can `setns` out, as
+  it can out of every namespace here.
+- A workload that reaches the host's cgroup tree through `/proc/<pid>/root`
+  of another process of its user can write the limit files of *other*
+  cgroups that user owns, such as a second workload's. Its own limits hold.
+  Process isolation (its own `/proc`) or separate users close this.
 
 A caller who wants a boundary stronger than the host kernel's still uses the
 microVM sandbox.
