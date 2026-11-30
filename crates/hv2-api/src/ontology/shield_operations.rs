@@ -591,9 +591,15 @@ impl HyperMachineOntology {
              shield scoped to `{\"kind\":\"sandboxes\",\"ids\":[...]}` names job ids). A \
              worker started without --shield-dir, or not on Linux, enforces nothing, and \
              nothing here can tell which workers follow the directory except the hits files \
-             they write. Only system-call rules apply to jobs: network and hook rules are \
-             accepted and do nothing to a job. One process writes a shield directory: a \
-             second `hm jobs serve` on the same directory refuses to start.";
+             they write. System-call rules apply to every job. Hook rules (BPF LSM) apply \
+             only to the jobs of a worker run as ROOT with `--run-as USER` on a kernel with \
+             BPF LSM: it runs each job as USER in a cgroup root made, puts the rules on that \
+             cgroup alone before the job starts, and takes them off when it ends. Any other \
+             worker runs a job a hook shield covers with \"hook shield\" listed as not \
+             enforced (a strict job does not start), so check a job's `unenforced` before \
+             relying on a hook rule. Network rules are accepted and do nothing to a job. One \
+             process writes a shield directory: a second `hm jobs serve` on the same \
+             directory refuses to start.";
         let specs = vec![
             Spec::new("jobs_list_shields", "List A Jobs Store's Shields", "GET", "/shields")
                 .about(format!(
@@ -668,8 +674,8 @@ impl HyperMachineOntology {
                  NOTHING until an operator signs and loads it, and this is the route an agent \
                  uses. `proposedBy` is free text, not checked: never treat it as who proposed \
                  or as approval. At most 256 proposals wait at once (409), so anyone holding \
-                 the jobs token can fill the list. For jobs, write system-call rules: \
-                 {workers_note}"
+                 the jobs token can fill the list. For jobs, write system-call rules, and hook \
+                 rules only for root `--run-as` workers: {workers_note}"
             ))
             .takes(
                 json!({ "type": "object", "required": ["spec"], "properties": {

@@ -380,6 +380,57 @@ pub struct SandboxSpec {
     /// System calls trapped to the caller while the workload runs. Requires
     /// [`Control::SyscallShield`].
     pub syscall_shield: Option<SyscallShield>,
+    /// Run the workload as this user instead of the caller's. Linux only, and
+    /// only for a caller that is root: see [`RunAs`].
+    pub run_as: Option<RunAs>,
+    /// Told the id of the cgroup the workload runs in, before it starts and
+    /// after it ends. Linux only; see [`CgroupWatch`].
+    pub cgroup_watch: Option<CgroupWatcher>,
+}
+
+/// The user a workload runs as, when it is not the caller's.
+///
+/// For a caller that is root, which a workload must not be: root is not
+/// confined by anything here (it can `setns` out of any namespace). With
+/// `run_as` the caller sets up every namespace, mount and cgroup as root,
+/// with no user namespace, and the workload's process becomes this user just
+/// before `exec`: the groups, then the gid, then the uid, after the
+/// capability bounding set is emptied. Changing the uid from 0 clears the
+/// rest of its capabilities. The workload then cannot write the cgroup it is
+/// in (root made it), make one under it, or leave it.
+///
+/// `uid` 0 is refused, as is a caller that is not root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAs {
+    pub uid: u32,
+    pub gid: u32,
+    /// Supplementary groups. Empty: none.
+    pub groups: Vec<u32>,
+}
+
+/// Told about the cgroup a workload runs in.
+///
+/// [`CgroupWatch::entered`] is called in the caller, after the cgroup is
+/// made and before the workload is started, with its id (the directory's
+/// inode number, what `bpf_get_current_cgroup_id` returns for a process in
+/// it). An error stops the run before anything is started.
+/// [`CgroupWatch::left`] is called once the workload has ended, before the
+/// cgroup is removed. A spec with a watcher gets a cgroup even with no
+/// limit, so it needs what a limit needs: [`Control::Memory`] or
+/// [`Control::ProcessCount`] enforced here.
+pub trait CgroupWatch: Send + Sync {
+    fn entered(&self, cgroup_id: u64) -> Result<(), String>;
+    fn left(&self, cgroup_id: u64);
+}
+
+/// A [`CgroupWatch`], as a spec holds it.
+#[derive(Clone)]
+pub struct CgroupWatcher(pub Arc<dyn CgroupWatch>);
+
+impl fmt::Debug for CgroupWatcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CgroupWatcher").finish_non_exhaustive()
+    }
 }
 
 /// A trapped system call, as the caller's [`SyscallGate`] sees it.
@@ -473,6 +524,8 @@ impl SandboxSpec {
             isolate_ui: false,
             best_effort: false,
             syscall_shield: None,
+            run_as: None,
+            cgroup_watch: None,
         }
     }
 

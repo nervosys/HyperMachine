@@ -1361,7 +1361,10 @@ pub(super) fn run(
 ) -> Result<SandboxOutput, SandboxError> {
     // Set up the cgroup in the parent, where errors can still be reported
     // before anything has been started.
-    let cgroup = if spec.memory_bytes.is_some() || spec.max_processes.is_some() {
+    let cgroup = if spec.memory_bytes.is_some()
+        || spec.max_processes.is_some()
+        || spec.cgroup_watch.is_some()
+    {
         let scope = CgroupScope::create().map_err(|e| SandboxError::ConfinementFailed {
             control: Control::Memory,
             source: e,
@@ -1409,6 +1412,24 @@ pub(super) fn run(
         Some(scope)
     } else {
         None
+    };
+
+    // A watcher hears of the cgroup before anything runs in it, and may stop
+    // the run.
+    let watched = match (&spec.cgroup_watch, &cgroup) {
+        (Some(watcher), Some(scope)) => {
+            let id = hv2_cgroup_id(&scope.path).map_err(|e| {
+                SandboxError::Runtime(format!("the workload's cgroup has no id: {e}"))
+            })?;
+            watcher.0.entered(id).map_err(|e| {
+                SandboxError::Runtime(format!("the cgroup watcher stopped the run: {e}"))
+            })?;
+            Some(Watched {
+                watcher: watcher.clone(),
+                id,
+            })
+        }
+        _ => None,
     };
 
     // The supervisor runs before the spawn: `exec` itself may be trapped,
@@ -1486,6 +1507,12 @@ pub(super) fn run(
         clone_flags |=
             libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWNS;
     }
+    // A workload run as another user is set up by root itself: every
+    // namespace without a user namespace, which root does not need and in
+    // which the user's ids would not be mapped.
+    if spec.run_as.is_some() {
+        clone_flags &= !libc::CLONE_NEWUSER;
+    }
     // SAFETY: getuid and getgid have no preconditions and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     // A limited workload gets a cgroup namespace rooted at its cgroup, or it
@@ -1546,8 +1573,15 @@ pub(super) fn run(
     let confinement = Confinement {
         procs_file,
         cgroup_ns,
+        run_as: spec.run_as.as_ref().map(|r| RunAsPlan {
+            uid: r.uid,
+            gid: r.gid,
+            groups: r.groups.clone(),
+        }),
         cpu_seconds: spec.cpu_time.map(|d| d.as_secs().max(1)),
-        no_new_privs: spec.no_new_privileges,
+        // A setuid program must not make a workload run as another user root
+        // again: uid 0 owns the cgroup it is in.
+        no_new_privs: spec.no_new_privileges || spec.run_as.is_some(),
         clone_flags,
         new_user_ns,
         new_pid_ns,
@@ -1617,6 +1651,7 @@ pub(super) fn run(
     if let Some(supervisor) = supervisor {
         supervisor.finish();
     }
+    drop(watched);
     drop(cgroup);
     // The workload is gone; so is its way out, and the root that was made
     // for it.
@@ -1636,6 +1671,8 @@ struct Confinement {
     /// Whether the workload has a cgroup namespace, and so is given a
     /// cgroup2 mount of its own at `/sys/fs/cgroup`.
     cgroup_ns: bool,
+    /// The user to become before `exec`, when it is not the caller.
+    run_as: Option<RunAsPlan>,
     cpu_seconds: Option<u64>,
     // No RLIMIT_NPROC, although it looks like a second lock beside pids.max.
     // It counts every task the *user* owns, host-wide and threads included,
@@ -1795,6 +1832,9 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
     if plan.new_user_ns {
         drop_capabilities()?;
     }
+    if let Some(user) = plan.run_as.as_ref() {
+        become_user(user)?;
+    }
 
     // Become a process group leader so the deadline can kill the whole group.
     // SAFETY: setpgid on self with group 0 has no preconditions.
@@ -1860,6 +1900,14 @@ const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
 /// kernel, read-only ones read-only, because they came from a namespace that
 /// one does not own.
 fn drop_capabilities() -> std::io::Result<()> {
+    drop_bounding_and_ambient()?;
+    clear_capability_sets()
+}
+
+/// Empty the bounding and ambient sets: no capability can be had again,
+/// whatever is executed. Needs `CAP_SETPCAP`, so it comes before anything
+/// that clears the effective set.
+fn drop_bounding_and_ambient() -> std::io::Result<()> {
     // Capabilities are numbered from zero without gaps, and the kernel
     // answers EINVAL for the first number past its last one.
     for capability in 0..64 {
@@ -1885,6 +1933,11 @@ fn drop_capabilities() -> std::io::Result<()> {
     {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Empty the effective, permitted and inheritable sets.
+fn clear_capability_sets() -> std::io::Result<()> {
     let header = CapHeader {
         version: CAPABILITY_VERSION_3,
         pid: 0,
@@ -1907,6 +1960,48 @@ fn drop_capabilities() -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Become the user a spec's `run_as` names: root's last act in the child.
+/// The bounding and ambient sets go first, while `CAP_SETPCAP` is still held;
+/// then the groups, the gid and the uid, which needs `CAP_SETUID` and, going
+/// from 0 to another uid, clears the permitted and effective sets; then the
+/// sets are cleared anyway.
+fn become_user(user: &RunAsPlan) -> std::io::Result<()> {
+    drop_bounding_and_ambient()?;
+    // SAFETY: `groups` is a live slice of its stated length.
+    if unsafe { libc::setgroups(user.groups.len(), user.groups.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: setresgid and setresuid take no pointers.
+    if unsafe { libc::setresgid(user.gid, user.gid, user.gid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    if unsafe { libc::setresuid(user.uid, user.uid, user.uid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    clear_capability_sets()
+}
+
+/// A cgroup a watcher was told of: dropping it tells the watcher the
+/// workload has left, on every way out of [`run`], a failed spawn included.
+struct Watched {
+    watcher: crate::CgroupWatcher,
+    id: u64,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.watcher.0.left(self.id);
+    }
+}
+
+/// A spec's `run_as`, built before the fork.
+struct RunAsPlan {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    groups: Vec<libc::gid_t>,
 }
 
 /// Write `data` to `path`, using only async-signal-safe calls.
@@ -1939,6 +2034,13 @@ fn write_path(path: &std::ffi::CStr, data: &[u8]) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// A cgroup v2 directory's id: its inode number, which is what
+/// `bpf_get_current_cgroup_id` returns for a process in it.
+fn hv2_cgroup_id(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(path)?.ino())
 }
 
 /// Turn a path into a NUL-terminated string, in the parent where allocating is

@@ -120,11 +120,43 @@ live in a shield directory of their own, which one `hm jobs serve
 - It writes what it matched to `DIR/hits/<worker>.json`. `GET /shields/hits`
   on the server adds every worker's file to its own, and `GET /shields` lists
   the workers it found there.
-- Only system-call rules apply to a job. Network and hook rules are accepted
-  and do nothing to it.
+- System-call rules apply to every job. Hook rules apply to the jobs of a
+  worker run as root with `--run-as USER`, on a kernel with BPF LSM (below).
+  Network rules are accepted and do nothing to a job.
 - Trapping needs Linux. `hm jobs worker --shield-dir` refuses to start
   elsewhere, and a job on a kernel without seccomp user-notify lists the
   control as not enforced (or, with `strict`, does not start).
+
+### Hooks, in jobs (`hm jobs worker --run-as USER --shield-dir`)
+
+A worker run as root with `--run-as USER` runs every job as `USER` (its uid
+and primary group, no supplementary groups; root is refused) and holds a BPF
+LSM engine. Root sets each job up, with no user namespace: it makes the job's
+cgroup, its namespaces and its mounts, then the job's process empties its
+capability bounding set, takes the user's ids, and sets no-new-privileges, so
+no setuid program gives root back. The job then cannot write its cgroup, make
+one under it, or leave it, and it holds no capability to touch BPF with.
+
+- The engine puts a shield's hook rules on the job's own cgroup **before the
+  job starts** (`hv2_sandbox::CgroupWatch`), so the job's first instruction
+  runs under them, and takes them off when it ends. A rule is scoped to that
+  one cgroup (`Scope::Cgroup`), never to the whole host: the worker and every
+  other process are untouched. Each rule carries its shield's expiry, which
+  the program enforces itself should the worker stop reading the directory.
+- A hook shield loaded, enforced or revoked while jobs run reaches them at the
+  worker's next read of the directory (every two seconds).
+- The kernel counts matches; the worker records the new ones every two
+  seconds and when a job ends, one hit standing for N matches, credited as in
+  a guest: the first enforcing shield naming the hook takes the refusals,
+  every other shield records them as matched, and every shield records the
+  monitored matches. Hits name the job.
+- A worker that cannot hold the engine (not root, no `--run-as`, no BPF LSM,
+  or no cgroups for its jobs) says so when it starts and still enforces the
+  system-call rules. A job a shield with hook rules covers then lists "hook
+  shield" as not enforced, and a `strict` job does not start. This is decided
+  when the job starts.
+- What the job's files and working directory are is the operator's: the job
+  reads and writes as `USER`.
 
 ### System calls, in VM sandboxes (`--shield-guests`)
 
@@ -295,6 +327,8 @@ nothing can be loaded.
 hm jobs serve  --store S --shield-dir /var/lib/hv2/job-shields [--token T] \
                [--shield-min-monitor 3600] [--shield-two-keys]
 hm jobs worker --store S --shield-dir /var/lib/hv2/job-shields     # Linux
+sudo hm jobs worker --store S --shield-dir /var/lib/hv2/job-shields --run-as hmjobs
+                                          # Linux, root: hook rules too
 hm shield --endpoint http://127.0.0.1:7878 ...                     # HV2_API_KEY=T
 ```
 

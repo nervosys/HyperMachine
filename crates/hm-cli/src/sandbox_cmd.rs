@@ -218,6 +218,8 @@ pub fn spec_of(args: &RunArgs) -> Result<SandboxSpec> {
         isolate_ui: args.isolate_ui,
         best_effort: !args.strict,
         syscall_shield: None,
+        run_as: None,
+        cgroup_watch: None,
     })
 }
 

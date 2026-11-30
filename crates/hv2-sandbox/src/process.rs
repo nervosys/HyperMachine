@@ -173,6 +173,40 @@ impl Sandbox for ProcessSandbox {
             _ => spec,
         };
 
+        if let Some(run_as) = &spec.run_as {
+            if !cfg!(target_os = "linux") {
+                return Err(SandboxError::InvalidSpec(
+                    "a workload runs as another user only on Linux".to_string(),
+                ));
+            }
+            if run_as.uid == 0 {
+                return Err(SandboxError::InvalidSpec(
+                    "run_as names root, which nothing here confines".to_string(),
+                ));
+            }
+            if !caller_is_root() {
+                return Err(SandboxError::InvalidSpec(
+                    "a workload runs as another user only for a caller that is root".to_string(),
+                ));
+            }
+        }
+        if spec.cgroup_watch.is_some() {
+            if !cfg!(target_os = "linux") {
+                return Err(SandboxError::InvalidSpec(
+                    "a cgroup watch needs cgroups, which only Linux has".to_string(),
+                ));
+            }
+            if !self.controls.enforces(Control::Memory)
+                && !self.controls.enforces(Control::ProcessCount)
+            {
+                return Err(SandboxError::InvalidSpec(
+                    "a cgroup watch needs a cgroup the workload cannot leave, and this host \
+                     cannot make one: see why memory and process count are not enforced"
+                        .to_string(),
+                ));
+            }
+        }
+
         // Reconcile before anything is started. A workload that has already
         // begun cannot be un-started, and discovering the sandbox is weaker
         // than promised afterwards is too late to matter.
@@ -204,6 +238,19 @@ impl Sandbox for ProcessSandbox {
         let mut output = run_confined(command, &effective, io)?;
         output.unenforced = unenforced;
         Ok(output)
+    }
+}
+
+/// Whether this process runs as root.
+fn caller_is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
 
@@ -1097,6 +1144,132 @@ echo "after $(cat /proc/self/cgroup) limit $(cat /sys/fs/cgroup/pids.max) uid $(
             text.contains(&format!("after 0::/ limit 16 uid {uid}")),
             "it should end where it started, as the caller's uid: {text}"
         );
+    }
+
+    /// A root caller runs the workload as the user it names, holding no
+    /// capability, with namespaces made by root and no user namespace; a
+    /// caller that is not root is refused, never quietly run as itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workload_runs_as_the_user_it_is_given() {
+        let sandbox = ProcessSandbox::new();
+        let script = r#"
+exec 2>&1
+echo "ids $(id -u) $(id -g) [$(id -G)]"
+grep -E "CapEff|NoNewPrivs" /proc/self/status
+[ -w /sys/fs/cgroup/pids.max ] && echo max > /sys/fs/cgroup/pids.max && echo RAISED
+echo ran
+"#;
+        let command = SandboxCommand::new("/bin/sh").args(["-c", script]);
+        let nobody = crate::RunAs {
+            uid: 65534,
+            gid: 65534,
+            groups: Vec::new(),
+        };
+        let spec = SandboxSpec {
+            run_as: Some(nobody.clone()),
+            wall_clock: Some(Duration::from_secs(30)),
+            network: NetworkPolicy::Host,
+            ..SandboxSpec::default()
+        };
+        if !caller_is_root() {
+            let refused = sandbox.run(&command, &spec).expect_err("refused");
+            assert!(refused.to_string().contains("root"), "{refused}");
+            return;
+        }
+        let out = sandbox.run(&command, &spec).expect("run");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("ids 65534 65534 [65534]"), "{text}");
+        assert!(text.contains("CapEff:\t0000000000000000"), "{text}");
+        assert!(
+            text.contains("NoNewPrivs:\t1"),
+            "a setuid program would give root back: {text}"
+        );
+        assert!(text.contains("ran"), "{text}");
+
+        // With the namespaces a confined spec asks for, made by root, and a
+        // limit in a cgroup root owns.
+        let confined = SandboxSpec {
+            run_as: Some(nobody),
+            max_processes: sandbox
+                .controls()
+                .enforces(Control::ProcessCount)
+                .then_some(16),
+            network: NetworkPolicy::Denied,
+            isolate_processes: true,
+            no_new_privileges: true,
+            wall_clock: Some(Duration::from_secs(30)),
+            best_effort: true,
+            ..SandboxSpec::default()
+        };
+        let out = sandbox.run(&command, &confined).expect("run confined");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("ids 65534 65534 [65534]"), "{text}");
+        assert!(text.contains("CapEff:\t0000000000000000"), "{text}");
+        assert!(!text.contains("RAISED"), "it raised its limit: {text}");
+        assert!(text.contains("ran"), "{text}");
+    }
+
+    /// A watcher is told the cgroup's id before the workload starts and
+    /// again when it has ended, and it is the cgroup the workload is in: the
+    /// root of the cgroup tree the workload sees. A spec with a watcher and no
+    /// limit still gets one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cgroup_watcher_hears_of_the_workloads_cgroup_first() {
+        #[derive(Default)]
+        struct Seen(std::sync::Mutex<Vec<(&'static str, u64)>>);
+        impl crate::CgroupWatch for Seen {
+            fn entered(&self, id: u64) -> Result<(), String> {
+                self.0.lock().unwrap().push(("entered", id));
+                Ok(())
+            }
+            fn left(&self, id: u64) {
+                self.0.lock().unwrap().push(("left", id));
+            }
+        }
+        let seen = Arc::new(Seen::default());
+        let sandbox = ProcessSandbox::new();
+        let command = SandboxCommand::new("/bin/sh").args(["-c", "stat -c %i /sys/fs/cgroup"]);
+        let spec = SandboxSpec {
+            cgroup_watch: Some(crate::CgroupWatcher(seen.clone())),
+            wall_clock: Some(Duration::from_secs(30)),
+            network: NetworkPolicy::Host,
+            ..SandboxSpec::default()
+        };
+        let controls = sandbox.controls();
+        if !controls.enforces(Control::Memory) && !controls.enforces(Control::ProcessCount) {
+            let refused = sandbox.run(&command, &spec).expect_err("refused");
+            assert!(refused.to_string().contains("cgroup"), "{refused}");
+            assert!(seen.0.lock().unwrap().is_empty());
+            return;
+        }
+        let out = sandbox.run(&command, &spec).expect("run");
+        let inode: u64 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("an inode number");
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            vec![("entered", inode), ("left", inode)]
+        );
+
+        // A watcher that refuses stops the run before anything starts.
+        struct No;
+        impl crate::CgroupWatch for No {
+            fn entered(&self, _: u64) -> Result<(), String> {
+                Err("not this one".into())
+            }
+            fn left(&self, _: u64) {
+                panic!("left without having entered");
+            }
+        }
+        let refused = SandboxSpec {
+            cgroup_watch: Some(crate::CgroupWatcher(Arc::new(No))),
+            ..spec
+        };
+        let err = sandbox.run(&command, &refused).expect_err("stopped");
+        assert!(err.to_string().contains("not this one"), "{err}");
     }
 
     /// The limit is the workload's, not the user's. With `RLIMIT_NPROC` set

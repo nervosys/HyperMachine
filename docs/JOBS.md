@@ -129,6 +129,11 @@ system call asks the shields in force at that moment, for a sandbox named by the
 Workers only read the registry, refusing one that rolls its log back, and write their hits to
 `DIR/hits/`. See [SHIELDS.md](SHIELDS.md#system-calls-in-jobs-hm-jobs-worker---shield-dir).
 
+A worker run as root with `--run-as USER` (Linux) runs every job as `USER` in a cgroup root
+made, which the job can neither write, divide nor leave, and with `--shield-dir` also puts the
+shields' hook rules (BPF LSM) on each job's cgroup before the job starts. See
+[SHIELDS.md](SHIELDS.md#hooks-in-jobs-hm-jobs-worker---run-as-user---shield-dir).
+
 ## VM scheduling implementation requirements
 
 Interval publication is available through the CLI:

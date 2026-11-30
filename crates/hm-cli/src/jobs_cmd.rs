@@ -87,6 +87,11 @@ pub enum JobsCommand {
         /// reads the registry, checking it, and writes its hits there
         #[arg(long)]
         shield_dir: Option<PathBuf>,
+        /// Run every job as this user (a name, or UID:GID), for a worker run
+        /// as root (Linux). Its jobs cannot leave or lift their cgroups, and
+        /// with --shield-dir the shields' hook rules are put on each job
+        #[arg(long, value_name = "USER")]
+        run_as: Option<String>,
     },
     /// Serve the REST mirror, /api/v1/jobs, over this store
     Serve {
@@ -450,10 +455,23 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
             concurrency,
             lease_secs,
             shield_dir,
+            run_as,
         } => {
             let mut s = s;
             s.lease = Duration::from_secs(lease_secs.max(3 * hv2_jobs::HEARTBEAT.as_secs()));
             let mut config = WorkerConfig::named_for_this_process(labels, concurrency);
+            if let Some(user) = run_as {
+                let user = hv2_jobs::worker::user_named(&user)
+                    .map_err(|e| anyhow::anyhow!("--run-as: {e}"))?;
+                if !running_as_root() {
+                    bail!("--run-as: only a worker run as root runs its jobs as another user");
+                }
+                eprintln!(
+                    "hm jobs worker {}: running jobs as uid {} gid {}",
+                    config.name, user.uid, user.gid
+                );
+                config.run_as = Some(user);
+            }
             if let Some(dir) = shield_dir {
                 if !cfg!(target_os = "linux") {
                     bail!(
@@ -461,12 +479,25 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
                          worker has"
                     );
                 }
-                let shields = hv2_jobs::worker::WorkerShields::open(&dir, &config.name)
+                let mut shields = hv2_jobs::worker::WorkerShields::open(&dir, &config.name)
                     .map_err(|e| anyhow::anyhow!("--shield-dir {}: {e}", dir.display()))?;
+                if let Err(e) = shields.hold_hooks(config.run_as.as_ref()) {
+                    eprintln!(
+                        "hm jobs worker {}: shields' hook rules are not enforced: {e}. A job \
+                         they cover lists \"hook shield\" as not enforced; with strict it does \
+                         not start",
+                        config.name
+                    );
+                }
                 eprintln!(
-                    "hm jobs worker {}: enforcing the shields in {}",
+                    "hm jobs worker {}: enforcing the shields in {} (system calls{})",
                     config.name,
-                    dir.display()
+                    dir.display(),
+                    if shields.holds_hooks() {
+                        ", and hooks on each job's cgroup"
+                    } else {
+                        ""
+                    }
                 );
                 config.shields = Some(Arc::new(shields));
             }
@@ -548,5 +579,18 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
             .await?;
             Ok(0)
         }
+    }
+}
+
+/// Whether this process runs as root.
+fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }

@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cron;
 pub mod dispatch;
+mod hooks;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod schedule;

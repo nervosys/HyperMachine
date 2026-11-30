@@ -19,6 +19,14 @@
 //! `hits/<worker>.json` there for the writer to report. Trapping needs Linux
 //! (seccomp user-notify); elsewhere a job lists the control as not enforced,
 //! or with `strict` does not start.
+//!
+//! A shield's hook rules (BPF LSM) need more: a worker that runs as root and
+//! runs its jobs as another user ([`WorkerConfig::run_as`], `hm jobs worker
+//! --run-as USER`), on a kernel with BPF LSM. That worker holds the hook
+//! engine and puts the rules on each job's own cgroup before the job starts
+//! (see the `hooks` module). Any other worker runs a job that a shield with
+//! hook rules covers with "hook shield" listed as not enforced, or, with
+//! `strict`, does not start it.
 
 use std::fs::File;
 use std::io::Write;
@@ -28,12 +36,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hv2_sandbox::{
-    FilesystemPolicy, NetworkPolicy, OutputStream, ProcessSandbox, RunIo, Sandbox, SandboxCommand,
-    SandboxError, SandboxSpec, SyscallShield,
+    CgroupWatch, CgroupWatcher, Control, FilesystemPolicy, NetworkPolicy, OutputStream,
+    ProcessSandbox, RunAs, RunIo, Sandbox, SandboxCommand, SandboxError, SandboxSpec,
+    SyscallShield,
 };
 use hv2_shield::dir::Follower;
 use hv2_shield::Live;
 
+use crate::hooks::JobHooks;
 use crate::{now_ms, parse_size, JobSpec, JobState, Phase, Store, HEARTBEAT};
 
 /// How a worker runs.
@@ -49,6 +59,78 @@ pub struct WorkerConfig {
     pub poll: Duration,
     /// The shields it enforces on its jobs, if any.
     pub shields: Option<Arc<WorkerShields>>,
+    /// The user its jobs run as, for a worker that runs as root. See
+    /// [`hv2_sandbox::RunAs`]; [`user_named`] makes one.
+    pub run_as: Option<RunAs>,
+}
+
+/// What a job lists as not enforced when a shield with hook rules covers it
+/// and its worker holds no hook engine.
+pub const HOOKS_UNENFORCED: &str = "hook shield: its worker cannot put BPF LSM rules on a job \
+     (that needs a root worker with --run-as, on a kernel with BPF LSM)";
+
+/// The user `name` names, as a job's [`RunAs`]: its uid and primary group,
+/// and no supplementary group. `name` is a user name, or `UID:GID`. Root is
+/// refused: a job run as root is not confined.
+///
+/// # Errors
+///
+/// If there is no such user, it is root, or this is not Linux.
+pub fn user_named(name: &str) -> Result<RunAs, String> {
+    let (uid, gid) = match name.split_once(':') {
+        Some((uid, gid)) => (
+            uid.parse::<u32>()
+                .map_err(|_| format!("{name}: not UID:GID"))?,
+            gid.parse::<u32>()
+                .map_err(|_| format!("{name}: not UID:GID"))?,
+        ),
+        None => lookup_user(name)?,
+    };
+    if uid == 0 || gid == 0 {
+        return Err(format!(
+            "{name} is root, or in root's group: a job run so is not confined"
+        ));
+    }
+    Ok(RunAs {
+        uid,
+        gid,
+        groups: vec![gid],
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn lookup_user(name: &str) -> Result<(u32, u32), String> {
+    let c_name = std::ffi::CString::new(name).map_err(|_| format!("{name:?}: not a user name"))?;
+    let mut buf = vec![0u8; 16 * 1024];
+    // SAFETY: an all-zero passwd is a valid value of the plain C struct.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is to a live value of its type, and `buf` is
+    // `buf.len()` bytes the call may write the strings to.
+    let rc = unsafe {
+        libc::getpwnam_r(
+            c_name.as_ptr(),
+            &mut entry,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "looking up user {name}: {}",
+            std::io::Error::from_raw_os_error(rc)
+        ));
+    }
+    if found.is_null() {
+        return Err(format!("no user {name}"));
+    }
+    Ok((entry.pw_uid, entry.pw_gid))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lookup_user(name: &str) -> Result<(u32, u32), String> {
+    Err(format!("{name}: a job runs as another user only on Linux"))
 }
 
 /// How often a worker reads its shield directory again, and writes its hits.
@@ -61,6 +143,8 @@ pub struct WorkerShields {
     live: Arc<Live>,
     /// What its hits file is named by.
     name: String,
+    /// The hook engine, for a worker that holds one.
+    hooks: Option<Mutex<JobHooks>>,
 }
 
 impl std::fmt::Debug for WorkerShields {
@@ -88,7 +172,81 @@ impl WorkerShields {
             live: follower.live(),
             follower: Mutex::new(follower),
             name: name.into(),
+            hooks: None,
         })
+    }
+
+    /// Hold a hook engine, and put the shields' hook rules on every job's
+    /// cgroup. For a worker that runs as root and runs its jobs as another
+    /// user: see the module's "Shields".
+    ///
+    /// # Errors
+    ///
+    /// If `run_as` is `None` (a job run as root could undo the rules), if
+    /// the engine cannot be made here (not Linux, not root, no BPF LSM), or if
+    /// this host cannot give a job a cgroup of its own.
+    pub fn hold_hooks(&mut self, run_as: Option<&RunAs>) -> Result<(), String> {
+        if run_as.is_none() {
+            return Err(
+                "hook rules need the jobs run as another user (--run-as): a job run as root \
+                 could undo them"
+                    .into(),
+            );
+        }
+        let controls = ProcessSandbox::new().controls();
+        if !controls.enforces(Control::Memory) && !controls.enforces(Control::ProcessCount) {
+            return Err(
+                "hook rules are put on a job's own cgroup, and this host cannot make one".into(),
+            );
+        }
+        self.hooks = Some(Mutex::new(JobHooks::new()?));
+        Ok(())
+    }
+
+    /// Whether this worker puts hook rules on its jobs.
+    pub fn holds_hooks(&self) -> bool {
+        self.hooks.is_some()
+    }
+
+    /// Whether a shield in force for job `id` has hook rules.
+    fn hooks_cover(&self, id: &str) -> bool {
+        let registry = self.live.registry();
+        let now = hv2_shield::now_secs();
+        let covered = registry
+            .in_force(id, now)
+            .any(|(entry, _)| !entry.spec().hooks.is_empty());
+        covered
+    }
+
+    /// What the worker adds to job `id`'s sandbox, as `run_as`.
+    fn controls_for(self: &Arc<Self>, id: &str, run_as: Option<&RunAs>) -> JobControls {
+        let mut controls = JobControls {
+            syscall_shield: Some(self.shield_for(id)),
+            run_as: run_as.cloned(),
+            ..JobControls::default()
+        };
+        if self.hooks.is_some() {
+            controls.cgroup_watch = Some(CgroupWatcher(Arc::new(JobWatch {
+                shields: Arc::clone(self),
+                job: id.to_string(),
+            })));
+        } else if self.hooks_cover(id) {
+            controls.unenforced.push(HOOKS_UNENFORCED.to_string());
+        }
+        controls
+    }
+
+    /// Put the hook rules in force now on the running jobs, and record what
+    /// the kernel counted.
+    fn refresh_hooks(&self) {
+        if let Some(hooks) = &self.hooks {
+            let now = hv2_shield::now_secs();
+            let mut hooks = hooks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = hooks.apply(&self.live, now) {
+                tracing::error!("{}: hook shields: {e}", self.name);
+            }
+            hooks.collect(&self.live, now);
+        }
     }
 
     /// The shields in force.
@@ -148,6 +306,7 @@ impl WorkerShields {
         while !stop.load(Ordering::SeqCst) {
             if since.elapsed() >= SHIELD_REFRESH {
                 self.refresh(&mut last_error);
+                self.refresh_hooks();
                 self.report(&mut written);
                 since = Instant::now();
             }
@@ -169,8 +328,53 @@ impl WorkerConfig {
             concurrency: concurrency.max(1),
             poll: Duration::from_secs(1),
             shields: None,
+            run_as: None,
         }
     }
+}
+
+/// A job's cgroup, told to the worker's hook engine.
+struct JobWatch {
+    shields: Arc<WorkerShields>,
+    job: String,
+}
+
+impl CgroupWatch for JobWatch {
+    fn entered(&self, cgroup_id: u64) -> Result<(), String> {
+        let Some(hooks) = &self.shields.hooks else {
+            return Ok(());
+        };
+        hooks.lock().unwrap_or_else(|e| e.into_inner()).enter(
+            &self.shields.live,
+            &self.job,
+            cgroup_id,
+            hv2_shield::now_secs(),
+        )
+    }
+
+    fn left(&self, _cgroup_id: u64) {
+        if let Some(hooks) = &self.shields.hooks {
+            hooks.lock().unwrap_or_else(|e| e.into_inner()).leave(
+                &self.shields.live,
+                &self.job,
+                hv2_shield::now_secs(),
+            );
+        }
+    }
+}
+
+/// What a worker adds to a job's own sandbox settings.
+#[derive(Debug, Default)]
+pub struct JobControls {
+    /// Its trappable calls, trapped and asked of the shields.
+    pub syscall_shield: Option<SyscallShield>,
+    /// The user it runs as.
+    pub run_as: Option<RunAs>,
+    /// Told of the job's cgroup.
+    pub cgroup_watch: Option<CgroupWatcher>,
+    /// Controls the worker cannot give it, listed with what the sandbox
+    /// could not; with `strict` the job does not start.
+    pub unenforced: Vec<String>,
 }
 
 /// Run until `stop` is set, then finish the jobs in hand and return.
@@ -190,9 +394,20 @@ pub fn run(store: &Store, config: &WorkerConfig, stop: &AtomicBool) {
                     match store.claim(&name, &config.labels) {
                         Ok(Some(claim)) => {
                             tracing::info!("{name}: running job {}", claim.id);
-                            let shield = config.shields.as_ref().map(|s| s.shield_for(&claim.id));
-                            let state =
-                                run_job_with(store, &claim.id, &claim.spec, &claim.token, shield);
+                            let controls = match &config.shields {
+                                Some(s) => s.controls_for(&claim.id, config.run_as.as_ref()),
+                                None => JobControls {
+                                    run_as: config.run_as.clone(),
+                                    ..JobControls::default()
+                                },
+                            };
+                            let state = run_job_controlled(
+                                store,
+                                &claim.id,
+                                &claim.spec,
+                                &claim.token,
+                                controls,
+                            );
                             tracing::info!("{name}: job {} {}", claim.id, state.state.as_str());
                         }
                         Ok(None) => std::thread::sleep(config.poll),
@@ -235,6 +450,8 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
         isolate_ui: false,
         best_effort: !s.strict,
         syscall_shield: None,
+        run_as: None,
+        cgroup_watch: None,
     })
 }
 
@@ -251,6 +468,21 @@ pub fn run_job_with(
     worker: &str,
     shield: Option<SyscallShield>,
 ) -> JobState {
+    let controls = JobControls {
+        syscall_shield: shield,
+        ..JobControls::default()
+    };
+    run_job_controlled(store, id, spec, worker, controls)
+}
+
+/// [`run_job`], with what the worker adds to the job's sandbox.
+pub fn run_job_controlled(
+    store: &Store,
+    id: &str,
+    spec: &JobSpec,
+    worker: &str,
+    controls: JobControls,
+) -> JobState {
     let fail = |message: String| {
         store
             .finish(id, |s| {
@@ -259,9 +491,18 @@ pub fn run_job_with(
             })
             .unwrap_or_else(|_| lost_state(id))
     };
+    if spec.sandbox.strict && !controls.unenforced.is_empty() {
+        return fail(format!(
+            "not enforced here: {} (the spec has sandbox.strict)",
+            controls.unenforced.join("; ")
+        ));
+    }
+    let worker_unenforced = controls.unenforced;
     let sandbox_spec = match sandbox_spec(spec) {
         Ok(s) => SandboxSpec {
-            syscall_shield: shield,
+            syscall_shield: controls.syscall_shield,
+            run_as: controls.run_as,
+            cgroup_watch: controls.cgroup_watch,
             ..s
         },
         Err(e) => return fail(e),
@@ -351,6 +592,7 @@ pub fn run_job_with(
             s.signal = output.signal;
             s.killed_by = output.killed_by.map(|c| c.to_string());
             s.unenforced = output.unenforced.iter().map(ToString::to_string).collect();
+            s.unenforced.extend(worker_unenforced.iter().cloned());
             s.cancel_requested |= was_cancelled;
             // A graceful stop can end in exit 0; it is still a cancel.
             s.state = if was_cancelled {
@@ -478,6 +720,21 @@ mod tests {
                     std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
                 };
                 println!("errno={errno}");
+            }
+            #[cfg(target_os = "linux")]
+            "socket" => {
+                // SAFETY: socket takes no pointers; a descriptor it returns
+                // is closed at once.
+                let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+                let errno = if fd >= 0 {
+                    // SAFETY: fd was just opened here.
+                    unsafe { libc::close(fd) };
+                    0
+                } else {
+                    std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+                };
+                // SAFETY: getuid cannot fail.
+                println!("errno={errno} uid={}", unsafe { libc::getuid() });
             }
             "wait" => {
                 for _ in 0..600 {
@@ -659,6 +916,7 @@ mod tests {
             concurrency: 2,
             poll: Duration::from_millis(50),
             shields: None,
+            run_as: None,
         };
         std::thread::scope(|s| {
             s.spawn(|| run(&store, &config, &stop));
@@ -683,6 +941,14 @@ mod tests {
     /// enforced if `enforce`.
     #[cfg(target_os = "linux")]
     fn shield_dir(dir: &std::path::Path, enforce: bool) -> String {
+        let spec = r#"{"name":"no-unshare","syscalls":[{"syscall":"unshare","action":{"kind":"errno","errno":13}}],"expiresAt":4102444800}"#;
+        shield_dir_with(dir, spec, enforce)
+    }
+
+    /// A shield directory holding the one shield `spec`, monitored or
+    /// enforced; returns its digest.
+    #[cfg(target_os = "linux")]
+    fn shield_dir_with(dir: &std::path::Path, spec: &str, enforce: bool) -> String {
         use hv2_shield::registry::{Policy, Registry};
         use hv2_shield::{KeyringFile, Mode, SignedShield, SigningKey};
         let operator = SigningKey::generate().unwrap();
@@ -700,7 +966,6 @@ mod tests {
         )
         .unwrap();
         let keyring = hv2_shield::dir::read_keyring(dir).unwrap();
-        let spec = r#"{"name":"no-unshare","syscalls":[{"syscall":"unshare","action":{"kind":"errno","errno":13}}],"expiresAt":4102444800}"#;
         let signed = SignedShield::sign(spec, &operator).unwrap();
         let digest = hv2_shield::to_hex(&signed.digest());
         let now = hv2_shield::now_secs();
@@ -763,6 +1028,89 @@ mod tests {
             );
             assert!(hits.hits.iter().all(|h| h.sandbox == c.id), "{hits:?}");
         }
+    }
+
+    /// A worker that runs as root and runs its jobs as another user puts an
+    /// enforced shield's hook rule on the job's own cgroup: the job's call is
+    /// refused with the shield's errno, the worker's hits name the job, and
+    /// nothing outside the job is touched. A worker that cannot hold the
+    /// engine (not root, no BPF LSM) runs a job the shield covers with the
+    /// hook shield listed as not enforced, and a strict job not at all.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_root_worker_puts_hook_rules_on_the_jobs_it_runs_as_another_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("store")).unwrap();
+        let shields_dir = dir.path().join("shields");
+        let spec = r#"{"name":"no-sockets","hooks":[{"hook":"socket_create","errno":13}],"expiresAt":4102444800}"#;
+        let digest = shield_dir_with(&shields_dir, spec, true);
+        let mut shields = WorkerShields::open(&shields_dir, "w3").unwrap();
+        let refused = shields.hold_hooks(None).expect_err("no --run-as");
+        assert!(refused.contains("--run-as"), "{refused}");
+
+        let nobody = user_named("65534:65534").unwrap();
+        let held = shields.hold_hooks(Some(&nobody));
+        let shields = Arc::new(shields);
+        let mut job = helper_spec("socket", "");
+        job.workdir = Some(PathBuf::from("/"));
+        store.submit(&job).unwrap();
+        let c = store.claim("t", &[]).unwrap().unwrap();
+
+        let Ok(()) = held else {
+            // SAFETY: geteuid cannot fail.
+            let root = unsafe { libc::geteuid() } == 0;
+            assert!(
+                !root || hv2_shield_bpf::probe().is_err(),
+                "root on a BPF LSM kernel, and still no engine: {held:?}"
+            );
+            let controls = shields.controls_for(&c.id, None);
+            assert_eq!(controls.unenforced, vec![HOOKS_UNENFORCED.to_string()]);
+            let st = run_job_controlled(&store, &c.id, &c.spec, &c.token, controls);
+            assert!(
+                st.unenforced.iter().any(|u| u == HOOKS_UNENFORCED),
+                "{st:?}"
+            );
+
+            let mut strict = helper_spec("socket", "");
+            strict.sandbox.strict = true;
+            store.submit(&strict).unwrap();
+            let c = store.claim("t", &[]).unwrap().unwrap();
+            let controls = shields.controls_for(&c.id, None);
+            let st = run_job_controlled(&store, &c.id, &c.spec, &c.token, controls);
+            assert_eq!(st.state, Phase::Failed, "{st:?}");
+            assert!(
+                st.message.as_deref().unwrap_or("").contains("hook shield"),
+                "{st:?}"
+            );
+            return;
+        };
+        assert!(shields.holds_hooks());
+        let controls = shields.controls_for(&c.id, Some(&nobody));
+        assert!(controls.unenforced.is_empty(), "{controls:?}");
+        let st = run_job_controlled(&store, &c.id, &c.spec, &c.token, controls);
+        let out = std::fs::read_to_string(store.log_path(&c.id, "stdout")).unwrap();
+        assert!(out.contains("errno=13 uid=65534"), "{out:?} {st:?}");
+        assert_eq!(st.state, Phase::Succeeded, "{st:?}");
+
+        // The worker is not in the job's cgroup, and the rule is gone with it.
+        // SAFETY: as in the helper.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+        assert!(fd >= 0, "the worker's own socket was refused");
+        // SAFETY: fd was just opened here.
+        unsafe { libc::close(fd) };
+
+        let mut written = None;
+        shields.report(&mut written);
+        let (found, unreadable) = hv2_shield::dir::read_hits(&shields_dir);
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        let (name, hits) = &found[0];
+        assert_eq!(name, "w3");
+        assert!(hits.tally[&digest].refused >= 1, "{hits:?}");
+        assert!(hits.hits.iter().all(|h| h.sandbox == c.id), "{hits:?}");
+        assert!(
+            hits.hits.iter().any(|h| h.what == "hook socket_create"),
+            "{hits:?}"
+        );
     }
 
     /// Shields saved after the worker opened the directory are in its live

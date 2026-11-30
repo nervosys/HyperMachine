@@ -3051,6 +3051,7 @@ dependencies = [
  "chrono-tz",
  "hv2-sandbox",
  "hv2-shield",
+ "hv2-shield-bpf",
  "libc",
  "serde",
  "serde_json",
