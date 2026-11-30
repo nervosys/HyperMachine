@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::registry::{Mode, Registry};
 use crate::sign::Keyring;
@@ -21,7 +21,7 @@ pub const HIT_HEAD: usize = 256;
 pub const HIT_TAIL: usize = 1024;
 
 /// One match of a shield's rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     /// From 1, never reused: a gap in a read-out is a hit let go.
@@ -38,7 +38,7 @@ pub struct Hit {
 }
 
 /// Hits per shield.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tally {
     /// Matches while monitored: what enforcing it would have refused.
@@ -57,7 +57,7 @@ struct HitLog {
 }
 
 /// The hit log as read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HitSnapshot {
     pub hits: Vec<Hit>,
@@ -107,6 +107,16 @@ impl Live {
         let events = registry.apply_keyring(&keyring, now);
         *current = keyring;
         events
+    }
+
+    /// Put another registry and keyring in force, keeping the hits: a
+    /// follower's, when the writer has saved a new registry.
+    pub fn replace(&self, registry: Registry, keyring: Keyring) {
+        // Keyring, then registry: the order `update` takes them in.
+        let mut current = self.keyring.write().unwrap_or_else(|e| e.into_inner());
+        let mut in_force = self.registry.write().unwrap_or_else(|e| e.into_inner());
+        *in_force = registry;
+        *current = keyring;
     }
 
     /// Whether any shield is in force: callers with nothing to ask can skip.

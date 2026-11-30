@@ -71,7 +71,9 @@ def main():
     report["input_sha256"]["driver"] = digest_of(__file__)
     work = Path(tempfile.mkdtemp(prefix="hm-hook-shield-check-", dir="/var/tmp"))
     shield_dir = work / "shields"
-    shield_dir.mkdir()
+    # The node refuses a keyring that anyone but its owner can write.
+    shield_dir.mkdir(mode=0o700)
+    shield_dir.chmod(0o700)
     api = port()
     base = f"http://127.0.0.1:{api}"
     hm_env = dict(os.environ, HOME=str(work), HV2_SANDBOX_URL=base)
@@ -89,6 +91,7 @@ def main():
     assert made.get("publicKey"), made
     (shield_dir / "keyring.json").write_text(
         json.dumps({"keys": [{"publicKey": made["publicKey"], "label": "hook-shield-check"}]}))
+    (shield_dir / "keyring.json").chmod(0o600)
 
     log_path = args.output / "daemon-log.txt"
     log = log_path.open("wb")

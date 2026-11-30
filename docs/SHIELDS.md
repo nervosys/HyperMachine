@@ -20,8 +20,11 @@ Every shield is:
   event in a hash-chained log. The node signs the log's register over a
   verifier's nonce.
 
-The crate is `hv2-shield`. A node's shields are served by `hv2-sandboxd` under
-`/shields`, and the operator's tool is `hm shield`.
+The crate is `hv2-shield`. Two services keep shields, with the same code
+(`hv2_shield::node`) and the same `/shields` routes: `hv2-sandboxd`, over its
+microVM sandboxes, and `hm jobs serve`, over a jobs store whose workers run
+each job in a process sandbox. The operator's tool, `hm shield`, speaks to
+either.
 
 ## What a shield looks like
 
@@ -88,6 +91,40 @@ it.
 
 The trapped set is fixed when the workload starts. Which calls are refused is
 not fixed.
+
+### System calls, in jobs (`hm jobs worker --shield-dir`)
+
+A jobs store has no daemon: workers and clients share a directory. Its shields
+live in a shield directory of their own, which one `hm jobs serve
+--shield-dir DIR` writes and every `hm jobs worker --shield-dir DIR` reads.
+
+- The worker runs every job with `SandboxGate::shield`: the trappable calls
+  are trapped, and each one asks the shields in force at that moment for a
+  sandbox named by the **job's id**. A shield scoped to
+  `{"kind": "sandboxes", "ids": [...]}` names job ids.
+- The worker never writes the registry. Every two seconds it reads
+  `registry.json` again through `hv2_shield::dir::Follower`, which checks it
+  as the writer does on start (the log replays, each entry is what the log
+  says, each signature verifies against the keyring) and also refuses:
+  - a registry whose log does not begin with the log it last accepted. An
+    older registry put back would undo a load, an enforcement or a
+    revocation, so a log may only grow;
+  - a missing registry, once it has accepted one;
+  - a keyring that does not parse, or that its group or others can write.
+
+  What it refuses, it refuses whole, logs, and keeps the last registry it
+  accepted in force. A worker that cannot read a good registry when it starts
+  does not start.
+- It reads the keyring again each time, so revoking a signer reaches running
+  workers without a restart.
+- It writes what it matched to `DIR/hits/<worker>.json`. `GET /shields/hits`
+  on the server adds every worker's file to its own, and `GET /shields` lists
+  the workers it found there.
+- Only system-call rules apply to a job. Network and hook rules are accepted
+  and do nothing to it.
+- Trapping needs Linux. `hm jobs worker --shield-dir` refuses to start
+  elsewhere, and a job on a kernel without seccomp user-notify lists the
+  control as not enforced (or, with `strict`, does not start).
 
 ### System calls, in VM sandboxes (`--shield-guests`)
 
@@ -226,14 +263,21 @@ What it needs, and where it stops:
 hv2-sandboxd --network --shield-dir /var/lib/hv2/shields [--shield-min-monitor 3600] [--shield-two-keys] [--shield-guests]
 ```
 
-The shield directory holds three files:
+The shield directory holds these files (`hv2_shield::dir`):
 
 - `keyring.json`: the trusted signers, revoked signers and revoked shields.
   The operator writes this file, and `POST /shields/keyring` makes the node
-  read it again.
+  read it again. A keyring that its group or others can write, or one in a
+  directory they can write, is refused: whoever can change it decides what
+  loads. The node creates the directory with mode 0700 when it is missing.
 - `node.key`: the node's attestation key, created on first start with mode
   0600.
 - `registry.json`: the shields and their log, rewritten after every change.
+- `lock`: held, locked, by the one process that writes the registry, for as
+  long as it runs. A second `hv2-sandboxd` or `hm jobs serve` on the same
+  directory refuses to start. The operating system releases the lock when
+  the process ends, however it ends.
+- `hits/`: in a jobs store's directory, each worker's hits.
 
 On start, the node checks `registry.json` again: the log must replay to its
 register, and each entry must be the shield its digest names. Each entry's
@@ -244,6 +288,22 @@ refuses to start until an operator moves it away.
 
 Without `--shield-dir`, shields are kept in memory with an empty keyring, so
 nothing can be loaded.
+
+### A jobs store
+
+```
+hm jobs serve  --store S --shield-dir /var/lib/hv2/job-shields [--token T] \
+               [--shield-min-monitor 3600] [--shield-two-keys]
+hm jobs worker --store S --shield-dir /var/lib/hv2/job-shields     # Linux
+hm shield --endpoint http://127.0.0.1:7878 ...                     # HV2_API_KEY=T
+```
+
+The routes sit behind the jobs token, which `hm shield` sends as `x-api-key`
+(`HV2_API_KEY`); the jobs routes take it that way as well as `Authorization:
+Bearer`. The server writes the directory and the workers only read the
+registry, so the workers need read access to it and write access to `hits/`.
+On several hosts, every worker needs the same directory, on a shared
+filesystem.
 
 ### The operator
 
@@ -301,7 +361,7 @@ by a CLI.
 | Measurement | TPM NV index in PCR 9, event log | hash-chained log, register signed by the node key |
 | Attestation | `shirudo attest` | `hm shield attest`: nonce, signature and replay are checked |
 | Interface | CLI | CLI, HTTP API, agents can propose |
-| Scope | the host | per sandbox, or all |
+| Scope | the host | per sandbox or job, or all |
 | Network rules | no | yes |
 
 ## Limits, stated plainly
@@ -328,6 +388,9 @@ by a CLI.
 - **A name rule refuses DNS questions and the names that connections send.**
   It does not refuse an address the name resolves to: an address serves other
   names too. A connection by address alone needs a CIDR rule.
+- **A jobs worker's hits are a file it writes.** The server does not
+  authenticate `DIR/hits/`: a host that can write there can add hits. What is
+  in force is the registry the server signs, not the hits.
 - **The hit log keeps the first 256 hits and the latest 1024.** It is not
   persisted.
 - **The measured log grows with every change and is never compacted.**

@@ -26,8 +26,11 @@
 //! The attestation key is the node's own, held in its state directory: the
 //! evidence is as trustworthy as the host. It is not rooted in a TPM.
 
+pub mod dir;
 pub mod live;
 pub mod measure;
+#[cfg(feature = "node")]
+pub mod node;
 pub mod registry;
 pub mod sign;
 pub mod spec;

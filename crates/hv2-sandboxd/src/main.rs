@@ -7275,7 +7275,7 @@ async fn main() -> std::process::ExitCode {
         )
         .route("/networks/{name}/connect", post(networks::connect))
         .route("/networks/{name}/disconnect", post(networks::disconnect))
-        .merge(shields::router())
+        .merge(shields::router(&state.shields))
         .route("/templates", get(list_templates).post(build_template_route))
         .route("/pool", get(pool_route))
         .route("/sandboxes/{sandboxID}/pause", post(pause_route))

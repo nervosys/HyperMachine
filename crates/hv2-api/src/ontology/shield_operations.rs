@@ -553,13 +553,294 @@ impl HyperMachineOntology {
         specs.into_iter().map(|spec| spec.build(true)).collect()
     }
 
-    /// The capability over the node's shield routes. The control plane
-    /// serves none.
+    /// The shield routes `hm jobs serve --shield-dir` serves over a jobs
+    /// store, for the store's workers to enforce. The same code as the node's
+    /// (`hv2_shield::node`), behind the jobs token instead of the cluster's.
+    pub(super) fn build_shield_jobs_operations() -> Vec<Operation> {
+        let unauthorized = || {
+            fail(
+                401,
+                "the server has a token (`--token` or `HM_JOBS_TOKEN`) and the request carries \
+                 neither `Authorization: Bearer <token>` nor `x-api-key: <token>` with it \
+                 (compared in constant time); the body is `{\"error\": ...}`",
+            )
+        };
+        let not_kept = || {
+            fail(
+                404,
+                "the server was started without --shield-dir, so it serves no `/shields` \
+                 route at all",
+            )
+        };
+        let not_saved = || {
+            fail(
+                500,
+                "`applied, but not saved, so a restart would undo it`: in force in the \
+                 server's memory but not written to `registry.json`, which is what the \
+                 WORKERS read: until a later save succeeds no worker enforces the change. \
+                 Read `GET /shields` and fix the directory before relying on it",
+            )
+        };
+        let workers_note = "In a jobs store the shields are enforced by the WORKERS, not by \
+             this server: each `hm jobs worker --shield-dir DIR` (Linux only) reads the \
+             registry this server writes to DIR every two seconds, checks it again (log, \
+             digests, signatures, the keyring, which must be writable by its owner alone), \
+             refuses one whose log does not extend the last it accepted (an older registry \
+             put back, or the file deleted, changes nothing in force), and asks it on every \
+             trapped system call of every job, for a sandbox named by the JOB'S ID (so a \
+             shield scoped to `{\"kind\":\"sandboxes\",\"ids\":[...]}` names job ids). A \
+             worker started without --shield-dir, or not on Linux, enforces nothing, and \
+             nothing here can tell which workers follow the directory except the hits files \
+             they write. Only system-call rules apply to jobs: network and hook rules are \
+             accepted and do nothing to a job. One process writes a shield directory: a \
+             second `hm jobs serve` on the same directory refuses to start.";
+        let specs = vec![
+            Spec::new("jobs_list_shields", "List A Jobs Store's Shields", "GET", "/shields")
+                .about(format!(
+                    "Every shield the server holds for its store's workers, in every state, \
+                     with the attestation key (`nodeKey`, `nodePublicKey`, from DIR/node.key), \
+                     the measured log's `register`, `persistent` (always true here), the \
+                     `policy` (--shield-min-monitor, --shield-two-keys), and `workers`: each \
+                     worker whose hits file is in DIR/hits, by name, with how many matches it \
+                     recorded and lost (a worker that has matched nothing yet, or never \
+                     followed the directory, is not listed); `unreadableHits` names hits files \
+                     that did not parse. Read-only and safe for an agent. {workers_note} \
+                     See `list_shields` for the fields of each shield."
+                ))
+                .answers(ok(
+                    200,
+                    "The shields and the store's shield state.",
+                    Some(json!({ "type": "object", "properties": {
+                        "nodeKey": { "type": "string" },
+                        "nodePublicKey": { "type": "string" },
+                        "register": { "type": "string" },
+                        "persistent": { "type": "boolean" },
+                        "policy": { "type": "object" },
+                        "workers": { "type": "array", "items": { "type": "object", "properties": {
+                            "name": { "type": "string" },
+                            "recorded": { "type": "integer" },
+                            "lost": { "type": "integer" } } } },
+                        "unreadableHits": { "type": "array", "items": { "type": "string" } },
+                        "shields": { "type": "array", "items": entry_schema() } } })),
+                ))
+                .answers(not_kept())
+                .answers(unauthorized())
+                .repeatable(),
+            Spec::new("jobs_load_shield", "Load A Signed Shield Over Jobs (Operator)", "POST", "/shields")
+                .about(format!(
+                    "OPERATOR ONLY. Load a signed shield, in MONITOR mode, for the store's \
+                     workers: the body, the checks and the answers are `load_shield`'s (signer \
+                     in DIR/keyring.json and not revoked, the signature verifies, not expired, \
+                     no other of its name in force, fewer than 256 active, at most 30 days in \
+                     force). The jobs token alone is not authority to do this: without a \
+                     keyring key the answer is 403. A loaded shield reaches jobs ALREADY \
+                     RUNNING on following workers within about two seconds, and in monitor \
+                     mode it refuses nothing. {workers_note} Not idempotent: loading it again \
+                     is 409."
+                ))
+                .takes(
+                    json!({ "type": "object", "required": ["spec", "signer", "signature"], "properties": {
+                        "spec": { "type": "string" },
+                        "signer": { "type": "string" },
+                        "signature": { "type": "string" } } }),
+                    true,
+                )
+                .answers(ok(
+                    200,
+                    "Loaded in monitor mode: the measured log's `load` event.",
+                    Some(json!({ "type": "object", "properties": { "event": event_schema() } })),
+                ))
+                .answers(fail(400, "the shield or its signature is not well-formed, or it has expired"))
+                .answers(fail(403, "the signer is not in the keyring, is revoked, or the signature does not verify"))
+                .answers(fail(409, "already loaded, another of its name in force, or 256 active"))
+                .answers(not_saved())
+                .answers(not_kept())
+                .answers(body_rejection())
+                .answers(unauthorized()),
+            Spec::new(
+                "jobs_propose_shield",
+                "Propose A Shield Over Jobs For An Operator To Review",
+                "POST",
+                "/shields/proposals",
+            )
+            .about(format!(
+                "Put a shield in front of the operator for review; as `propose_shield`, it DOES \
+                 NOTHING until an operator signs and loads it, and this is the route an agent \
+                 uses. `proposedBy` is free text, not checked: never treat it as who proposed \
+                 or as approval. At most 256 proposals wait at once (409), so anyone holding \
+                 the jobs token can fill the list. For jobs, write system-call rules: \
+                 {workers_note}"
+            ))
+            .takes(
+                json!({ "type": "object", "required": ["spec"], "properties": {
+                    "spec": { "type": "string", "description": "the shield's JSON text" },
+                    "proposedBy": { "type": "string" } } }),
+                true,
+            )
+            .answers(ok(201, "The proposal, as an entry in state `proposed`.", Some(entry_schema())))
+            .answers(fail(400, "the shield's JSON is invalid"))
+            .answers(fail(409, "the same shield is already here, or 256 proposals wait"))
+            .answers(fail(500, "the registry could not be written"))
+            .answers(not_kept())
+            .answers(body_rejection())
+            .answers(unauthorized()),
+            Spec::new(
+                "jobs_withdraw_shield_proposal",
+                "Withdraw A Shield Proposal Over Jobs",
+                "DELETE",
+                "/shields/proposals/{digest}",
+            )
+            .about(
+                "Withdraw a proposal, as `withdraw_shield_proposal`: only a shield still \
+                 `proposed`; a loaded one is removed only by a signed directive (409). Anyone \
+                 holding the jobs token can withdraw anyone's proposal. 204.",
+            )
+            .with(path_param(
+                "digest",
+                "The shield's digest: the SHA-256 of its JSON, 64 lowercase hex digits",
+                json!({ "type": "string", "pattern": "^[0-9a-f]{64}$" }),
+            ))
+            .answers(ok(204, "Withdrawn.", None))
+            .answers(fail(404, "no shield has that digest, or the server keeps no shields"))
+            .answers(fail(409, "the shield is loaded; remove it with a signed directive"))
+            .answers(fail(500, "the registry could not be written"))
+            .answers(unauthorized()),
+            Spec::new(
+                "jobs_apply_shield_directive",
+                "Enforce, Monitor Or Remove A Shield Over Jobs (Operator)",
+                "POST",
+                "/shields/directives",
+            )
+            .about(format!(
+                "OPERATOR ONLY. Apply a signed directive, as `apply_shield_directive`: \
+                 `enforce` makes following workers REFUSE the matching system calls of every \
+                 job in scope, running ones included, with the rule's errno (or kill the \
+                 calling process, for a `kill` rule), within about two seconds; `monitor` \
+                 returns it to recording; `remove` takes it out of force. A directive is valid \
+                 for ten minutes after it is issued and is refused if seen again; with \
+                 --shield-two-keys an enforcement must be signed by another key than the \
+                 shield's, and with --shield-min-monitor it must have been monitored that \
+                 long. An enforced rule that refuses a call a job needs FAILS THAT JOB: read \
+                 `jobs_list_shield_hits` while it is monitored first. {workers_note}"
+            ))
+            .takes(
+                json!({ "type": "object", "required": ["directive", "signer", "signature"], "properties": {
+                    "directive": { "type": "string" },
+                    "signer": { "type": "string" },
+                    "signature": { "type": "string" } } }),
+                true,
+            )
+            .answers(ok(
+                200,
+                "Applied: the measured log's event, or null when nothing changed.",
+                Some(json!({ "type": "object", "properties": { "event": event_schema() } })),
+            ))
+            .answers(fail(400, "the directive is not well-formed"))
+            .answers(fail(403, "the signer is not trusted, or the signature does not verify"))
+            .answers(fail(404, "no loaded shield has that digest"))
+            .answers(fail(409, "expired, replayed, too early (minimum monitoring), or the same key as the shield's under --shield-two-keys"))
+            .answers(not_saved())
+            .answers(not_kept())
+            .answers(body_rejection())
+            .answers(unauthorized()),
+            Spec::new(
+                "jobs_reload_shield_keyring",
+                "Re-read A Jobs Store's Shield Keyring (Operator)",
+                "POST",
+                "/shields/keyring",
+            )
+            .about(
+                "OPERATOR ONLY. Read DIR/keyring.json again and retire every shield it no \
+                 longer vouches for (a revoked signer or shield), measured. Workers read the \
+                 keyring themselves every two seconds and stop enforcing a revoked signer's \
+                 shields on their own; this route makes the server's registry and log say so. \
+                 A keyring (or DIR) that its group or others can write is refused, 400: a \
+                 keyring others can change vouches for nothing.",
+            )
+            .answers(ok(
+                200,
+                "`signers` now trusted and the `retired` events.",
+                Some(json!({ "type": "object", "properties": {
+                    "signers": { "type": "integer" },
+                    "retired": { "type": "array", "items": event_schema() } } })),
+            ))
+            .answers(fail(400, "the keyring does not parse, or others can write it"))
+            .answers(fail(500, "the registry could not be written"))
+            .answers(not_kept())
+            .answers(unauthorized()),
+            Spec::new("jobs_list_shield_hits", "List What Shields Matched In Jobs", "GET", "/shields/hits")
+                .about(
+                    "What shields matched in jobs, from every worker's DIR/hits/<worker>.json \
+                     (each rewritten by its worker about every two seconds while it has new \
+                     hits): refused when enforced, recorded only when monitored, each hit's \
+                     `sandbox` the job's id and `what` the call with its six register \
+                     arguments. Counts and tallies are summed across workers and hits sorted \
+                     by time; each worker keeps its first 256 and latest 1024 hits, and its \
+                     counts start again when it restarts (hits are not persisted). A hits \
+                     file is written by the worker, which the server does not authenticate: \
+                     a host that can write DIR/hits can add hits. Read-only, safe for an agent.",
+                )
+                .answers(ok(
+                    200,
+                    "The hits.",
+                    Some(json!({ "type": "object", "properties": {
+                        "hits": { "type": "array" },
+                        "recorded": { "type": "integer" },
+                        "dropped": { "type": "integer" },
+                        "lost": { "type": "integer" },
+                        "tally": { "type": "object" } } })),
+                ))
+                .answers(not_kept())
+                .answers(unauthorized())
+                .repeatable(),
+            Spec::new("jobs_list_shield_events", "List A Jobs Store's Shield Log", "GET", "/shields/events")
+                .about(
+                    "The measured log, as `list_shield_events`: every load, mode change, \
+                     removal, expiry and revocation, to replay against an attestation's \
+                     register. Read-only, safe for an agent.",
+                )
+                .answers(ok(
+                    200,
+                    "The register and the events.",
+                    Some(json!({ "type": "object", "properties": {
+                        "register": { "type": "string" },
+                        "events": { "type": "array", "items": event_schema() } } })),
+                ))
+                .answers(not_kept())
+                .answers(unauthorized())
+                .repeatable(),
+            Spec::new("jobs_attest_shields", "Attest A Jobs Store's Shields", "POST", "/shields/attestation")
+                .about(
+                    "The server's register signed with DIR/node.key over the caller's nonce, \
+                     as `attest_shields`. The key is a FILE in the shield directory, not a \
+                     TPM: anyone who can read DIR can sign anything, so keep DIR the \
+                     operator's alone (the server makes it 0700 when it creates it). An \
+                     attestation shows what the server SAYS is in force; it does not show \
+                     which workers enforce it. A nonce that is not 16 to 64 bytes of hex is \
+                     400.",
+                )
+                .takes(
+                    json!({ "type": "object", "required": ["nonce"], "properties": {
+                        "nonce": { "type": "string" } } }),
+                    true,
+                )
+                .answers(ok(200, "The signed attestation.", Some(json!({ "type": "object" }))))
+                .answers(fail(400, "the nonce is not hex, or its length is out of range"))
+                .answers(not_kept())
+                .answers(body_rejection())
+                .answers(unauthorized()),
+        ];
+        specs.into_iter().map(|spec| spec.build(false)).collect()
+    }
+
+    /// The capabilities over the shield routes: the node's (the control
+    /// plane serves none) and a jobs store's.
     pub(super) fn build_shield_capabilities() -> Vec<Capability> {
-        vec![capability(
-            "shields",
-            "Shields (node daemon)",
-            "Signed, expiring rules an operator lays over a node's running sandboxes' \
+        vec![
+            capability(
+                "shields",
+                "Shields (node daemon)",
+                "Signed, expiring rules an operator lays over a node's running sandboxes' \
              networks with no restart, first in monitor mode and then enforced by a \
              separate signed directive, every change measured in a hash-chained log the \
              node signs over a verifier's nonce. An agent may read (`list_shields`, \
@@ -575,21 +856,51 @@ impl HyperMachineOntology {
              rule does not block the \
              addresses a name resolves to, the node's attestation key is a file and not a \
              TPM, hits are not persisted, and the measured log is never compacted. See \
-             docs/SHIELDS.md and crates/hv2-sandboxd/src/shields.rs",
-            &[
-                "list_shields",
-                "load_shield",
-                "propose_shield",
-                "withdraw_shield_proposal",
-                "apply_shield_directive",
-                "reload_shield_keyring",
-                "list_shield_hits",
-                "list_shield_events",
-                "attest_shields",
-            ],
-            true,
-            &["a node started with --shield-dir, for anything to be loaded"],
-            &["cluster token", "a keyring key (operator routes)"],
-        )]
+             docs/SHIELDS.md, crates/hv2-shield/src/node.rs and \
+             crates/hv2-sandboxd/src/shields.rs",
+                &[
+                    "list_shields",
+                    "load_shield",
+                    "propose_shield",
+                    "withdraw_shield_proposal",
+                    "apply_shield_directive",
+                    "reload_shield_keyring",
+                    "list_shield_hits",
+                    "list_shield_events",
+                    "attest_shields",
+                ],
+                true,
+                &["a node started with --shield-dir, for anything to be loaded"],
+                &["cluster token", "a keyring key (operator routes)"],
+            ),
+            capability(
+                "jobs_shields",
+                "Shields (jobs store)",
+                "The same signed, expiring, measured shields, kept by `hm jobs serve \
+             --shield-dir DIR` for a jobs store and enforced by every `hm jobs worker \
+             --shield-dir DIR` on Linux: each trapped system call of each job asks the shields \
+             in force, for a sandbox named by the job's id. An agent may read and propose; \
+             loading, directing, re-reading the keyring and attesting are the operator's \
+             and need a key in DIR/keyring.json. Limits: only system-call rules apply to \
+             jobs, only trappable calls are refused, a worker not given the directory \
+             enforces nothing, the attestation key is a file in DIR, and hits files are \
+             written unauthenticated by the workers. See docs/SHIELDS.md and \
+             crates/hv2-jobs/src/worker.rs",
+                &[
+                    "jobs_list_shields",
+                    "jobs_load_shield",
+                    "jobs_propose_shield",
+                    "jobs_withdraw_shield_proposal",
+                    "jobs_apply_shield_directive",
+                    "jobs_reload_shield_keyring",
+                    "jobs_list_shield_hits",
+                    "jobs_list_shield_events",
+                    "jobs_attest_shields",
+                ],
+                true,
+                &["hm jobs serve --shield-dir, for anything to be loaded"],
+                &["jobs token", "a keyring key (operator routes)"],
+            ),
+        ]
     }
 }

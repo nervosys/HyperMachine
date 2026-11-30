@@ -710,9 +710,9 @@ fn jobs_unauthorized() -> OperationResponse {
     jobs_fail(
         401,
         "the server was started with a token (`--token` or `HM_JOBS_TOKEN`) and the request \
-         has no `Authorization: Bearer <token>` header or a wrong one (compared in constant \
-         time). Never returned when no token is set, which `hm jobs serve` allows only on a \
-         loopback address",
+         carries neither `Authorization: Bearer <token>` nor `x-api-key: <token>` with it \
+         (compared in constant time). Never returned when no token is set, which `hm jobs \
+         serve` allows only on a loopback address",
     )
 }
 
@@ -1290,7 +1290,9 @@ impl HyperMachineOntology {
             .answers(body_rejection())
             .answers(jobs_unauthorized()),
         ];
-        specs.into_iter().map(|spec| spec.build(false)).collect()
+        let mut ops: Vec<Operation> = specs.into_iter().map(|spec| spec.build(false)).collect();
+        ops.extend(Self::build_shield_jobs_operations());
+        ops
     }
 
     /// The capabilities of the local servers.

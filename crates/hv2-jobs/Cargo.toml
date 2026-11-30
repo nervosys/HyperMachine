@@ -11,6 +11,7 @@ publish = false
 chrono = { workspace = true }
 chrono-tz = "0.10.4"
 hv2-sandbox = { path = "../hv2-sandbox", version = "1.2.0" }
+hv2-shield = { path = "../hv2-shield", version = "1.2.0", features = ["sandbox"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
@@ -24,10 +25,11 @@ tokio-stream = { version = "0.1", optional = true }
 [features]
 default = ["http"]
 # The REST mirror of the CLI, under /api/v1/jobs.
-http = ["dep:axum", "dep:tokio", "dep:tokio-stream"]
+http = ["dep:axum", "dep:tokio", "dep:tokio-stream", "hv2-shield/node"]
 
 [dev-dependencies]
 tempfile = "3.10"
+libc = "0.2"
 tokio = { workspace = true }
 tower = { workspace = true }
 

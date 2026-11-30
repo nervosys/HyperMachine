@@ -27,42 +27,32 @@
 //! Each change is an event in a hash-chained log whose register this node
 //! signs, over a verifier's nonce, with its own key: an attestation of what
 //! has been in force here.
+//!
+//! The directory, the registry and the `/shields` routes are
+//! `hv2_shield::node`'s, which `hm jobs serve` keeps its shields with too.
+//! What this node adds is its guests: a change nudges the sweep that pushes
+//! rules to them, and `GET /shields` lists how far each got.
 
-use std::path::{Path as FsPath, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::response::Response;
 use hv2_net::gateway::{Attempt, AttemptKind, ConnectionShield};
-use hv2_shield::registry::{Policy, Saved};
-use hv2_shield::{
-    from_hex, now_secs, Connection, Event, Keyring, Live, Protocol, Registry, SignedDirective,
-    SignedShield, SigningKey,
-};
-use serde::Deserialize;
-use serde_json::json;
+use hv2_shield::node::{Enforcers, NodeOptions};
+use hv2_shield::registry::Policy;
+use hv2_shield::{now_secs, Connection, Live, Protocol};
 
+use crate::guest_shields::GuestShields;
 use crate::{api_error, AppState};
 
-const KEYRING: &str = "keyring.json";
-const NODE_KEY: &str = "node.key";
-const REGISTRY: &str = "registry.json";
-
-/// The node's shields, and what keeps them.
+/// The node's shields, and its guests' view of them.
 pub(crate) struct NodeShields {
+    pub(crate) node: Arc<hv2_shield::node::NodeShields>,
     pub(crate) live: Arc<Live>,
-    /// Signs this node's attestations.
-    key: SigningKey,
-    /// Where the keyring, key and registry are kept; `None` keeps the
-    /// registry in memory, with an empty keyring, so nothing can be loaded.
-    dir: Option<PathBuf>,
-    /// One save at a time, so an older registry never overwrites a newer.
-    saving: parking_lot::Mutex<()>,
     /// What each guest has been given of the syscall rules, and a way to
     /// wake the sweep that gives it.
-    pub(crate) guests: crate::guest_shields::GuestShields,
+    pub(crate) guests: Arc<GuestShields>,
 }
 
 /// What `--shield-*` options set.
@@ -74,123 +64,43 @@ pub(crate) struct ShieldOptions {
     pub(crate) guests: bool,
 }
 
-impl NodeShields {
-    /// Open this node's shields: read its keyring and key, and restore its
-    /// registry, checking the log and every signature again.
-    ///
-    /// # Errors
-    ///
-    /// If a file is unreadable or does not check out. A registry that does
-    /// not is not discarded: the node refuses to start until an operator
-    /// moves it away, since discarding it would discard what is in force.
-    pub(crate) fn open(options: &ShieldOptions) -> Result<Self, String> {
-        let Some(dir) = options.dir.clone() else {
-            return Ok(Self {
-                live: Arc::new(Live::new(Registry::new(options.policy), Keyring::default())),
-                key: SigningKey::generate().map_err(|e| format!("shield key: {e}"))?,
-                dir: None,
-                saving: parking_lot::Mutex::new(()),
-                guests: crate::guest_shields::GuestShields::new(options.guests),
-            });
-        };
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let keyring = read_keyring(&dir)?;
-        let key = node_key(&dir)?;
-        let now = now_secs();
-        let (registry, events) = match std::fs::read_to_string(dir.join(REGISTRY)) {
-            Ok(text) => {
-                let saved: Saved = serde_json::from_str(&text)
-                    .map_err(|e| format!("{}: {e}", dir.join(REGISTRY).display()))?;
-                Registry::restore(saved, options.policy, &keyring, now).map_err(|e| {
-                    format!(
-                        "{}: {e}; move it away to start with no shields",
-                        dir.join(REGISTRY).display()
-                    )
-                })?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                (Registry::new(options.policy), Vec::new())
-            }
-            Err(e) => return Err(format!("{}: {e}", dir.join(REGISTRY).display())),
-        };
-        let shields = Self {
-            live: Arc::new(Live::new(registry, keyring)),
-            key,
-            dir: Some(dir),
-            saving: parking_lot::Mutex::new(()),
-            guests: crate::guest_shields::GuestShields::new(options.guests),
-        };
-        if !events.is_empty() {
-            shields.save()?;
-        }
-        Ok(shields)
+/// The guests, as enforcers of this node's shields.
+struct Guests(Arc<GuestShields>);
+
+impl Enforcers for Guests {
+    fn changed(&self) {
+        self.0.nudge();
     }
 
-    /// Write the registry, whole, in place of the last.
-    fn save(&self) -> Result<(), String> {
-        let Some(dir) = &self.dir else {
-            return Ok(());
-        };
-        let _one = self.saving.lock();
-        let saved = self.live.registry().save();
-        let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
-        write_private(&dir.join(REGISTRY), text.as_bytes())
+    fn status(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut status = serde_json::Map::new();
+        status.insert("syscallGuests".into(), self.0.status());
+        status
+    }
+}
+
+impl NodeShields {
+    /// Open this node's shields: see `hv2_shield::node::NodeShields::open`.
+    pub(crate) fn open(options: &ShieldOptions) -> Result<Self, String> {
+        let guests = Arc::new(GuestShields::new(options.guests));
+        let node = hv2_shield::node::NodeShields::open(
+            &NodeOptions {
+                dir: options.dir.clone(),
+                policy: options.policy,
+            },
+            Guests(Arc::clone(&guests)),
+        )?;
+        Ok(Self {
+            live: Arc::clone(&node.live),
+            node: Arc::new(node),
+            guests,
+        })
     }
 
     /// Retire what has expired. Run every few seconds.
     pub(crate) fn tick(&self) {
-        let events = self.live.update(|registry, _| registry.expire(now_secs()));
-        if !events.is_empty() {
-            if let Err(e) = self.save() {
-                tracing::error!("shields: saving after expiry: {e}");
-            }
-        }
+        self.node.tick();
     }
-}
-
-fn read_keyring(dir: &FsPath) -> Result<Keyring, String> {
-    let path = dir.join(KEYRING);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Keyring::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Keyring::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-/// This node's attestation key: read, or made once and kept.
-fn node_key(dir: &FsPath) -> Result<SigningKey, String> {
-    let path = dir.join(NODE_KEY);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            SigningKey::from_seed_hex(text.trim()).map_err(|e| format!("{}: {e}", path.display()))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let key = SigningKey::generate().map_err(|e| format!("shield key: {e}"))?;
-            write_private(&path, key.seed_hex().as_bytes())?;
-            Ok(key)
-        }
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-/// Write a file only its owner can read, by renaming a whole one into place.
-fn write_private(path: &FsPath, bytes: &[u8]) -> Result<(), String> {
-    let partial = path.with_extension("partial");
-    let fail = |e: std::io::Error| format!("{}: {e}", partial.display());
-    {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&partial).map_err(fail)?;
-        file.write_all(bytes).map_err(fail)?;
-        file.sync_all().map_err(fail)?;
-    }
-    std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// What a sandbox's gateway asks: the node's shields, for that sandbox.
@@ -222,17 +132,9 @@ impl ConnectionShield for GatewayShield {
 }
 
 /// The shield routes, for the node's operator alone.
-pub(crate) fn router() -> axum::Router<Arc<AppState>> {
-    use axum::routing::{delete, get, post};
+pub(crate) fn router(shields: &NodeShields) -> axum::Router<Arc<AppState>> {
     axum::Router::new()
-        .route("/shields", get(list).post(load))
-        .route("/shields/proposals", post(propose))
-        .route("/shields/proposals/{digest}", delete(withdraw))
-        .route("/shields/directives", post(direct))
-        .route("/shields/keyring", post(reload_keyring))
-        .route("/shields/hits", get(hits))
-        .route("/shields/events", get(events))
-        .route("/shields/attestation", post(attest))
+        .merge(hv2_shield::node::router(Arc::clone(&shields.node)))
         .route_layer(axum::middleware::from_fn(operator_only))
 }
 
@@ -252,233 +154,24 @@ async fn operator_only(request: axum::extract::Request, next: axum::middleware::
     next.run(request).await
 }
 
-fn shields(state: &AppState) -> &NodeShields {
-    &state.shields
-}
-
-fn refused(e: hv2_shield::ShieldError) -> Response {
-    let status = match &e {
-        hv2_shield::ShieldError::NotFound(_) => StatusCode::NOT_FOUND,
-        hv2_shield::ShieldError::Signature(_) => StatusCode::FORBIDDEN,
-        hv2_shield::ShieldError::State(_) => StatusCode::CONFLICT,
-        hv2_shield::ShieldError::Invalid(_) | hv2_shield::ShieldError::Key(_) => {
-            StatusCode::BAD_REQUEST
-        }
-    };
-    api_error(status, e)
-}
-
-/// After a change: save, and answer with the event.
-fn changed(node: &NodeShields, event: Option<Event>) -> Response {
-    // In force in memory whether or not it could be saved: the guests are
-    // told either way.
-    node.guests.nudge();
-    if let Err(e) = node.save() {
-        // In force in memory, and not on disk: say so rather than pretend.
-        tracing::error!("shields: saving: {e}");
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("applied, but not saved, so a restart would undo it: {e}"),
-        );
-    }
-    Json(json!({ "event": event })).into_response()
-}
-
-/// `GET /shields`.
-pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
-    let node = shields(&state);
-    let registry = node.live.registry();
-    let entries: Vec<_> = registry.entries().cloned().collect();
-    let policy = registry.policy();
-    let register = hv2_shield::to_hex(&registry.log().register());
-    drop(registry);
-    Json(json!({
-        "nodeKey": node.key.public_key().id(),
-        "nodePublicKey": node.key.public_key().to_hex(),
-        "register": register,
-        "persistent": node.dir.is_some(),
-        "policy": {
-            "minMonitorSecs": policy.min_monitor_secs,
-            "distinctEnforcer": policy.distinct_enforcer,
-        },
-        "shields": entries,
-        "syscallGuests": node.guests.status(),
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct Proposal {
-    /// The shield's JSON, as a string: its digest is of these bytes.
-    spec: String,
-    /// Who proposes it, as they describe themselves. Not checked.
-    #[serde(default)]
-    proposed_by: Option<String>,
-}
-
-/// `POST /shields/proposals` -- a shield for an operator to review. It does
-/// nothing until one signs and loads it.
-pub(crate) async fn propose(
-    State(state): State<Arc<AppState>>,
-    Json(proposal): Json<Proposal>,
-) -> Response {
-    let node = shields(&state);
-    let by = proposal
-        .proposed_by
-        .unwrap_or_else(|| "unnamed".to_string());
-    let by: String = by.chars().take(128).collect();
-    let result = node
-        .live
-        .update(|registry, _| registry.propose(&proposal.spec, &by, now_secs()).cloned());
-    match result {
-        Ok(entry) => match node.save() {
-            Ok(()) => (StatusCode::CREATED, Json(entry)).into_response(),
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-        },
-        Err(e) => refused(e),
-    }
-}
-
-/// `DELETE /shields/proposals/{digest}` -- withdraw a proposal. A loaded
-/// shield is removed only by a signed directive.
-pub(crate) async fn withdraw(
-    State(state): State<Arc<AppState>>,
-    Path(digest): Path<String>,
-) -> Response {
-    let node = shields(&state);
-    let result = node
-        .live
-        .update(|registry, _| match registry.get(&digest).map(|e| e.state) {
-            Some(hv2_shield::State::Proposed) => registry.remove(&digest, "", now_secs()),
-            Some(_) => Err(hv2_shield::ShieldError::State(
-                "a loaded shield is removed by a signed directive".into(),
-            )),
-            None => Err(hv2_shield::ShieldError::NotFound(format!(
-                "no shield {digest}"
-            ))),
-        });
-    match result {
-        Ok(_) => match node.save() {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-        },
-        Err(e) => refused(e),
-    }
-}
-
-/// `POST /shields` -- load a signed shield, in monitor mode.
-pub(crate) async fn load(
-    State(state): State<Arc<AppState>>,
-    Json(signed): Json<SignedShield>,
-) -> Response {
-    let node = shields(&state);
-    let result = node
-        .live
-        .update(|registry, keyring| registry.load(&signed, keyring, &signed.signer, now_secs()));
-    match result {
-        Ok(event) => changed(node, Some(event)),
-        Err(e) => refused(e),
-    }
-}
-
-/// `POST /shields/directives` -- enforce, monitor or remove a loaded shield.
-pub(crate) async fn direct(
-    State(state): State<Arc<AppState>>,
-    Json(signed): Json<SignedDirective>,
-) -> Response {
-    let node = shields(&state);
-    let result = node
-        .live
-        .update(|registry, keyring| registry.apply(&signed, keyring, now_secs()));
-    match result {
-        Ok(event) => changed(node, event),
-        Err(e) => refused(e),
-    }
-}
-
-/// `POST /shields/keyring` -- read the keyring file again, and retire
-/// whatever it no longer vouches for.
-pub(crate) async fn reload_keyring(State(state): State<Arc<AppState>>) -> Response {
-    let node = shields(&state);
-    let Some(dir) = &node.dir else {
-        return api_error(
-            StatusCode::CONFLICT,
-            "this node keeps no shield directory (--shield-dir), so it has no keyring file",
-        );
-    };
-    let keyring = match read_keyring(dir) {
-        Ok(keyring) => keyring,
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
-    };
-    let signers = keyring.signers().count();
-    let events = node.live.set_keyring(keyring, now_secs());
-    // A retired shield must leave the guests too.
-    node.guests.nudge();
-    if let Err(e) = node.save() {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, e);
-    }
-    Json(json!({ "signers": signers, "retired": events })).into_response()
-}
-
-/// `GET /shields/hits` -- what shields matched: refused when enforced,
-/// recorded only when monitored.
-pub(crate) async fn hits(State(state): State<Arc<AppState>>) -> Response {
-    Json(shields(&state).live.hits()).into_response()
-}
-
-/// `GET /shields/events` -- the measured log, to replay against an
-/// attestation's register.
-pub(crate) async fn events(State(state): State<Arc<AppState>>) -> Response {
-    let registry = shields(&state).live.registry();
-    Json(json!({
-        "register": hv2_shield::to_hex(&registry.log().register()),
-        "events": registry.log().events(),
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AttestRequest {
-    /// The verifier's nonce, in hex: 16 to 64 bytes.
-    nonce: String,
-}
-
-/// `POST /shields/attestation` -- this node's signed register, over the
-/// caller's nonce.
-pub(crate) async fn attest(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<AttestRequest>,
-) -> Response {
-    let Some(nonce) = from_hex(&request.nonce) else {
-        return api_error(StatusCode::BAD_REQUEST, "the nonce is hex");
-    };
-    let node = shields(&state);
-    let result = node
-        .live
-        .registry()
-        .log()
-        .attest(&node.key, &nonce, now_secs());
-    match result {
-        Ok(attestation) => Json(attestation).into_response(),
-        Err(e) => refused(e),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hv2_shield::{SignedShield, SigningKey};
 
-    fn options(dir: &FsPath) -> ShieldOptions {
-        ShieldOptions {
-            dir: Some(dir.to_path_buf()),
-            policy: Policy::default(),
-            guests: false,
+    /// A temporary directory only its owner can write, as a shield directory
+    /// must be (under a umask of 002 a plain one is not).
+    fn private_tempdir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        dir
     }
 
-    fn keyring_file(dir: &FsPath, key: &SigningKey) {
+    fn keyring_file(dir: &std::path::Path, key: &SigningKey) {
         let file = hv2_shield::KeyringFile {
             keys: vec![hv2_shield::sign::KeyringEntry {
                 public_key: key.public_key().to_hex(),
@@ -486,30 +179,35 @@ mod tests {
             }],
             ..Default::default()
         };
-        std::fs::write(dir.join(KEYRING), serde_json::to_string(&file).unwrap()).unwrap();
+        hv2_shield::dir::write_private(
+            &dir.join(hv2_shield::dir::KEYRING),
+            serde_json::to_string(&file).unwrap().as_bytes(),
+        )
+        .unwrap();
     }
 
     const SPEC: &str =
         r#"{"name":"block-c2","network":[{"name":"*.c2.example"}],"expiresAt":4102444800}"#;
 
     #[test]
-    fn shields_outlive_a_restart_and_an_edited_registry_stops_the_node() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_gateway_asks_the_shields_the_node_restored() {
+        let dir = private_tempdir();
         let operator = SigningKey::generate().unwrap();
         keyring_file(dir.path(), &operator);
-
-        let node = NodeShields::open(&options(dir.path())).unwrap();
-        let attesting = node.key.public_key().id();
+        let options = ShieldOptions {
+            dir: Some(dir.path().to_path_buf()),
+            policy: Policy::default(),
+            guests: false,
+        };
+        let node = NodeShields::open(&options).unwrap();
         let signed = SignedShield::sign(SPEC, &operator).unwrap();
         node.live
             .update(|r, k| r.load(&signed, k, &signed.signer, now_secs()))
             .unwrap();
-        node.save().unwrap();
+        node.node.save().unwrap();
         drop(node);
 
-        let node = NodeShields::open(&options(dir.path())).unwrap();
-        assert_eq!(node.key.public_key().id(), attesting, "the same key");
-        assert!(!node.live.is_empty(), "still loaded");
+        let node = NodeShields::open(&options).unwrap();
         let shield = GatewayShield {
             live: node.live.clone(),
             sandbox: "sb".into(),
@@ -523,19 +221,6 @@ mod tests {
         };
         assert_eq!(shield.refuses(&attempt), None, "monitored: recorded only");
         assert_eq!(node.live.hits().recorded, 1);
-        drop(node);
-
-        // A shield put in force by editing the file stops the node: the
-        // log says it is monitored.
-        let path = dir.path().join(REGISTRY);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"monitor\""));
-        std::fs::write(&path, text.replace("\"monitor\"", "\"enforce\"")).unwrap();
-        assert!(NodeShields::open(&options(dir.path())).is_err());
-
-        // One whose log no longer replays stops the node.
-        std::fs::write(&path, text.replace("\"seq\":1", "\"seq\":2")).unwrap();
-        assert!(NodeShields::open(&options(dir.path())).is_err());
     }
 
     #[tokio::test]
@@ -559,13 +244,9 @@ mod tests {
     }
 
     #[test]
-    fn without_a_directory_nothing_can_be_loaded() {
+    fn guests_are_listed_with_the_shields() {
         let node = NodeShields::open(&ShieldOptions::default()).unwrap();
-        let operator = SigningKey::generate().unwrap();
-        let signed = SignedShield::sign(SPEC, &operator).unwrap();
-        assert!(node
-            .live
-            .update(|r, k| r.load(&signed, k, &signed.signer, now_secs()))
-            .is_err());
+        let status = Guests(Arc::clone(&node.guests)).status();
+        assert!(status.contains_key("syscallGuests"));
     }
 }

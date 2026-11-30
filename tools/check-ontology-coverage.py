@@ -64,6 +64,15 @@ COMPONENTS = {
     "hv2-jobs": "crates/hv2-jobs/src",
 }
 
+# library crate -> source directory: not a component (it serves nothing of its
+# own), but a component that `.merge(lib::module::f(..))`s one of its routers
+# serves those routes. hv2-shield's node router is served by hv2-sandboxd and
+# by `hm jobs serve` (hv2-jobs).
+LIBRARIES = {
+    "hv2-shield": "crates/hv2-shield/src",
+}
+SOURCES = dict(COMPONENTS, **LIBRARIES)
+
 METHODS = ["get", "post", "put", "delete", "patch", "head", "options", "trace", "any"]
 METHOD_RE = re.compile(r"(?:%s)(?:_service)?\b" % "|".join(METHODS))
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -299,7 +308,7 @@ def methods_of(m, a, b, where):
 
 
 # A scanned crate's name as it appears in a path (`hv2_cluster::events::router`).
-CRATE_COMPONENT = {c.replace("-", "_"): c for c in COMPONENTS}
+CRATE_COMPONENT = {c.replace("-", "_"): c for c in SOURCES}
 
 
 def extract_file(src, relname):
@@ -448,9 +457,9 @@ def merged_routes(crate, segments, where, cache):
     another scanned crate: [(full path, METHOD, 'file:line')]."""
     other = CRATE_COMPONENT[crate]
     if other not in cache:
-        cache[other] = load_component(COMPONENTS[other])
+        cache[other] = load_component(SOURCES[other])
     parsed, prefixes, _ = cache[other]
-    base = os.path.join(ROOT, *COMPONENTS[other].split("/"))
+    base = os.path.join(ROOT, *SOURCES[other].split("/"))
     mods, fn = segments[:-1], segments[-1]
     if not mods:
         candidates = [os.path.join(base, "lib.rs")]

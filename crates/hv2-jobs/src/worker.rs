@@ -7,6 +7,18 @@
 //! the whole process tree is killed. A worker that finds its lease taken --
 //! it was too slow, and the job was requeued -- kills its run at once, so a
 //! job never runs twice at the same time.
+//!
+//! # Shields
+//!
+//! A worker given a shield directory ([`WorkerShields`]) runs every job with
+//! the trappable system calls trapped, and each trapped call asks the shields
+//! in force at that moment, for a sandbox named by the job's id. It does not
+//! write the shields: it follows the registry the directory's writer (`hm
+//! jobs serve --shield-dir`) keeps, checking it again on every read and
+//! refusing one that rolls the log back, and it writes what it matched to
+//! `hits/<worker>.json` there for the writer to report. Trapping needs Linux
+//! (seccomp user-notify); elsewhere a job lists the control as not enforced,
+//! or with `strict` does not start.
 
 use std::fs::File;
 use std::io::Write;
@@ -17,8 +29,10 @@ use std::time::{Duration, Instant};
 
 use hv2_sandbox::{
     FilesystemPolicy, NetworkPolicy, OutputStream, ProcessSandbox, RunIo, Sandbox, SandboxCommand,
-    SandboxError, SandboxSpec,
+    SandboxError, SandboxSpec, SyscallShield,
 };
+use hv2_shield::dir::Follower;
+use hv2_shield::Live;
 
 use crate::{now_ms, parse_size, JobSpec, JobState, Phase, Store, HEARTBEAT};
 
@@ -33,6 +47,114 @@ pub struct WorkerConfig {
     pub concurrency: usize,
     /// How long it waits between looks at an empty queue.
     pub poll: Duration,
+    /// The shields it enforces on its jobs, if any.
+    pub shields: Option<Arc<WorkerShields>>,
+}
+
+/// How often a worker reads its shield directory again, and writes its hits.
+pub const SHIELD_REFRESH: Duration = Duration::from_secs(2);
+
+/// The shields a worker enforces: followed from a directory another process
+/// writes. See the module's "Shields".
+pub struct WorkerShields {
+    follower: Mutex<Follower>,
+    live: Arc<Live>,
+    /// What its hits file is named by.
+    name: String,
+}
+
+impl std::fmt::Debug for WorkerShields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerShields")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkerShields {
+    /// Follow the shields in `dir`, as the worker `name`.
+    ///
+    /// # Errors
+    ///
+    /// If what is in `dir` does not check out: a worker that started with no
+    /// shields because the registry was bad would enforce nothing.
+    pub fn open(dir: impl Into<PathBuf>, name: impl Into<String>) -> Result<Self, String> {
+        let follower = Follower::new(
+            dir,
+            hv2_shield::registry::Policy::default(),
+            hv2_shield::now_secs(),
+        )?;
+        Ok(Self {
+            live: follower.live(),
+            follower: Mutex::new(follower),
+            name: name.into(),
+        })
+    }
+
+    /// The shields in force.
+    pub fn live(&self) -> Arc<Live> {
+        Arc::clone(&self.live)
+    }
+
+    /// The control that traps job `id`'s calls and asks these shields.
+    pub fn shield_for(&self, id: &str) -> SyscallShield {
+        hv2_shield::live::SandboxGate::shield(self.live(), id)
+    }
+
+    /// Read the directory again. A refusal keeps what was in force, and is
+    /// logged when it differs from the last one.
+    fn refresh(&self, last_error: &mut Option<String>) {
+        let mut follower = self.follower.lock().unwrap_or_else(|e| e.into_inner());
+        match follower.refresh(hv2_shield::now_secs()) {
+            Ok(changed) => {
+                if changed {
+                    tracing::info!("{}: shields read again", self.name);
+                }
+                *last_error = None;
+            }
+            Err(e) => {
+                if last_error.as_deref() != Some(e.as_str()) {
+                    tracing::error!("{}: shields: {e}", self.name);
+                }
+                *last_error = Some(e);
+            }
+        }
+    }
+
+    /// Write the hits, if there are new ones since `written`.
+    fn report(&self, written: &mut Option<u64>) {
+        let hits = self.live.hits();
+        let seen = hits.recorded.saturating_add(hits.lost);
+        if *written == Some(seen) {
+            return;
+        }
+        let dir = self
+            .follower
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dir()
+            .to_path_buf();
+        match hv2_shield::dir::write_hits(&dir, &self.name, &hits) {
+            Ok(()) => *written = Some(seen),
+            Err(e) => tracing::warn!("{}: writing shield hits: {e}", self.name),
+        }
+    }
+
+    /// Follow and report until `stop`, then report once more.
+    fn keep(&self, stop: &AtomicBool) {
+        let mut last_error = None;
+        let mut written = None;
+        let mut since = Instant::now();
+        while !stop.load(Ordering::SeqCst) {
+            if since.elapsed() >= SHIELD_REFRESH {
+                self.refresh(&mut last_error);
+                self.report(&mut written);
+                since = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.report(&mut written);
+    }
 }
 
 impl WorkerConfig {
@@ -46,6 +168,7 @@ impl WorkerConfig {
             labels,
             concurrency: concurrency.max(1),
             poll: Duration::from_secs(1),
+            shields: None,
         }
     }
 }
@@ -53,6 +176,9 @@ impl WorkerConfig {
 /// Run until `stop` is set, then finish the jobs in hand and return.
 pub fn run(store: &Store, config: &WorkerConfig, stop: &AtomicBool) {
     std::thread::scope(|scope| {
+        if let Some(shields) = &config.shields {
+            scope.spawn(move || shields.keep(stop));
+        }
         for slot in 0..config.concurrency {
             let name = if config.concurrency == 1 {
                 config.name.clone()
@@ -64,7 +190,9 @@ pub fn run(store: &Store, config: &WorkerConfig, stop: &AtomicBool) {
                     match store.claim(&name, &config.labels) {
                         Ok(Some(claim)) => {
                             tracing::info!("{name}: running job {}", claim.id);
-                            let state = run_job(store, &claim.id, &claim.spec, &claim.token);
+                            let shield = config.shields.as_ref().map(|s| s.shield_for(&claim.id));
+                            let state =
+                                run_job_with(store, &claim.id, &claim.spec, &claim.token, shield);
                             tracing::info!("{name}: job {} {}", claim.id, state.state.as_str());
                         }
                         Ok(None) => std::thread::sleep(config.poll),
@@ -112,6 +240,17 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
 
 /// Run claimed job `id` to its end, and record the end.
 pub fn run_job(store: &Store, id: &str, spec: &JobSpec, worker: &str) -> JobState {
+    run_job_with(store, id, spec, worker, None)
+}
+
+/// [`run_job`], with its trappable calls trapped and asked of `shield`.
+pub fn run_job_with(
+    store: &Store,
+    id: &str,
+    spec: &JobSpec,
+    worker: &str,
+    shield: Option<SyscallShield>,
+) -> JobState {
     let fail = |message: String| {
         store
             .finish(id, |s| {
@@ -121,7 +260,10 @@ pub fn run_job(store: &Store, id: &str, spec: &JobSpec, worker: &str) -> JobStat
             .unwrap_or_else(|_| lost_state(id))
     };
     let sandbox_spec = match sandbox_spec(spec) {
-        Ok(s) => s,
+        Ok(s) => SandboxSpec {
+            syscall_shield: shield,
+            ..s
+        },
         Err(e) => return fail(e),
     };
     let (program, args) = match spec.command.split_first() {
@@ -310,8 +452,9 @@ mod tests {
     const HELPER: &str = "HV2_JOBS_HELPER";
 
     /// The workload: `print` prints and exits; `fail` exits 3; `env` prints
-    /// HM_JOB_ID; `wait STOPFILE` waits for the file, then exits 0; `sleep`
-    /// sleeps a minute.
+    /// HM_JOB_ID; `wait STOPFILE` waits for the file, then exits 0;
+    /// `unshare` calls `unshare(0)`, which changes nothing, and prints
+    /// `errno=<n>`; `sleep` sleeps a minute.
     #[test]
     fn job_helper() {
         let Ok(mode) = std::env::var(HELPER) else {
@@ -325,6 +468,17 @@ mod tests {
             }
             "fail" => std::process::exit(3),
             "env" => println!("{}", std::env::var("HM_JOB_ID").unwrap_or_default()),
+            #[cfg(target_os = "linux")]
+            "unshare" => {
+                // SAFETY: unshare(0) takes no pointers and unshares nothing.
+                let rc = unsafe { libc::unshare(0) };
+                let errno = if rc == 0 {
+                    0
+                } else {
+                    std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+                };
+                println!("errno={errno}");
+            }
             "wait" => {
                 for _ in 0..600 {
                     if std::path::Path::new(&arg).exists() {
@@ -504,6 +658,7 @@ mod tests {
             labels: Vec::new(),
             concurrency: 2,
             poll: Duration::from_millis(50),
+            shields: None,
         };
         std::thread::scope(|s| {
             s.spawn(|| run(&store, &config, &stop));
@@ -521,5 +676,110 @@ mod tests {
             let st = store.state(id).unwrap();
             assert_eq!((st.state, st.attempts), (Phase::Succeeded, 1), "{st:?}");
         }
+    }
+
+    /// A shield directory with one shield on `unshare`, signed by a key
+    /// in its keyring, as `hm jobs serve` would keep it: loaded, and
+    /// enforced if `enforce`.
+    #[cfg(target_os = "linux")]
+    fn shield_dir(dir: &std::path::Path, enforce: bool) -> String {
+        use hv2_shield::registry::{Policy, Registry};
+        use hv2_shield::{KeyringFile, Mode, SignedShield, SigningKey};
+        let operator = SigningKey::generate().unwrap();
+        let file = KeyringFile {
+            keys: vec![hv2_shield::sign::KeyringEntry {
+                public_key: operator.public_key().to_hex(),
+                label: "operator".into(),
+            }],
+            ..Default::default()
+        };
+        hv2_shield::dir::make_private(dir).unwrap();
+        hv2_shield::dir::write_private(
+            &dir.join(hv2_shield::dir::KEYRING),
+            serde_json::to_string(&file).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let keyring = hv2_shield::dir::read_keyring(dir).unwrap();
+        let spec = r#"{"name":"no-unshare","syscalls":[{"syscall":"unshare","action":{"kind":"errno","errno":13}}],"expiresAt":4102444800}"#;
+        let signed = SignedShield::sign(spec, &operator).unwrap();
+        let digest = hv2_shield::to_hex(&signed.digest());
+        let now = hv2_shield::now_secs();
+        let mut registry = Registry::new(Policy::default());
+        registry.load(&signed, &keyring, "op", now).unwrap();
+        if enforce {
+            registry
+                .set_mode(&digest, Mode::Enforce, "op", now)
+                .unwrap();
+        }
+        let text = serde_json::to_string(&registry.save()).unwrap();
+        hv2_shield::dir::write_private(&dir.join(hv2_shield::dir::REGISTRY), text.as_bytes())
+            .unwrap();
+        digest
+    }
+
+    /// A job run by a worker following an enforced shield has the call
+    /// refused, with the shield's errno, and the worker's hits name the job.
+    /// Monitored, the call goes through and is recorded.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shield_the_worker_follows_refuses_the_jobs_call_and_names_the_job() {
+        for enforce in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("store")).unwrap();
+            let shields_dir = dir.path().join("shields");
+            let digest = shield_dir(&shields_dir, enforce);
+            let shields = Arc::new(WorkerShields::open(&shields_dir, "w1").unwrap());
+            let spec = helper_spec("unshare", "");
+            store.submit(&spec).unwrap();
+            let c = store.claim("t", &[]).unwrap().unwrap();
+            let st = run_job_with(
+                &store,
+                &c.id,
+                &c.spec,
+                &c.token,
+                Some(shields.shield_for(&c.id)),
+            );
+            if st.unenforced.iter().any(|u| u.contains("yscall")) {
+                eprintln!(
+                    "skipping: this kernel cannot trap calls: {:?}",
+                    st.unenforced
+                );
+                return;
+            }
+            let out = std::fs::read_to_string(store.log_path(&c.id, "stdout")).unwrap();
+            let want = if enforce { "errno=13" } else { "errno=0" };
+            assert!(out.contains(want), "enforce={enforce}: {out:?} {st:?}");
+
+            let mut written = None;
+            shields.report(&mut written);
+            let (found, unreadable) = hv2_shield::dir::read_hits(&shields_dir);
+            assert!(unreadable.is_empty(), "{unreadable:?}");
+            let (name, hits) = &found[0];
+            assert_eq!(name, "w1");
+            let tally = hits.tally[&digest];
+            assert_eq!(
+                (tally.refused, tally.monitored),
+                if enforce { (1, 0) } else { (0, 1) }
+            );
+            assert!(hits.hits.iter().all(|h| h.sandbox == c.id), "{hits:?}");
+        }
+    }
+
+    /// Shields saved after the worker opened the directory are in its live
+    /// set once it has read the directory again, so the next call any job
+    /// makes is asked of them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_worker_reads_its_shields_again_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let shields_dir = dir.path().join("shields");
+        hv2_shield::dir::make_private(&shields_dir).unwrap();
+        let shields = Arc::new(WorkerShields::open(&shields_dir, "w2").unwrap());
+        assert!(shields.live().is_empty());
+        shield_dir(&shields_dir, true);
+        let mut last_error = None;
+        shields.refresh(&mut last_error);
+        assert_eq!(last_error, None);
+        assert!(!shields.live().is_empty());
     }
 }

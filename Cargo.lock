@@ -3050,6 +3050,8 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "hv2-sandbox",
+ "hv2-shield",
+ "libc",
  "serde",
  "serde_json",
  "subtle",
@@ -3165,6 +3167,7 @@ dependencies = [
 name = "hv2-shield"
 version = "1.2.0"
 dependencies = [
+ "axum",
  "hv2-sandbox",
  "hv2-shield-bpf",
  "ic-core",
@@ -3173,7 +3176,9 @@ dependencies = [
  "ic-mldsa",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "tracing",
  "zeroize",
 ]
 

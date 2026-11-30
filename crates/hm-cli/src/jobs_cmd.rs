@@ -82,6 +82,11 @@ pub enum JobsCommand {
         /// Seconds without a heartbeat before a running job is taken as lost
         #[arg(long, default_value = "30")]
         lease_secs: u64,
+        /// Enforce the shields kept in this directory on every job (Linux):
+        /// the directory `hm jobs serve --shield-dir` writes. The worker only
+        /// reads the registry, checking it, and writes its hits there
+        #[arg(long)]
+        shield_dir: Option<PathBuf>,
     },
     /// Serve the REST mirror, /api/v1/jobs, over this store
     Serve {
@@ -92,6 +97,17 @@ pub enum JobsCommand {
         /// to listen anywhere but loopback, since a job runs a program
         #[arg(long)]
         token: Option<String>,
+        /// Keep the store's shields in this directory and serve them under
+        /// /shields, for `hm shield --endpoint`. One process writes a shield
+        /// directory; the workers given it enforce what it holds
+        #[arg(long)]
+        shield_dir: Option<PathBuf>,
+        /// Seconds a shield must be monitored before it may be enforced
+        #[arg(long, default_value = "0", requires = "shield_dir")]
+        shield_min_monitor: u64,
+        /// A shield is enforced only by a key other than the one that signed it
+        #[arg(long, requires = "shield_dir")]
+        shield_two_keys: bool,
     },
 }
 
@@ -433,10 +449,27 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
             labels,
             concurrency,
             lease_secs,
+            shield_dir,
         } => {
             let mut s = s;
             s.lease = Duration::from_secs(lease_secs.max(3 * hv2_jobs::HEARTBEAT.as_secs()));
-            let config = WorkerConfig::named_for_this_process(labels, concurrency);
+            let mut config = WorkerConfig::named_for_this_process(labels, concurrency);
+            if let Some(dir) = shield_dir {
+                if !cfg!(target_os = "linux") {
+                    bail!(
+                        "--shield-dir: shields trap system calls with seccomp, which only a Linux \
+                         worker has"
+                    );
+                }
+                let shields = hv2_jobs::worker::WorkerShields::open(&dir, &config.name)
+                    .map_err(|e| anyhow::anyhow!("--shield-dir {}: {e}", dir.display()))?;
+                eprintln!(
+                    "hm jobs worker {}: enforcing the shields in {}",
+                    config.name,
+                    dir.display()
+                );
+                config.shields = Some(Arc::new(shields));
+            }
             eprintln!(
                 "hm jobs worker {}: store {}, labels [{}], {} at a time. Ctrl-C stops taking jobs \
                  and waits for the ones running; a second Ctrl-C exits at once.",
@@ -459,7 +492,13 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
             tokio::task::spawn_blocking(move || hv2_jobs::worker::run(&s, &config, &stop)).await?;
             Ok(0)
         }
-        JobsCommand::Serve { addr, token } => {
+        JobsCommand::Serve {
+            addr,
+            token,
+            shield_dir,
+            shield_min_monitor,
+            shield_two_keys,
+        } => {
             let token = token.or_else(|| std::env::var("HM_JOBS_TOKEN").ok());
             if !addr.ip().is_loopback() && token.is_none() {
                 bail!(
@@ -467,9 +506,46 @@ pub async fn run(store: &StoreArgs, command: JobsCommand) -> Result<i32> {
                      run programs on the workers"
                 );
             }
+            let shields = match shield_dir {
+                Some(dir) => {
+                    let node = hv2_shield::node::NodeShields::open(
+                        &hv2_shield::node::NodeOptions {
+                            dir: Some(dir.clone()),
+                            policy: hv2_shield::registry::Policy {
+                                min_monitor_secs: shield_min_monitor,
+                                distinct_enforcer: shield_two_keys,
+                            },
+                        },
+                        hv2_jobs::http::Workers::of(&dir),
+                    )
+                    .map_err(|e| anyhow::anyhow!("--shield-dir {}: {e}", dir.display()))?;
+                    let node = Arc::new(node);
+                    let ticking = Arc::clone(&node);
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            ticking.tick();
+                        }
+                    });
+                    eprintln!("hm jobs: keeping shields in {}", dir.display());
+                    Some(node)
+                }
+                None => None,
+            };
             let listener = tokio::net::TcpListener::bind(addr).await?;
-            eprintln!("hm jobs: serving /api/v1/jobs on http://{addr}");
-            axum::serve(listener, hv2_jobs::http::router(s, token)).await?;
+            eprintln!(
+                "hm jobs: serving /api/v1/jobs{} on http://{addr}",
+                if shields.is_some() {
+                    " and /shields"
+                } else {
+                    ""
+                }
+            );
+            axum::serve(
+                listener,
+                hv2_jobs::http::router_with_shields(s, token, shields),
+            )
+            .await?;
             Ok(0)
         }
     }

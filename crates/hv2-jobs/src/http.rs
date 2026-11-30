@@ -6,11 +6,16 @@
 //! - `GET  /api/v1/jobs/{id}/logs?stream=stdout|stderr[&follow=true]` is the
 //!   log as text; with `follow`, streamed until the job ends
 //! - `POST /api/v1/jobs/{id}/cancel` asks it to stop: `202` with its state
+//! - with a shield directory ([`router_with_shields`]), the `/shields` routes
+//!   hv2-sandboxd serves, over the shields the store's workers enforce, so
+//!   `hm shield --endpoint` reaches them; `GET /shields` lists the workers
+//!   whose hits it read, and `GET /shields/hits` adds every worker's hits
 //!
 //! Submitting a job runs a program on the workers' hosts, so this is a
 //! remote-execution endpoint. With a token, every request must carry
-//! `Authorization: Bearer <token>`; `hm jobs serve` refuses to listen
-//! anywhere but loopback without one.
+//! `Authorization: Bearer <token>` or `x-api-key: <token>` (what `hm shield`
+//! sends); `hm jobs serve` refuses to listen anywhere but loopback without
+//! one.
 
 use std::time::Duration;
 
@@ -35,8 +40,22 @@ struct Api {
 
 /// The `/api/v1/jobs` routes over `store`, requiring `token` when given.
 pub fn router(store: Store, token: Option<String>) -> Router {
+    router_with_shields(store, token, None)
+}
+
+/// [`router`], and with `shields` the `/shields` routes over them, behind the
+/// same token.
+pub fn router_with_shields(
+    store: Store,
+    token: Option<String>,
+    shields: Option<std::sync::Arc<hv2_shield::node::NodeShields>>,
+) -> Router {
     let api = Api { store, token };
-    Router::new()
+    let mut routes = Router::new();
+    if let Some(node) = shields {
+        routes = routes.merge(hv2_shield::node::router(node));
+    }
+    routes
         .route("/api/v1/jobs", post(submit).get(list))
         .route("/api/v1/jobs/{id}", get(detail))
         .route("/api/v1/jobs/{id}/logs", get(logs))
@@ -60,13 +79,51 @@ pub fn router(store: Store, token: Option<String>) -> Router {
         .with_state(api)
 }
 
+/// The store's workers, as enforcers of the shields `hm jobs serve` keeps:
+/// what each wrote to `hits/<worker>.json` in the shield directory.
+pub struct Workers {
+    dir: std::path::PathBuf,
+}
+
+impl Workers {
+    /// The workers following the shields in `dir`.
+    pub fn of(dir: impl Into<std::path::PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+}
+
+impl hv2_shield::node::Enforcers for Workers {
+    fn status(&self) -> serde_json::Map<String, serde_json::Value> {
+        let (found, unreadable) = hv2_shield::dir::read_hits(&self.dir);
+        let workers: Vec<_> = found
+            .iter()
+            .map(|(name, hits)| json!({ "name": name, "recorded": hits.recorded, "lost": hits.lost }))
+            .collect();
+        let mut status = serde_json::Map::new();
+        status.insert("workers".into(), json!(workers));
+        if !unreadable.is_empty() {
+            status.insert("unreadableHits".into(), json!(unreadable));
+        }
+        status
+    }
+
+    fn hits(&self) -> Vec<hv2_shield::HitSnapshot> {
+        hv2_shield::dir::read_hits(&self.dir)
+            .0
+            .into_iter()
+            .map(|(_, hits)| hits)
+            .collect()
+    }
+}
+
 async fn authorize(State(api): State<Api>, request: Request, next: Next) -> Response {
     if let Some(token) = &api.token {
-        let presented = request
-            .headers()
+        let headers = request.headers();
+        let presented = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
+            .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
             .unwrap_or("");
         let ok: bool = presented.len() == token.len()
             && bool::from(presented.as_bytes().ct_eq(token.as_bytes()));
@@ -929,5 +986,52 @@ mod tests {
         }
         let (s, _) = call(&app, "GET", "/api/v1/jobs", None, Some("s3cret")).await;
         assert_eq!(s, StatusCode::OK);
+    }
+
+    /// The shield routes sit behind the store's token, take `x-api-key` as
+    /// `hm shield` sends it, and report the workers' hits with the node's.
+    #[tokio::test]
+    async fn shields_are_served_behind_the_token_with_the_workers_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let shields_dir = dir.path().join("shields");
+        let node = hv2_shield::node::NodeShields::open(
+            &hv2_shield::node::NodeOptions {
+                dir: Some(shields_dir.clone()),
+                policy: hv2_shield::registry::Policy::default(),
+            },
+            Workers::of(&shields_dir),
+        )
+        .unwrap();
+        let worker = hv2_shield::Live::default();
+        worker.record_lost(5);
+        hv2_shield::dir::write_hits(&shields_dir, "host-1", &worker.hits()).unwrap();
+
+        let store = Store::open(dir.path().join("store")).unwrap();
+        let app = router_with_shields(
+            store,
+            Some("s3cret".into()),
+            Some(std::sync::Arc::new(node)),
+        );
+        let (status, _) = call(&app, "GET", "/shields", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let req = HttpRequest::builder()
+            .uri("/shields")
+            .header("x-api-key", "s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listed["persistent"], true);
+        assert_eq!(listed["workers"][0]["name"], "host-1");
+
+        let (status, body) = call(&app, "GET", "/shields/hits", None, Some("s3cret")).await;
+        assert_eq!(status, StatusCode::OK);
+        let hits: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(hits["lost"], 5, "{body}");
     }
 }

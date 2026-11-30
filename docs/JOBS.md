@@ -117,8 +117,17 @@ half of one.
 
 Submitting a job runs a program on the workers' hosts, so the endpoint is remote execution.
 With `--token` (or `HM_JOBS_TOKEN`), every request must carry
-`Authorization: Bearer <token>`, compared in constant time. `serve` refuses to listen anywhere
-but loopback without a token.
+`Authorization: Bearer <token>` or `x-api-key: <token>`, compared in constant time. `serve`
+refuses to listen anywhere but loopback without a token.
+
+## Shields
+
+`hm jobs serve --shield-dir DIR` keeps the store's shields in `DIR` and serves the `/shields`
+routes hv2-sandboxd serves, behind the same token, so `hm shield --endpoint` works against it.
+`hm jobs worker --shield-dir DIR` (Linux) enforces them on every job it runs: each trapped
+system call asks the shields in force at that moment, for a sandbox named by the job's id.
+Workers only read the registry, refusing one that rolls its log back, and write their hits to
+`DIR/hits/`. See [SHIELDS.md](SHIELDS.md#system-calls-in-jobs-hm-jobs-worker---shield-dir).
 
 ## VM scheduling implementation requirements
 
