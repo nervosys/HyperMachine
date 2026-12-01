@@ -1767,6 +1767,14 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
         }
     }
 
+    //    Become a process group leader, so the deadline can kill the whole
+    //    group: now, before the fork below, so that the workload is in the
+    //    group the parent's pid leads. Made after that fork, the workload's
+    //    group was its own, and the deadline, killing the intermediate and a
+    //    group that did not exist, never reached it.
+    // SAFETY: setpgid on self with group 0 has no preconditions.
+    unsafe { libc::setpgid(0, 0) };
+
     // 5. unshare(CLONE_NEWPID) puts the *next* child in the new namespace, not
     //    this process. Forking here is what makes the workload actually PID 1
     //    in it; without this the claim would be false.
@@ -1775,10 +1783,23 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
         let pid = unsafe { libc::fork() };
         match pid {
             -1 => return Err(std::io::Error::last_os_error()),
-            0 => { /* the workload continues to exec */ }
+            0 => {
+                // The workload continues to exec. If the intermediate is
+                // killed (the deadline), so is it, even out of the group;
+                // set again after a change of user, which clears it.
+                set_parent_death_signal();
+            }
             _ => {
-                // The intermediate process waits and mirrors the outcome, so
-                // the parent's Child handle reports what the workload did.
+                // The intermediate process holds nothing: every descriptor
+                // it inherited is closed. It never execs, so the pipe std's
+                // spawn reads until exec would otherwise stay open until the
+                // workload ended, and the parent's spawn -- and with it the
+                // deadline and the writing of stdin -- would wait that long;
+                // and its copy of stdin's write end would keep the workload
+                // from ever reading the end of its input.
+                close_every_descriptor();
+                // It waits and mirrors the outcome, so the parent's Child
+                // handle reports what the workload did.
                 let mut status = 0;
                 // SAFETY: `pid` is our child.
                 unsafe { libc::waitpid(pid, &mut status, 0) };
@@ -1834,11 +1855,11 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
     }
     if let Some(user) = plan.run_as.as_ref() {
         become_user(user)?;
+        // A change of user clears the parent-death signal.
+        if plan.new_pid_ns {
+            set_parent_death_signal();
+        }
     }
-
-    // Become a process group leader so the deadline can kill the whole group.
-    // SAFETY: setpgid on self with group 0 has no preconditions.
-    unsafe { libc::setpgid(0, 0) };
 
     // 9. Last, so that nothing above is trapped: the filter, whose listener
     //    goes to the parent. The kernel refuses a filter from a process that
@@ -1967,6 +1988,37 @@ fn clear_capability_sets() -> std::io::Result<()> {
 /// then the groups, the gid and the uid, which needs `CAP_SETUID` and, going
 /// from 0 to another uid, clears the permitted and effective sets; then the
 /// sets are cleared anyway.
+/// Be sent SIGKILL when the parent ends: the workload, when its parent is
+/// the intermediate of a PID namespace. Async-signal-safe.
+fn set_parent_death_signal() {
+    // SAFETY: prctl with integer arguments reads no memory.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) };
+}
+
+/// Close every open descriptor of this process. Async-signal-safe:
+/// `close_range`, or on a kernel before 5.9 a `close` of each number below
+/// the descriptor limit.
+fn close_every_descriptor() {
+    // SAFETY: close_range takes integers only.
+    if unsafe { libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) } == 0 {
+        return;
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid out-pointer.
+    let top = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        limit.rlim_cur.min(1 << 20) as libc::c_int
+    } else {
+        1024
+    };
+    for fd in 0..top {
+        // SAFETY: closing a number that is not open is EBADF, and harmless.
+        unsafe { libc::close(fd) };
+    }
+}
+
 fn become_user(user: &RunAsPlan) -> std::io::Result<()> {
     drop_bounding_and_ambient()?;
     // SAFETY: `groups` is a live slice of its stated length.

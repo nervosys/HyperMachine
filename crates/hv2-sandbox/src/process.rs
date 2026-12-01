@@ -536,6 +536,117 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    /// A spec in a PID namespace of its own, with a deadline; `None`, after
+    /// saying so, where this host cannot isolate processes.
+    #[cfg(target_os = "linux")]
+    fn isolated(sandbox: &ProcessSandbox, deadline: Duration) -> Option<SandboxSpec> {
+        if !sandbox.controls().enforces(Control::ProcessIsolation) {
+            eprintln!("skipping: this host gives no PID namespace to an unprivileged process");
+            return None;
+        }
+        Some(SandboxSpec {
+            isolate_processes: true,
+            network: NetworkPolicy::Host,
+            wall_clock: Some(deadline),
+            ..SandboxSpec::default()
+        })
+    }
+
+    /// In a PID namespace the workload is the child of an intermediate that
+    /// waits for it. The deadline killed that intermediate and a process
+    /// group the workload was not in, and std's spawn did not even return
+    /// until the workload had ended, so a sleeping workload ran to the end
+    /// while the deadline was reported enforced.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_deadline_ends_a_sleeping_workload_in_a_pid_namespace() {
+        let sandbox = ProcessSandbox::new();
+        let Some(spec) = isolated(&sandbox, Duration::from_secs(2)) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let out = sandbox
+            .run(&SandboxCommand::new("/bin/sleep").args(["30"]), &spec)
+            .expect("run");
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "it ran {:?} past a 2 s deadline: {out:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.killed_by, Some(Control::WallClock), "{out:?}");
+    }
+
+    /// The same when the workload leaves the process group the deadline
+    /// kills: as the namespace's PID 1 it dies with its parent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workload_that_leaves_its_group_still_dies_at_the_deadline() {
+        let sandbox = ProcessSandbox::new();
+        let Some(spec) = isolated(&sandbox, Duration::from_secs(2)) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let out = sandbox
+            .run(
+                &SandboxCommand::new("/bin/sh").args(["-c", "exec setsid sleep 30"]),
+                &spec,
+            )
+            .expect("run");
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "it ran {:?} past a 2 s deadline: {out:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.killed_by, Some(Control::WallClock), "{out:?}");
+    }
+
+    /// Standard input reaches its end in a PID namespace: the intermediate
+    /// held a copy of the pipe's write end, so `cat` waited for more forever.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stdin_ends_for_a_workload_in_a_pid_namespace() {
+        let sandbox = ProcessSandbox::new();
+        let Some(spec) = isolated(&sandbox, Duration::from_secs(20)) else {
+            return;
+        };
+        let out = sandbox
+            .run(&SandboxCommand::new("/bin/cat").stdin("hi"), &spec)
+            .expect("run");
+        assert_eq!(out.killed_by, None, "{out:?}");
+        assert_eq!(out.exit_code, Some(0), "{out:?}");
+        assert_eq!(out.stdout, b"hi", "{out:?}");
+    }
+
+    /// Output past a pipe's buffer, on both streams, in a PID namespace:
+    /// nothing drained the pipes until spawn returned, which was not until
+    /// the workload ended, so a workload writing more than 64 KiB blocked
+    /// for ever.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workload_in_a_pid_namespace_can_write_megabytes() {
+        let sandbox = ProcessSandbox::new();
+        let Some(spec) = isolated(&sandbox, Duration::from_secs(60)) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let out = sandbox
+            .run(
+                &SandboxCommand::new("/bin/sh").args([
+                    "-c",
+                    "head -c 2000000 /dev/zero | tr '\\000' a; \
+                     head -c 2000000 /dev/zero | tr '\\000' b >&2",
+                ]),
+                &spec,
+            )
+            .expect("run");
+        assert_eq!(out.killed_by, None, "after {:?}", started.elapsed());
+        assert_eq!(out.exit_code, Some(0));
+        assert_eq!(out.stdout.len(), 2_000_000);
+        assert_eq!(out.stderr.len(), 2_000_000);
+        assert!(out.stdout.iter().all(|&b| b == b'a'));
+        assert!(out.stderr.iter().all(|&b| b == b'b'));
+    }
+
     /// Under this variable, [`slow_helper`] is the workload: it prints
     /// `first`, waits this many milliseconds, prints `second`, then waits as
     /// long again before exiting.
