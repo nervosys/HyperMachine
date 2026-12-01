@@ -2819,6 +2819,7 @@ dependencies = [
  "hv2-core",
  "hv2-guest-agent",
  "hv2-sandbox",
+ "libc",
  "parking_lot",
  "proptest",
  "rand 0.10.3",

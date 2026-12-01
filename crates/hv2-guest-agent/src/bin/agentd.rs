@@ -307,13 +307,101 @@ mod linux {
         }
     }
 
-    pub fn run() -> std::io::Result<()> {
-        if is_pid1() {
-            become_init();
+    /// The Unix socket to listen on, if [`hv2_guest_agent::AGENT_UNIX_ENV`]
+    /// names one: a sandbox of namespaces rather than a VM.
+    fn unix_path() -> Option<std::path::PathBuf> {
+        std::env::var_os(hv2_guest_agent::AGENT_UNIX_ENV)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    /// The agent's pid, for [`pass_on`]: 0 until there is one.
+    static AGENT_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+    /// A stop signal to PID 1, passed on to the agent. Async-signal-safe: an
+    /// atomic load and `kill`.
+    extern "C" fn pass_on(signal: libc::c_int) {
+        let pid = AGENT_PID.load(std::sync::atomic::Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: kill reads no memory.
+            unsafe { libc::kill(pid, signal) };
         }
-        let listener = bind()?;
+    }
+
+    /// PID 1 of a sandbox of namespaces: fork. The child returns, and serves
+    /// as the agent; this process reaps every process the sandbox orphans
+    /// until the agent ends, then ends with the agent's status.
+    ///
+    /// The agent is not PID 1 there because a `waitpid(-1)` loop in it would
+    /// take exit statuses its own child handling waits for (see
+    /// [`become_init`]); orphans are reparented to PID 1, never to the agent,
+    /// so neither takes the other's. The mounts are the launcher's, made
+    /// before it started this process, and are not repeated here.
+    fn reap_as_init() {
+        // SAFETY: single-threaded here, before the first thread is started.
+        let child = unsafe { libc::fork() };
+        if child < 0 {
+            eprintln!(
+                "hv2-guest-agentd: init: fork: {}; serving as PID 1, orphans unreaped",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        if child == 0 {
+            return;
+        }
+        AGENT_PID.store(child, std::sync::atomic::Ordering::SeqCst);
+        // PID 1 of a namespace ignores a signal it has no handler for.
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: `pass_on` is async-signal-safe.
+            unsafe {
+                libc::signal(
+                    signal,
+                    pass_on as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                )
+            };
+        }
+        loop {
+            let mut status: libc::c_int = 0;
+            // SAFETY: `status` is a valid out-pointer.
+            let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
+            if pid == child {
+                let code = if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    128 + libc::WTERMSIG(status)
+                };
+                std::process::exit(code);
+            }
+            if pid < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                std::process::exit(1);
+            }
+        }
+    }
+
+    pub fn run() -> std::io::Result<()> {
+        let unix = unix_path();
+        if is_pid1() {
+            match unix {
+                Some(_) => reap_as_init(),
+                None => become_init(),
+            }
+        }
+        let listener = match &unix {
+            Some(path) => bind_unix(path)?,
+            None => bind()?,
+        };
         boot_trace("agent_listening");
-        eprintln!("hv2-guest-agentd {AGENT_VERSION} listening on vsock port {GUEST_AGENT_PORT}");
+        match &unix {
+            Some(path) => eprintln!(
+                "hv2-guest-agentd {AGENT_VERSION} listening on {}",
+                path.display()
+            ),
+            None => eprintln!(
+                "hv2-guest-agentd {AGENT_VERSION} listening on vsock port {GUEST_AGENT_PORT}"
+            ),
+        }
 
         let mut first_accept = true;
         loop {
@@ -413,6 +501,53 @@ mod linux {
             return Err(err);
         }
 
+        Ok(fd)
+    }
+
+    /// Create and bind a listening Unix socket at `path`, replacing a stale
+    /// one, readable and writable by its owner alone: whoever can connect
+    /// can run anything the agent can.
+    fn bind_unix(path: &std::path::Path) -> std::io::Result<libc::c_int> {
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: a zeroed sockaddr_un is a valid empty address.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{}: not a usable socket path", path.display()),
+            ));
+        }
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
+            *slot = *byte as libc::c_char;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        // Close-on-exec, as for vsock (see `bind`).
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Owner-only from the moment it exists: the umask covers the window
+        // between bind and a chmod.
+        // SAFETY: umask reads no memory; single-threaded here.
+        let mask = unsafe { libc::umask(0o177) };
+        let rc = unsafe {
+            libc::bind(
+                fd,
+                &addr as *const libc::sockaddr_un as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            )
+        };
+        unsafe { libc::umask(mask) };
+        if rc < 0 || unsafe { libc::listen(fd, 128) } < 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(err);
+        }
         Ok(fd)
     }
 

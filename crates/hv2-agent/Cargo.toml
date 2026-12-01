@@ -31,6 +31,10 @@ rand = { workspace = true }
 # Scripting engines
 rhai = { workspace = true }
 
+# `poll` on a sandbox's agent socket (guest_agent::UnixChannel).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = []
 

@@ -50,6 +50,12 @@ use std::collections::BTreeMap;
 /// Above 1023, so the agent does not need to be root to bind it.
 pub const GUEST_AGENT_PORT: u32 = 1024;
 
+/// The variable that makes the agent listen on a Unix socket, at the path
+/// it holds, rather than on vsock: a sandbox of namespaces, with no VM.
+/// There, as PID 1, the agent forks: PID 1 only reaps orphans and passes
+/// stop signals on, and its child is the agent.
+pub const AGENT_UNIX_ENV: &str = "HV2_AGENT_UNIX";
+
 /// Largest frame either side will send or accept, in bytes.
 ///
 /// Output from a command is guest-controlled, so the ceiling exists on both

@@ -265,6 +265,86 @@ impl Drop for VsockChannel {
     }
 }
 
+/// A connection to an agent over a Unix socket: a sandbox of namespaces.
+///
+/// Non-blocking, as [`VsockChannel`] is in effect: `send` takes what the
+/// socket buffer accepts, `recv` what has arrived, and `wait` blocks in
+/// `poll` until there is something to read.
+#[cfg(unix)]
+pub struct UnixChannel {
+    stream: std::os::unix::net::UnixStream,
+    open: bool,
+}
+
+#[cfg(unix)]
+impl UnixChannel {
+    /// Connect to the socket at `path`.
+    ///
+    /// # Errors
+    ///
+    /// The socket could not be reached, or made non-blocking.
+    pub fn connect(path: &std::path::Path) -> Result<Self> {
+        let failed =
+            |e: std::io::Error| AgentError::Script(format!("agent at {}: {e}", path.display()));
+        let stream = std::os::unix::net::UnixStream::connect(path).map_err(failed)?;
+        stream.set_nonblocking(true).map_err(failed)?;
+        Ok(Self { stream, open: true })
+    }
+}
+
+#[cfg(unix)]
+impl GuestChannel for UnixChannel {
+    fn send(&mut self, data: &[u8]) -> Result<usize> {
+        use std::io::Write;
+        match self.stream.write(data) {
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(0),
+            Err(e) => {
+                self.open = false;
+                Err(AgentError::Script(format!("agent socket: {e}")))
+            }
+        }
+    }
+
+    fn recv(&mut self) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut received = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => {
+                    self.open = false;
+                    return Ok(received);
+                }
+                Ok(n) => received.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(received),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.open = false;
+                    return Err(AgentError::Script(format!("agent socket: {e}")));
+                }
+            }
+        }
+    }
+
+    fn open(&self) -> bool {
+        self.open
+    }
+
+    fn wait(&mut self, timeout: Duration) {
+        use std::os::fd::AsRawFd;
+        let mut poll = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: one valid pollfd, for the length given.
+        unsafe { libc::poll(&mut poll, 1, ms) };
+    }
+}
+
 impl GuestChannel for VsockChannel {
     fn send(&mut self, data: &[u8]) -> Result<usize> {
         Ok(self.device.lock().send(self.id, data)?)
@@ -482,6 +562,17 @@ impl GuestAgent {
     /// Connect to the agent in a guest over `device`.
     pub fn over_vsock(device: Arc<Mutex<VsockDevice>>, timeout: Duration) -> Result<Self> {
         Ok(Self::new(Box::new(VsockChannel::connect(device, timeout)?)))
+    }
+
+    /// Connect to an agent listening on the Unix socket at `path`: a sandbox
+    /// of namespaces, with no VM (see [`hv2_guest_agent::AGENT_UNIX_ENV`]).
+    ///
+    /// # Errors
+    ///
+    /// The socket could not be reached.
+    #[cfg(unix)]
+    pub fn over_unix(path: &std::path::Path) -> Result<Self> {
+        Ok(Self::new(Box::new(UnixChannel::connect(path)?)))
     }
 
     /// Ask the agent to identify itself.
@@ -1505,6 +1596,43 @@ mod tests {
     use super::*;
     use hv2_guest_agent::MAX_OUTPUT_BYTES;
     use std::collections::VecDeque;
+
+    /// The protocol over a Unix socket, to an agent that answers one ping.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_socket_carries_the_protocol() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let agent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                if let Some((request, _)) =
+                    hv2_guest_agent::decode::<hv2_guest_agent::Request>(&buf).unwrap()
+                {
+                    let reply = hv2_guest_agent::encode(&hv2_guest_agent::Response {
+                        id: request.id,
+                        version: hv2_guest_agent::PROTOCOL_VERSION,
+                        result: OpResult::Pong {
+                            agent_version: "over unix".into(),
+                        },
+                    })
+                    .unwrap();
+                    stream.write_all(&reply).unwrap();
+                    return;
+                }
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "the host closed before it asked");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+        });
+        let mut client = GuestAgent::over_unix(&path).unwrap();
+        assert_eq!(client.ping(Duration::from_secs(10)).unwrap(), "over unix");
+        agent.join().unwrap();
+    }
 
     /// A channel with a scripted guest on the far end.
     ///

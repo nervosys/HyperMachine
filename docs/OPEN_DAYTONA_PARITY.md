@@ -44,7 +44,7 @@ rarely gives a user.
 
 | | open-daytona | HyperMachine | Evidence (HyperMachine) |
 |---|---|---|---|
-| Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); process sandbox with namespaces, seccomp, Landlock-style path confinement | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandbox/src/process/linux.rs` |
+| Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandbox/src/process/linux.rs` |
 | Runs with no root | yes: only unprivileged user namespaces | process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs` |
 | Runs with no KVM | yes | process sandbox only | as above |
 | Long-lived sandbox with exec and files, rootless | yes | **no**: the process sandbox is one-shot (one command per sandbox), and `hv2-sandboxd` does not use it | `crates/hm-cli/src/sandbox_cmd.rs` |
@@ -113,6 +113,12 @@ Ranked by what an RL team choosing between the two would hit first:
    files into a running sandbox, and the same API, with the process sandbox's
    namespaces, seccomp and shields as the boundary; and stating plainly that a
    shared host kernel is a weaker boundary than gVisor's or a VM's.
+   *Started:* the guest agent, which serves every toolbox, now listens on a
+   Unix socket when `HV2_AGENT_UNIX` names one, and as PID 1 of a namespace
+   it reaps orphans and passes stop signals on; the host's client reaches it
+   with `GuestAgent::over_unix`. Next: a launcher that starts it in
+   namespaces over an image's root filesystem, and `hv2-sandboxd
+   --backend`.
 3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
    the control plane finds them, drain on SIGTERM and reload; a shared image
    cache across nodes.

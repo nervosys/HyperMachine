@@ -220,7 +220,9 @@ relying on them; the risk was that they read as controls.
 
 `hv2-sandbox` is the counter‑example to everything above, and belongs in the
 "enforced" column. It confines a *process* using primitives the kernel keeps —
-seccomp, Landlock, cgroup v2, no‑new‑privileges — with separate Linux, Windows
+seccomp, namespaces with `pivot_root`, cgroup v2, no‑new‑privileges (Landlock
+is used elsewhere, by `hv2-sandboxd`'s jail for the ext4 tools, not here) — with
+separate Linux, Windows
 and Unix‑fallback backends. Crucially it **probes rather than assumes**:
 `Sandbox::controls()` reports what this host can actually give, and a caller
 asking for a control the host cannot provide gets a refusal rather than a run

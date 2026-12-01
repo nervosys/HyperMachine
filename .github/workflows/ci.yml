@@ -237,6 +237,17 @@ jobs:
                       exit 1
                   fi
 
+            - name: The guest agent on a Unix socket, as PID 1 of a namespace
+              shell: bash
+              run: |
+                  cargo test -p hv2-guest-agent --test unix_listener -- --nocapture 2>&1 | tee agent.log
+                  test "${PIPESTATUS[0]}" -eq 0
+                  if grep -n 'skipping:' agent.log; then
+                      echo "::error::the agent's namespace test skipped on a host that grants user namespaces"
+                      exit 1
+                  fi
+                  test "$(grep -c '^test .* ok$' agent.log)" -eq 2
+
     fips:
         name: FIPS Build (AWS-LC validated module)
         runs-on: ubuntu-latest
