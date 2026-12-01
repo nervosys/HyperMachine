@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796097465625,
+  "lastUpdate": 1796104859147,
   "repoUrl": "https://github.com/nervosys/HyperMachine",
   "entries": {
     "HyperMachine Benchmarks": [
@@ -109511,6 +109511,330 @@ window.BENCHMARK_DATA = {
             "name": "tool_formats/serialize_openai_tools",
             "value": 8339.325,
             "range": "+/- 51.591",
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "opensource@nervosys.ai",
+            "name": "nervosys",
+            "username": "admercs"
+          },
+          "committer": {
+            "email": "opensource@nervosys.ai",
+            "name": "nervosys",
+            "username": "admercs"
+          },
+          "distinct": true,
+          "id": "2edde987fadbb1a32d6ee1f32fef09b96d1656c3",
+          "message": "Daytona's Dockerfiles of more than FROM are built, by hm build's parser\n\nA Daytona create, or a 2.x image, whose Dockerfile has steps (ENV,\nWORKDIR, USER, RUN and the rest) used to be 501. It is now read by the\nparser `hm build` uses, moved into its own crate, hv2-dockerfile, so\nhm-cli and hv2-cluster share it. The result is built once into a\ntemplate daytona-<hash> of its steps:\n\n- on a node used alone, by the node's own step builder;\n- through the control plane, on one node, through the node's E2B build\n  API, as the caller's template, under the `templates` scope.\n\nA `FROM` that names a template builds on that template. A registered\n2.x image is parsed when it is registered.\n\nA build by steps is a snapshot its team owns, so its name now hashes\nin the team. The control plane's template lookup uses offers_to, so\nit no longer picks another team's template of the same name. The\ncluster check caught that: red, sending the Dockerfile green had\nbuilt, was sent toward green's template.\n\nMulti-stage Dockerfiles, and COPY or ADD of local files, are 501:\nthey need a build context, and `hm build` does them. A Dockerfile that\ndoes not parse is 400.\n\nVerified on KVM: tools/check-daytona-api-kvm.py passes 10/10 and\ntools/check-daytona-cluster-kvm.py passes 8/8. Each builds a Dockerfile\nonce and uses it from both protocols. In the cluster check, green has\nthe `templates` scope and red, without it, gets 403.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-11-30T21:28:36-08:00",
+          "tree_id": "ad937537629463a9a01f372603c762c5af144031",
+          "url": "https://github.com/nervosys/HyperMachine/commit/2edde987fadbb1a32d6ee1f32fef09b96d1656c3"
+        },
+        "date": 1796104854127,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "aes_gcm_decrypt/1024",
+            "value": 4264.969,
+            "range": "+/- 14.697",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/16384",
+            "value": 9570.749,
+            "range": "+/- 36.667",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/256",
+            "value": 3974.398,
+            "range": "+/- 8.016",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/4096",
+            "value": 5376.309,
+            "range": "+/- 55.738",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/64",
+            "value": 3893.461,
+            "range": "+/- 4.59",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/65536",
+            "value": 26866.924,
+            "range": "+/- 82.942",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/1024",
+            "value": 5239.784,
+            "range": "+/- 19.699",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/16384",
+            "value": 11316.413,
+            "range": "+/- 85.771",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/256",
+            "value": 4935.876,
+            "range": "+/- 11.125",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/4096",
+            "value": 6309.37,
+            "range": "+/- 15.484",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/64",
+            "value": 4855.454,
+            "range": "+/- 7.704",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/65536",
+            "value": 34367.513,
+            "range": "+/- 269.215",
+            "unit": "ns"
+          },
+          {
+            "name": "fips_self_tests",
+            "value": 43044969,
+            "range": "+/- 78101.702",
+            "unit": "ns"
+          },
+          {
+            "name": "generate_aes128_key",
+            "value": 943.093,
+            "range": "+/- 15.54",
+            "unit": "ns"
+          },
+          {
+            "name": "generate_aes256_key",
+            "value": 923.198,
+            "range": "+/- 2.159",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/128",
+            "value": 1417.104,
+            "range": "+/- 7.041",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/256",
+            "value": 2518.865,
+            "range": "+/- 12.038",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/32",
+            "value": 590.991,
+            "range": "+/- 1.357",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/64",
+            "value": 867.945,
+            "range": "+/- 3.966",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/1024",
+            "value": 902.923,
+            "range": "+/- 1.709",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/16384",
+            "value": 10591.888,
+            "range": "+/- 5.976",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/256",
+            "value": 417.68,
+            "range": "+/- 1.435",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/4096",
+            "value": 2843.299,
+            "range": "+/- 4.277",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/64",
+            "value": 296.565,
+            "range": "+/- 0.741",
+            "unit": "ns"
+          },
+          {
+            "name": "ontology/deserialize_ontology",
+            "value": 72551.653,
+            "range": "+/- 441.615",
+            "unit": "ns"
+          },
+          {
+            "name": "ontology/serialize_ontology",
+            "value": 12557.937,
+            "range": "+/- 67.419",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/1024",
+            "value": 8953.115,
+            "range": "+/- 33.616",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/16",
+            "value": 828.912,
+            "range": "+/- 2.053",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/256",
+            "value": 2662.848,
+            "range": "+/- 11.781",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/32",
+            "value": 823.835,
+            "range": "+/- 2.512",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/4096",
+            "value": 34061.552,
+            "range": "+/- 113.808",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/64",
+            "value": 1080.345,
+            "range": "+/- 1.494",
+            "unit": "ns"
+          },
+          {
+            "name": "request_parsing/parse_create_vm_request",
+            "value": 2101.515,
+            "range": "+/- 5.101",
+            "unit": "ns"
+          },
+          {
+            "name": "request_parsing/serialize_list_response",
+            "value": 16852.665,
+            "range": "+/- 127.378",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/1024",
+            "value": 734.859,
+            "range": "+/- 1.376",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/1048576",
+            "value": 664501.364,
+            "range": "+/- 440.261",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/16384",
+            "value": 10489.89,
+            "range": "+/- 14.728",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/256",
+            "value": 240.977,
+            "range": "+/- 0.257",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/4096",
+            "value": 2682.921,
+            "range": "+/- 3.278",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/64",
+            "value": 119.349,
+            "range": "+/- 0.238",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/65536",
+            "value": 42321.893,
+            "range": "+/- 242.043",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/1024",
+            "value": 2216.278,
+            "range": "+/- 11.042",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/1048576",
+            "value": 1927534.67,
+            "range": "+/- 6152.76",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/16384",
+            "value": 30412.478,
+            "range": "+/- 117.861",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/256",
+            "value": 792.964,
+            "range": "+/- 3.829",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/4096",
+            "value": 7929.185,
+            "range": "+/- 71.914",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/64",
+            "value": 339.678,
+            "range": "+/- 1.454",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/65536",
+            "value": 120876.938,
+            "range": "+/- 660.364",
+            "unit": "ns"
+          },
+          {
+            "name": "tool_formats/serialize_anthropic_tools",
+            "value": 7461.832,
+            "range": "+/- 29.686",
+            "unit": "ns"
+          },
+          {
+            "name": "tool_formats/serialize_openai_tools",
+            "value": 8279.004,
+            "range": "+/- 51.13",
             "unit": "ns"
           }
         ]
