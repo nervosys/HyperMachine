@@ -20,6 +20,7 @@ mod api_privileged_operations;
 mod api_runtime_operations;
 mod capabilities;
 mod checkpoint_operations;
+mod daytona_operations;
 mod exposure_operations;
 mod local_server_operations;
 mod machine_operations;
@@ -1679,6 +1680,7 @@ impl HyperMachineOntology {
         .chain(Self::build_network_capabilities(false))
         .chain(Self::build_network_capabilities(true))
         .chain(Self::build_shield_capabilities())
+        .chain(Self::build_daytona_capabilities())
         .chain(Self::build_api_capabilities())
         .chain(Self::build_template_capabilities(false))
         .chain(Self::build_template_capabilities(true))
@@ -2246,6 +2248,7 @@ impl HyperMachineOntology {
         .chain(Self::build_network_control_plane_operations())
         .chain(Self::build_network_node_operations())
         .chain(Self::build_shield_node_operations())
+        .chain(Self::build_daytona_node_operations())
         .chain(Self::build_api_privileged_operations())
         .chain(Self::build_api_runtime_operations())
         .chain(Self::build_api_event_operations())
@@ -2276,6 +2279,7 @@ impl HyperMachineOntology {
             || on(Self::build_checkpoint_node_operations())
             || on(Self::build_network_node_operations())
             || on(Self::build_shield_node_operations())
+            || on(Self::build_daytona_node_operations())
             || on(Self::template_operations(true))
             || on(Self::volume_operations(true))
             || on(Self::platform_operations(true))
@@ -4720,6 +4724,7 @@ impl HyperMachineOntology {
                     "node_sandbox_events",
                     "node_local_networks",
                     "node_shields",
+                    "node_daytona",
                     "node_template_catalogue",
                     "node_template_builds",
                     "node_team_template_sharing",
@@ -4740,6 +4745,7 @@ impl HyperMachineOntology {
                         .chain(Self::build_checkpoint_node_operations())
                         .chain(Self::build_network_node_operations())
                         .chain(Self::build_shield_node_operations())
+                        .chain(Self::build_daytona_node_operations())
                         .chain(Self::template_operations(true))
                         .chain(Self::volume_operations(true))
                         .chain(Self::platform_operations(true))
@@ -5352,6 +5358,7 @@ impl HyperMachineOntology {
         .chain(Self::volume_guardrails())
         .chain(platform_operations::platform_guardrails())
         .chain(Self::local_server_guardrails())
+        .chain(Self::daytona_guardrails())
         .collect()
     }
 
@@ -8803,6 +8810,8 @@ mod tests {
             "mcp-http-single-shared-credential",
             "jobs-serve-is-remote-execution",
             "schedule-receipts-trust-the-operator",
+            "daytona-node-main-api-is-every-tenants",
+            "daytona-records-and-lifecycle",
         ];
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for id in ids {

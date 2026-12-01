@@ -136,6 +136,7 @@ mod builds;
 mod checkpoint_files;
 mod checkpoints;
 mod cloud_login;
+mod daytona;
 mod disks;
 #[cfg(target_os = "linux")]
 mod e2fs_jail;
@@ -2998,6 +2999,7 @@ async fn ended(
     checkpoints::forget(state, sandbox_id);
     disks::release(state, sandbox_id);
     env_vars::forget(sandbox_id);
+    daytona::sandbox_ended(sandbox_id);
     history::forget(sandbox_id);
     reboot::forget(sandbox_id);
     let event = match &state.node {
@@ -7276,6 +7278,8 @@ async fn main() -> std::process::ExitCode {
         .route("/networks/{name}/connect", post(networks::connect))
         .route("/networks/{name}/disconnect", post(networks::disconnect))
         .merge(shields::router(&state.shields))
+        // Daytona's API, 0.x under /api and 2.x under /api/v2: see daytona.rs.
+        .merge(daytona::router())
         .route("/templates", get(list_templates).post(build_template_route))
         .route("/pool", get(pool_route))
         .route("/sandboxes/{sandboxID}/pause", post(pause_route))

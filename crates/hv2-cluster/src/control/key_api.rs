@@ -7,7 +7,7 @@
 //! * `GET /teams/{team}/members` lists a team's principals, from the policy
 //!   file and from managed keys.
 //!
-//! Managed keys live in the [`ClusterStore`], never in the policy file, which
+//! Managed keys live in the [`ClusterStore`](crate::store::ClusterStore), never in the policy file, which
 //! stays the operator's and read-only to this API. A request whose key no
 //! policy names is looked up in the store by its SHA-256, on that request and
 //! never cached, so a revocation takes effect on every control plane at once.

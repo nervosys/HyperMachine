@@ -3516,7 +3516,7 @@ fn fnv1a(parts: &[&[u8]]) -> u64 {
 ///
 /// A key that is not an administrator names templates in its own scope: a
 /// principal's builds are made, found, started and read under
-/// [`TeamId::template_prefix`] before the name the caller gave, and a name
+/// [`TeamId::template_prefix`](crate::ownership::TeamId::template_prefix) before the name the caller gave, and a name
 /// under another scope is refused. The node's namespace is node-wide and a
 /// build has no owner there, so the scope is in the name, and a build's ID
 /// is checked to be one of the caller's before a call that names it.

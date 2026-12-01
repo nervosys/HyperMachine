@@ -62,9 +62,9 @@ rarely gives a user.
 | Idle TTL | `idle_ttl_sec` (900 s) deletes | timeout deletes or pauses; idle pause | `crates/hv2-sandboxd/src/idle.rs` |
 | Labels, list by labels | yes | yes (`metadata`) | `main.rs` list filter |
 | Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
-| Shell sessions keeping cwd, exported env and functions | yes | **no**: REST exec takes neither cwd nor env; envd `process.Start` takes them per call | `main.rs` `ExecRequest`; `crates/hv2-api/src/envd_process.rs` |
+| Shell sessions keeping cwd, exported env and functions | yes | yes, through Daytona's session routes: the state is saved in the guest, so it survives a pause and a resume on another node (functions under bash only) | `crates/hv2-cluster/src/daytona.rs` `session_script` |
 | Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
-| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | **absent** | no Daytona code in `crates/` |
+| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | on a node: 0.x and 2.x main API and toolboxes, 9/9 cases of `tools/check-daytona-api-kvm.py` on KVM (raw HTTP, not the SDK itself); **not yet** on the control plane, and a Dockerfile of more than `FROM` is 501 | `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
@@ -96,11 +96,12 @@ round trip under hundreds of live sandboxes, and none at 1,536.
 Ranked by what an RL team choosing between the two would hit first:
 
 1. **The Daytona SDK.** A harness written for Daytona (Harbor and others) runs
-   against open-daytona unchanged. HyperMachine speaks E2B's API only. Closing
-   it means serving both Daytona protocols, 0.x (`/api` plus its toolbox) and
-   2.x (`/api/v2`), from `hv2-sandboxd` and the control plane, including shell
-   sessions that keep the working directory, exported variables and functions
-   between commands, which HyperMachine has nowhere.
+   against open-daytona unchanged. *Partly closed:* a node now serves both
+   Daytona protocols, 0.x (`/api` plus its toolbox) and 2.x (`/api/v2`), with
+   shell sessions that keep the working directory, exported variables and
+   functions between commands (docs/DAYTONA.md). Still open: the control
+   plane's Daytona API (placement across nodes, team keys), Dockerfiles of
+   more than `FROM`, and a run of the official SDK's own checks.
 2. **A long-lived sandbox where there is no KVM and no root.** This is
    open-daytona's reason to exist: HPC compute nodes. HyperMachine's rootless
    sandbox is one-shot and takes no image. Closing it means a long-lived

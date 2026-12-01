@@ -10,6 +10,7 @@
 pub mod allowlist;
 pub mod audit;
 pub mod control;
+pub mod daytona;
 pub mod domain_verification;
 pub mod domains;
 pub mod environments;

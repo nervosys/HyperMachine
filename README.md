@@ -436,6 +436,7 @@ deploy/
 - **[Sandboxes](docs/SANDBOXES.md)**, **[Machines](docs/MACHINES.md)**, **[Teams](docs/TEAMS.md)**, **[API keys](docs/API_KEY_ROTATION.md)**: the sandbox node and control plane
 - **[Parity scorecard](docs/BOAT_PARITY.md)**: each capability against a hosted agent-VM service, with its evidence
 - **[open-daytona scorecard](docs/OPEN_DAYTONA_PARITY.md)**: against rootless gVisor sandboxes for agent RL on Slurm, and the gaps ranked
+- **[Daytona API](docs/DAYTONA.md)**: point the official `daytona` SDKs (0.x and 2.x) at a node, unmodified
 
 ## Troubleshooting
 
