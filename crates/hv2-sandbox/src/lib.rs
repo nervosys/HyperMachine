@@ -303,6 +303,56 @@ pub enum FilesystemPolicy {
         /// under the path, and `nosuid` with it.
         read_only: Vec<PathBuf>,
     },
+    /// An image, shared read-only by every sandbox made from it, under a
+    /// directory of this sandbox's own changes: overlayfs, mounted from inside
+    /// the workload's namespaces, so no root and no helper is needed. Requires
+    /// [`Control::FilesystemIsolation`], and on Linux a kernel that lets a
+    /// user namespace mount overlayfs (5.11 or later); a kernel that refuses
+    /// fails the run rather than running the workload on the host's files.
+    ///
+    /// What the workload writes, and what it deletes, lands in `changes`, so
+    /// the image is never altered and the changes outlive the run: a sandbox
+    /// started again over the same three directories finds its files as it
+    /// left them. Nothing else of the host is visible but `binds`.
+    ///
+    /// With this policy [`SandboxSpec::grants`] must be empty and
+    /// [`SandboxSpec::confine_paths`] unset: a workload with a root of its own
+    /// is given host paths by `binds`, at paths of the caller's choosing.
+    Layered {
+        /// The image's root filesystem. Absolute; read, never written.
+        image: PathBuf,
+        /// This sandbox's changes to it (overlayfs's upper directory).
+        /// Absolute, existing, and on the same filesystem as `work`.
+        changes: PathBuf,
+        /// overlayfs's scratch directory. Absolute, existing, empty when
+        /// first used, and not shared with another sandbox.
+        work: PathBuf,
+        /// Host paths mounted inside, in order.
+        binds: Vec<Bind>,
+    },
+}
+
+impl FilesystemPolicy {
+    /// Whether the workload gets a root of its own, so that the host's
+    /// filesystem is out of its reach: [`Self::Isolated`] or [`Self::Layered`].
+    pub fn is_isolated(&self) -> bool {
+        matches!(self, Self::Isolated { .. } | Self::Layered { .. })
+    }
+}
+
+/// A host path mounted at a path inside a [`FilesystemPolicy::Layered`] root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bind {
+    /// The host path. Absolute and existing: a file or a directory.
+    pub host: PathBuf,
+    /// Where it appears inside. Absolute. Its mount point is made in the
+    /// sandbox's changes where the image has none; a parent of it that the
+    /// image has as a symbolic link is refused, since making a directory
+    /// there would hide the link from the workload.
+    pub inside: PathBuf,
+    /// Writable from inside. Otherwise read-only, the whole subtree, and
+    /// `nosuid`.
+    pub writable: bool,
 }
 
 /// Paths a workload must be able to reach, where its containment would
@@ -555,7 +605,7 @@ impl SandboxSpec {
             NetworkPolicy::Proxy { .. } => wanted.push(Control::NetworkProxy),
             NetworkPolicy::Host => {}
         }
-        if matches!(self.filesystem, FilesystemPolicy::Isolated { .. }) {
+        if self.filesystem.is_isolated() {
             wanted.push(Control::FilesystemIsolation);
         }
         if self.isolate_processes {

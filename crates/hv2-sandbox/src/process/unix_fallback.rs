@@ -15,10 +15,7 @@
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
-use crate::{
-    Control, Controls, FilesystemPolicy, RunIo, SandboxCommand, SandboxError, SandboxOutput,
-    SandboxSpec,
-};
+use crate::{Control, Controls, RunIo, SandboxCommand, SandboxError, SandboxOutput, SandboxSpec};
 
 use super::driver;
 
@@ -103,7 +100,7 @@ pub(super) fn run(
     spec: &SandboxSpec,
     io: &RunIo,
 ) -> Result<SandboxOutput, SandboxError> {
-    if let FilesystemPolicy::Isolated { .. } = spec.filesystem {
+    if spec.filesystem.is_isolated() {
         return Err(SandboxError::InvalidSpec(format!(
             "the process backend cannot isolate the filesystem on {}",
             std::env::consts::OS

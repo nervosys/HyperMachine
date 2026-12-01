@@ -50,8 +50,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::{
-    Control, Controls, FilesystemPolicy, NetworkPolicy, RunIo, SandboxCommand, SandboxError,
-    SandboxOutput, SandboxSpec,
+    Control, Controls, NetworkPolicy, RunIo, SandboxCommand, SandboxError, SandboxOutput,
+    SandboxSpec,
 };
 
 use super::driver;
@@ -293,7 +293,7 @@ pub(super) fn run(
     spec: &SandboxSpec,
     io: &RunIo,
 ) -> Result<SandboxOutput, SandboxError> {
-    if let FilesystemPolicy::Isolated { .. } = spec.filesystem {
+    if spec.filesystem.is_isolated() {
         return Err(SandboxError::InvalidSpec(
             "this backend cannot isolate the filesystem on Windows".to_string(),
         ));

@@ -113,7 +113,8 @@ impl Sandbox for ProcessSandbox {
         }
         let mounted: &[std::path::PathBuf] = match &spec.filesystem {
             FilesystemPolicy::Isolated { read_only, .. } => read_only,
-            FilesystemPolicy::Host => &[],
+            // Refused with grants at all, below the platform check.
+            FilesystemPolicy::Host | FilesystemPolicy::Layered { .. } => &[],
         };
         for denied in &spec.grants.denied {
             if !denied.is_absolute() || !denied.exists() {
@@ -645,6 +646,179 @@ mod tests {
         assert_eq!(out.stderr.len(), 2_000_000);
         assert!(out.stdout.iter().all(|&b| b == b'a'));
         assert!(out.stderr.iter().all(|&b| b == b'b'));
+    }
+
+    /// A layered root's three directories, an image that borrows the host's
+    /// `/usr` (by a bind) for a shell, and a writable directory shared with
+    /// the test.
+    #[cfg(target_os = "linux")]
+    struct LayeredDirs {
+        base: std::path::PathBuf,
+        image: std::path::PathBuf,
+        changes: std::path::PathBuf,
+        work: std::path::PathBuf,
+        shared: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LayeredDirs {
+        fn new(name: &str) -> Self {
+            let base = std::env::temp_dir()
+                .join(format!("hv2-sandbox-layered-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let dirs = Self {
+                image: base.join("image"),
+                changes: base.join("changes"),
+                work: base.join("work"),
+                shared: base.join("shared"),
+                base,
+            };
+            for dir in [&dirs.image, &dirs.changes, &dirs.work, &dirs.shared] {
+                std::fs::create_dir_all(dir).expect("scratch directory");
+            }
+            // A merged-/usr image: everything a shell needs is under /usr.
+            for (link, target) in [
+                ("bin", "usr/bin"),
+                ("sbin", "usr/sbin"),
+                ("lib", "usr/lib"),
+                ("lib64", "usr/lib64"),
+            ] {
+                std::os::unix::fs::symlink(target, dirs.image.join(link)).expect("image link");
+            }
+            std::fs::create_dir_all(dirs.image.join("etc")).expect("image /etc");
+            std::fs::write(dirs.image.join("etc/hostname"), "image\n").expect("image file");
+            dirs
+        }
+
+        fn policy(&self) -> FilesystemPolicy {
+            FilesystemPolicy::Layered {
+                image: self.image.clone(),
+                changes: self.changes.clone(),
+                work: self.work.clone(),
+                binds: vec![
+                    crate::Bind {
+                        host: "/usr".into(),
+                        inside: "/usr".into(),
+                        writable: false,
+                    },
+                    crate::Bind {
+                        host: self.shared.clone(),
+                        inside: "/hv2/shared".into(),
+                        writable: true,
+                    },
+                ],
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for LayeredDirs {
+        fn drop(&mut self) {
+            // overlayfs leaves its work directory with no permissions at all.
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "u+rwx"])
+                .arg(&self.base)
+                .status();
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn layered(sandbox: &ProcessSandbox, dirs: &LayeredDirs) -> Option<SandboxSpec> {
+        let controls = sandbox.controls();
+        for control in [Control::FilesystemIsolation, Control::ProcessIsolation] {
+            if !controls.enforces(control) {
+                eprintln!("skipping: this host does not enforce {control}");
+                return None;
+            }
+        }
+        if !std::path::Path::new("/usr/bin/sh").exists() {
+            eprintln!("skipping: no /usr/bin/sh to borrow for the image");
+            return None;
+        }
+        Some(SandboxSpec {
+            filesystem: dirs.policy(),
+            isolate_processes: true,
+            network: NetworkPolicy::Host,
+            wall_clock: Some(Duration::from_secs(30)),
+            ..SandboxSpec::default()
+        })
+    }
+
+    /// The workload writes and deletes in its root; the image is untouched,
+    /// what it did is in its changes, and a second run over the same
+    /// directories finds it so. The host's filesystem is out of sight but for
+    /// the binds, and a read-only bind is read-only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layered_root_keeps_its_changes_apart_from_the_image_and_across_runs() {
+        let sandbox = ProcessSandbox::new();
+        let dirs = LayeredDirs::new("keeps");
+        let Some(spec) = layered(&sandbox, &dirs) else {
+            return;
+        };
+        let first = "echo added > /etc/added && rm /etc/hostname && \
+                     echo out > /hv2/shared/out && test ! -e /etc/hostname && echo first";
+        let out = sandbox
+            .run(&SandboxCommand::new("/bin/sh").args(["-c", first]), &spec)
+            .expect("first run");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "first\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+        assert_eq!(read(dirs.image.join("etc/hostname")), "image\n");
+        assert!(!dirs.image.join("etc/added").exists());
+        assert_eq!(read(dirs.changes.join("etc/added")), "added\n");
+        assert_eq!(read(dirs.shared.join("out")), "out\n");
+
+        let second = format!(
+            "cat /etc/added; test -e /etc/hostname || echo gone; \
+             test -e {} || echo sealed; \
+             echo x 2>/dev/null > /usr/hv2-sandbox-probe || echo read-only",
+            dirs.base.display()
+        );
+        let out = sandbox
+            .run(&SandboxCommand::new("/bin/sh").args(["-c", &second]), &spec)
+            .expect("second run");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "added\ngone\nsealed\nread-only\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A workload that leaves a link in its changes where a mount point will
+    /// be made next time cannot have the host make it somewhere else.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_planted_in_a_layered_roots_changes_is_not_followed() {
+        let sandbox = ProcessSandbox::new();
+        let dirs = LayeredDirs::new("planted");
+        let Some(spec) = layered(&sandbox, &dirs) else {
+            return;
+        };
+        let elsewhere = dirs.base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, dirs.changes.join("hv2")).expect("plant");
+
+        let err = sandbox
+            .run(&SandboxCommand::new("/bin/true"), &spec)
+            .expect_err("a link on the way to a mount point is refused");
+        assert!(
+            matches!(&err, SandboxError::InvalidSpec(m) if m.contains("symbolic link")),
+            "{err}"
+        );
+        assert!(
+            std::fs::read_dir(&elsewhere)
+                .expect("elsewhere")
+                .next()
+                .is_none(),
+            "something was made through the link"
+        );
     }
 
     /// Under this variable, [`slow_helper`] is the workload: it prints

@@ -116,9 +116,12 @@ Ranked by what an RL team choosing between the two would hit first:
    *Started:* the guest agent, which serves every toolbox, now listens on a
    Unix socket when `HV2_AGENT_UNIX` names one, and as PID 1 of a namespace
    it reaps orphans and passes stop signals on; the host's client reaches it
-   with `GuestAgent::over_unix`. Next: a launcher that starts it in
-   namespaces over an image's root filesystem, and `hv2-sandboxd
-   --backend`.
+   with `GuestAgent::over_unix`. And the process sandbox can root a
+   workload in an image shared read-only under a directory of its own
+   changes (`FilesystemPolicy::Layered`: overlayfs, mounted by an
+   unprivileged user inside the workload's user namespace), which a second
+   run over the same directories finds as the first left it. Next: a
+   launcher that starts the agent that way, and `hv2-sandboxd --backend`.
 3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
    the control plane finds them, drain on SIGTERM and reload; a shared image
    cache across nodes.

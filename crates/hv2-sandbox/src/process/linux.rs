@@ -107,7 +107,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    Control, Controls, FilesystemPolicy, NetworkPolicy, RunIo, SandboxCommand, SandboxError,
+    Bind, Control, Controls, FilesystemPolicy, NetworkPolicy, RunIo, SandboxCommand, SandboxError,
     SandboxOutput, SandboxSpec,
 };
 
@@ -580,6 +580,10 @@ impl Drop for PrivateRoot {
 struct FilesystemPlan {
     /// The directory that becomes `/`, as a host path.
     new_root: CString,
+    /// overlayfs's options, when the root is an image under a sandbox's
+    /// changes ([`FilesystemPolicy::Layered`]): mounted on `new_root`, an
+    /// empty directory, in place of binding it onto itself.
+    overlay: Option<CString>,
     /// Binds to place inside it, in the order the caller gave: the
     /// read-only ones, then the writable ones.
     binds: Vec<BindMount>,
@@ -660,20 +664,29 @@ fn set_subtree_read_only(target: &CString) -> std::io::Result<()> {
 /// Async-signal-safe: every path is a `CString` built in the parent, and this
 /// makes only syscalls.
 fn pivot_into(plan: &FilesystemPlan) -> std::io::Result<()> {
-    // `pivot_root` requires the new root to be a mount point. Binding the
-    // directory onto itself makes it one without the caller having to have
-    // mounted anything.
+    // `pivot_root` requires the new root to be a mount point. An overlay
+    // mounted there is one; otherwise binding the directory onto itself makes
+    // it one without the caller having to have mounted anything.
     // SAFETY: every pointer is a NUL-terminated string owned by `plan`.
-    if unsafe {
-        libc::mount(
-            plan.new_root.as_ptr(),
-            plan.new_root.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND | libc::MS_REC,
-            std::ptr::null(),
-        )
-    } != 0
-    {
+    let mounted = unsafe {
+        match &plan.overlay {
+            Some(options) => libc::mount(
+                c"overlay".as_ptr(),
+                plan.new_root.as_ptr(),
+                c"overlay".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV,
+                options.as_ptr().cast(),
+            ),
+            None => libc::mount(
+                plan.new_root.as_ptr(),
+                plan.new_root.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            ),
+        }
+    };
+    if mounted != 0 {
         return Err(std::io::Error::last_os_error());
     }
 
@@ -794,6 +807,7 @@ fn can_isolate_filesystem() -> std::io::Result<()> {
 fn run_filesystem_probe(root: &Path, outside: &Path, read_only: &Path) -> std::io::Result<()> {
     let plan = FilesystemPlan {
         new_root: path_to_cstring(root)?,
+        overlay: None,
         // The read-only bind is rehearsed too, because `FilesystemPolicy`
         // offers it and a host that can pivot but cannot make a subtree
         // read-only would enforce only half of what the control promises.
@@ -1100,6 +1114,7 @@ fn plan_filesystem(
     let mounted: Vec<&PathBuf> = read_only.iter().chain(read_write).collect();
     Ok(FilesystemPlan {
         new_root: cstring_or_invalid(root)?,
+        overlay: None,
         binds,
         masks: plan_masks(denied, Some(root), &mounted)?,
         working_dir: working_dir.map(cstring_or_invalid).transpose()?,
@@ -1109,6 +1124,222 @@ fn plan_filesystem(
         sys_target: need_sys
             .then(|| cstring_or_invalid(&root.join("sys")))
             .transpose()?,
+    })
+}
+
+/// The three directories of a [`FilesystemPolicy::Layered`] root, and what
+/// is mounted inside it.
+struct Layers<'a> {
+    image: &'a Path,
+    changes: &'a Path,
+    work: &'a Path,
+    binds: &'a [Bind],
+}
+
+/// Turn a [`FilesystemPolicy::Layered`] into something the child can apply:
+/// overlayfs on `root`, an empty directory made for this run.
+///
+/// Mount points the image lacks are made in `changes`, from here, as the
+/// caller. `changes` is the workload's own from an earlier run, so it may
+/// hold symbolic links the workload planted to send exactly these writes
+/// somewhere else on the host: a link on the way to a mount point, in the
+/// changes or in the image, is refused, and nothing is followed.
+fn plan_layered(
+    root: &Path,
+    layers: &Layers<'_>,
+    working_dir: Option<&Path>,
+    need_proc: bool,
+    need_sys: bool,
+    in_user_namespace: bool,
+) -> Result<FilesystemPlan, SandboxError> {
+    let invalid = |message: String| SandboxError::InvalidSpec(message);
+    for (what, dir) in [
+        ("image", layers.image),
+        ("changes", layers.changes),
+        ("work", layers.work),
+    ] {
+        if !dir.is_absolute() {
+            return Err(invalid(format!(
+                "the layered root's {what} directory {} must be an absolute path",
+                dir.display()
+            )));
+        }
+        // overlayfs's options are one string: a comma ends an option and a
+        // colon separates lower directories.
+        if dir.to_string_lossy().contains([',', ':', '\\']) {
+            return Err(invalid(format!(
+                "the layered root's {what} directory {} has a comma, colon or backslash, \
+                 which overlayfs's options cannot carry",
+                dir.display()
+            )));
+        }
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() => {}
+            _ => {
+                return Err(invalid(format!(
+                    "the layered root's {what} directory {} does not exist or is not a \
+                     directory",
+                    dir.display()
+                )))
+            }
+        }
+    }
+
+    let mut binds = Vec::with_capacity(layers.binds.len());
+    for bind in layers.binds {
+        let metadata = std::fs::metadata(&bind.host).map_err(|e| {
+            invalid(format!(
+                "the path {} cannot be mounted: {e}",
+                bind.host.display()
+            ))
+        })?;
+        if !bind.host.is_absolute() {
+            return Err(invalid(format!(
+                "the mounted path {} must be absolute",
+                bind.host.display()
+            )));
+        }
+        let relative = inside_path(&bind.inside)?;
+        make_mount_point(layers, &relative, metadata.is_dir())?;
+        binds.push(BindMount {
+            source: cstring_or_invalid(&bind.host)?,
+            target: cstring_or_invalid(&root.join(&relative))?,
+            writable: bind.writable,
+        });
+    }
+    for (needed, name) in [(need_proc, "proc"), (need_sys, "sys")] {
+        if needed {
+            make_mount_point(layers, Path::new(name), true)?;
+        }
+    }
+
+    let mut options = format!(
+        "lowerdir={},upperdir={},workdir={}",
+        layers.image.display(),
+        layers.changes.display(),
+        layers.work.display()
+    );
+    // In a user namespace overlayfs keeps what it records in `user.`
+    // extended attributes: `trusted.` ones need privilege the namespace's
+    // root does not have on the host's filesystem.
+    if in_user_namespace {
+        options.push_str(",userxattr");
+    }
+    Ok(FilesystemPlan {
+        new_root: cstring_or_invalid(root)?,
+        overlay: Some(CString::new(options).map_err(|_| {
+            invalid("the layered root's directories must not contain a NUL byte".to_string())
+        })?),
+        binds,
+        masks: Vec::new(),
+        working_dir: working_dir.map(cstring_or_invalid).transpose()?,
+        proc_target: need_proc
+            .then(|| cstring_or_invalid(&root.join("proc")))
+            .transpose()?,
+        sys_target: need_sys
+            .then(|| cstring_or_invalid(&root.join("sys")))
+            .transpose()?,
+    })
+}
+
+/// `inside`, an absolute path in a layered root, as a relative path of plain
+/// names: no `..`, which would climb out of the root on the host side.
+fn inside_path(inside: &Path) -> Result<PathBuf, SandboxError> {
+    use std::path::Component;
+    let mut relative = PathBuf::new();
+    let mut components = inside.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(SandboxError::InvalidSpec(format!(
+            "the mount point {} must be an absolute path",
+            inside.display()
+        )));
+    }
+    for component in components {
+        match component {
+            Component::Normal(name) => relative.push(name),
+            Component::CurDir => {}
+            _ => {
+                return Err(SandboxError::InvalidSpec(format!(
+                    "the mount point {} must not climb with `..`",
+                    inside.display()
+                )))
+            }
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        return Err(SandboxError::InvalidSpec(
+            "nothing may be mounted over the layered root itself".to_string(),
+        ));
+    }
+    Ok(relative)
+}
+
+/// Make sure `relative` is a directory (or a file) in the merged root, making
+/// it in the changes when neither the changes nor the image have it.
+fn make_mount_point(
+    layers: &Layers<'_>,
+    relative: &Path,
+    directory: bool,
+) -> Result<(), SandboxError> {
+    let invalid = |message: String| SandboxError::InvalidSpec(message);
+    // No link anywhere on the way, in either layer.
+    let mut prefix = PathBuf::new();
+    for component in relative.components() {
+        prefix.push(component);
+        for layer in [layers.changes, layers.image] {
+            if let Ok(m) = std::fs::symlink_metadata(layer.join(&prefix)) {
+                if m.file_type().is_symlink() {
+                    return Err(invalid(format!(
+                        "the mount point /{} passes through a symbolic link in {}; \
+                         nothing is mounted through a link",
+                        relative.display(),
+                        layer.display()
+                    )));
+                }
+            }
+        }
+    }
+    let wanted = |m: &std::fs::Metadata| {
+        if directory {
+            m.is_dir()
+        } else {
+            m.is_file()
+        }
+    };
+    for layer in [layers.changes, layers.image] {
+        if let Ok(m) = std::fs::symlink_metadata(layer.join(relative)) {
+            if wanted(&m) {
+                return Ok(());
+            }
+            return Err(invalid(format!(
+                "the mount point /{} exists in {} as something a {} cannot be mounted on",
+                relative.display(),
+                layer.display(),
+                if directory { "directory" } else { "file" }
+            )));
+        }
+    }
+    let target = layers.changes.join(relative);
+    let made = if directory {
+        std::fs::create_dir_all(&target)
+    } else {
+        target
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .map(drop)
+            })
+    };
+    made.map_err(|e| {
+        invalid(format!(
+            "the mount point /{} could not be made in {}: {e}",
+            relative.display(),
+            layers.changes.display()
+        ))
     })
 }
 
@@ -1473,10 +1704,7 @@ pub(super) fn run(
         .map_err(|e| SandboxError::Runtime(format!("cgroup path is not usable: {e}")))?;
 
     let mut clone_flags = 0;
-    if matches!(spec.filesystem, FilesystemPolicy::Isolated { .. })
-        || spec.confine_paths
-        || !spec.grants.denied.is_empty()
-    {
+    if spec.filesystem.is_isolated() || spec.confine_paths || !spec.grants.denied.is_empty() {
         // A mount namespace of our own, and the user namespace that grants the
         // CAP_SYS_ADMIN inside it that mount and pivot_root require.
         clone_flags |= libc::CLONE_NEWUSER | libc::CLONE_NEWNS;
@@ -1568,6 +1796,41 @@ pub(super) fn run(
             new_pid_ns,
             new_net_ns,
         )?),
+        FilesystemPolicy::Layered {
+            image,
+            changes,
+            work,
+            binds,
+        } => {
+            // Host paths come in by `binds`, at paths of the caller's
+            // choosing; grants name host paths at their own, which a root
+            // that is an image has no place for.
+            if !spec.grants.is_empty() || spec.confine_paths {
+                return Err(SandboxError::InvalidSpec(
+                    "a layered root takes host paths by its binds, not by grants or path confinement"
+                        .to_string(),
+                ));
+            }
+            let root = PrivateRoot::create().map_err(|e| SandboxError::ConfinementFailed {
+                control: Control::FilesystemIsolation,
+                source: e,
+            })?;
+            let plan = plan_layered(
+                &root.0,
+                &Layers {
+                    image,
+                    changes,
+                    work,
+                    binds,
+                },
+                command.working_dir.as_deref(),
+                new_pid_ns,
+                new_net_ns,
+                new_user_ns,
+            )?;
+            private_root = Some(root);
+            Some(plan)
+        }
     };
 
     let confinement = Confinement {

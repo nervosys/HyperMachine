@@ -45,8 +45,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hv2_sandbox::{
-    Control, Controls, FilesystemPolicy, NetworkPolicy, Sandbox, SandboxCommand, SandboxError,
-    SandboxOutput, SandboxSpec,
+    Control, Controls, NetworkPolicy, Sandbox, SandboxCommand, SandboxError, SandboxOutput,
+    SandboxSpec,
 };
 
 use crate::AgentVM;
@@ -236,7 +236,7 @@ impl Sandbox for MicroVmSandbox {
                 }
             }
         }
-        if let FilesystemPolicy::Isolated { .. } = spec.filesystem {
+        if spec.filesystem.is_isolated() {
             // The guest has its own filesystem already. Mounting host paths
             // into it is a different feature, and pretending this one does it
             // would hand the caller a guest that cannot see the paths it
