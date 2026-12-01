@@ -40,7 +40,9 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(name = "hm")]
 #[command(about = "HyperMachine - Unified Type 1/Type 2 Hypervisor with AI agent support")]
-#[command(version)]
+// The release and the commit built from (see build.rs): two builds of one
+// release can differ, and only the commit tells them apart.
+#[command(version = env!("HM_LONG_VERSION"))]
 #[command(propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
