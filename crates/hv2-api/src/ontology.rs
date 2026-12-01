@@ -2249,6 +2249,7 @@ impl HyperMachineOntology {
         .chain(Self::build_network_node_operations())
         .chain(Self::build_shield_node_operations())
         .chain(Self::build_daytona_node_operations())
+        .chain(Self::build_daytona_control_plane_operations())
         .chain(Self::build_api_privileged_operations())
         .chain(Self::build_api_runtime_operations())
         .chain(Self::build_api_event_operations())
@@ -2301,6 +2302,7 @@ impl HyperMachineOntology {
             .chain(Self::build_machine_control_plane_operations())
             .chain(Self::build_checkpoint_control_plane_operations())
             .chain(Self::build_network_control_plane_operations())
+            .chain(Self::build_daytona_control_plane_operations())
             .chain(Self::template_operations(false))
             .chain(Self::volume_operations(false))
             .chain(Self::platform_operations(false))
@@ -4581,6 +4583,7 @@ impl HyperMachineOntology {
                     "sandbox_event_webhooks",
                     "sandbox_usage_report",
                     "team_telemetry",
+                    "daytona",
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -4591,6 +4594,7 @@ impl HyperMachineOntology {
                         .chain(Self::build_machine_control_plane_operations())
                         .chain(Self::build_checkpoint_control_plane_operations())
                         .chain(Self::build_network_control_plane_operations())
+                        .chain(Self::build_daytona_control_plane_operations())
                         .chain(Self::template_operations(false))
                         .chain(Self::volume_operations(false))
                         .chain(Self::platform_operations(false))

@@ -632,6 +632,114 @@
     },
     {
       "component": "hv2-cluster",
+      "id": "daytona_push_access",
+      "method": "ANY",
+      "path": "/api/object-storage/push-access"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_list_sandboxes",
+      "method": "GET",
+      "path": "/api/sandbox"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_create_sandbox",
+      "method": "POST",
+      "path": "/api/sandbox"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_list_sandboxes_paginated",
+      "method": "GET",
+      "path": "/api/sandbox/paginated"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_delete_sandbox",
+      "method": "DELETE",
+      "path": "/api/sandbox/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_get_sandbox",
+      "method": "GET",
+      "path": "/api/sandbox/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_sandbox_action",
+      "method": "ANY",
+      "path": "/api/sandbox/{id}/{action}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_sandbox_setting",
+      "method": "ANY",
+      "path": "/api/sandbox/{id}/{action}/{arg}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_toolbox",
+      "method": "ANY",
+      "path": "/api/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_create_image",
+      "method": "POST",
+      "path": "/api/v2/images"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_get_image",
+      "method": "GET",
+      "path": "/api/v2/images/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_list_sandboxes",
+      "method": "GET",
+      "path": "/api/v2/sandboxes"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_create_sandbox",
+      "method": "POST",
+      "path": "/api/v2/sandboxes"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_search_sandboxes",
+      "method": "GET",
+      "path": "/api/v2/sandboxes/search"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_delete_sandbox",
+      "method": "DELETE",
+      "path": "/api/v2/sandboxes/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_get_sandbox",
+      "method": "GET",
+      "path": "/api/v2/sandboxes/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_sandbox_action",
+      "method": "ANY",
+      "path": "/api/v2/sandboxes/{id}/{action}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_toolbox",
+      "method": "ANY",
+      "path": "/api/v2/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-cluster",
       "id": "sso_callback",
       "method": "GET",
       "path": "/auth/callback"

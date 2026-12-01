@@ -357,6 +357,58 @@ pub fn labels_filter(query: Option<&str>) -> Result<BTreeMap<String, String>, Ap
     }
 }
 
+/// The URL a client reached this server at, from the request: `Host`, or
+/// a proxy's `X-Forwarded-Host` and `X-Forwarded-Proto`.
+#[must_use]
+pub fn base_url(headers: &axum::http::HeaderMap) -> String {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
+/// The image a Dockerfile of a single `FROM` names.
+///
+/// # Errors
+///
+/// 501 for a Dockerfile with more than `FROM`, 400 for one with none.
+pub fn only_from(dockerfile: &str) -> Result<String, ApiError> {
+    let mut from = None;
+    for line in dockerfile
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let mut words = line.split_whitespace();
+        let keyword = words.next().unwrap_or_default();
+        if keyword.eq_ignore_ascii_case("FROM") && from.is_none() {
+            from = words.find(|w| !w.starts_with("--")).map(str::to_string);
+            continue;
+        }
+        return Err(ApiError::new(
+            501,
+            "a Dockerfile with more than FROM is not supported yet: use a registry image,              or build a template (`hm build`) and name it as the snapshot",
+        ));
+    }
+    from.ok_or_else(|| ApiError::new(400, "the Dockerfile has no FROM"))
+}
+
+/// The template a registry image is built into: `daytona-` and 16 hex
+/// digits of the reference's SHA-256, so one image is built once.
+#[must_use]
+pub fn image_template_name(image: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(image.as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("daytona-{hex}")
+}
+
 /// A time as 0.x writes one: milliseconds, `Z`.
 #[must_use]
 pub fn v0_time(ms: u64) -> String {
@@ -812,6 +864,41 @@ mod tests {
             ApiError::new(418, "x").v2()["code"],
             "INTERNAL_SERVER_ERROR"
         );
+    }
+
+    #[test]
+    fn a_dockerfile_of_one_from_names_its_image() {
+        assert_eq!(
+            only_from(
+                "# c
+FROM python:3.12-slim
+"
+            )
+            .unwrap(),
+            "python:3.12-slim"
+        );
+        assert_eq!(
+            only_from(
+                "FROM --platform=linux/amd64 alpine:3
+"
+            )
+            .unwrap(),
+            "alpine:3"
+        );
+        assert_eq!(
+            only_from(
+                "FROM a
+RUN x
+"
+            )
+            .unwrap_err()
+            .status,
+            501
+        );
+        assert_eq!(only_from("").unwrap_err().status, 400);
+        let name = image_template_name("alpine:3");
+        assert!(name.starts_with("daytona-") && name.len() == 24, "{name}");
+        assert_eq!(name, image_template_name("alpine:3"));
     }
 
     #[test]

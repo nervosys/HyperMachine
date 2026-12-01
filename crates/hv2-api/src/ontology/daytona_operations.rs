@@ -74,41 +74,134 @@ fn labels_query() -> super::Parameter {
     )
 }
 
-const MAIN_API: &str = "Main API of a node used alone: it acts on every tenant's sandboxes on \
-     the node, behind only the node's cluster token (a node started with no token answers \
-     everyone). A request carrying the control plane's team header is refused (403): in a \
-     cluster, use the control plane.";
+/// Who may use the main API, on a node or on the control plane.
+fn main_api(node: bool) -> &'static str {
+    if node {
+        "Main API of a node used alone: it acts on every tenant's sandboxes on the node, \
+         behind only the node's cluster token (a node started with no token answers \
+         everyone). A request carrying the control plane's team header is refused (403): in \
+         a cluster, use the control plane."
+    } else {
+        "Needs an API key with the `sandboxes` scope, as `x-api-key` or as \
+         `Authorization: Bearer <key>` (which the SDKs send); a signed-in member's session \
+         bearer works too. A caller sees and reaches only its team's sandboxes (or, for a \
+         key with a principal and no team, its own); another's reads as 404."
+    }
+}
 
-const CREATE_SOURCES: &str = "The source is a template this node has (by name, as a 0.x \
-     `snapshot` or a 2.x `image`), else a registry image (built into a template \
-     `daytona-<hash>` once, which needs a node started with --guest-kit and takes minutes \
-     the first time; concurrent creates of one image wait on one build), else a Dockerfile \
-     of a single `FROM`. A Dockerfile with more than `FROM` is 501 on a node alone. A \
-     create carries the sandbox for 24 hours at most (Daytona has no lifetime; HyperMachine \
-     caps every sandbox at its 86400-second maximum) and pauses it, not ends it, when \
-     idle.";
+/// Where a create's sandbox comes from.
+fn create_sources(node: bool) -> &'static str {
+    if node {
+        "The source is a template this node has (by name, as a 0.x `snapshot` or a 2.x \
+         `image`), else a registry image (built into a template `daytona-<hash>` once, which \
+         needs a node started with --guest-kit and takes minutes the first time; concurrent \
+         creates of one image wait on one build), else a Dockerfile of a single `FROM`. A \
+         Dockerfile with more than `FROM` is 501. A create carries the sandbox for 24 hours \
+         at most (Daytona has no lifetime; HyperMachine caps every sandbox at its \
+         86400-second maximum) and pauses it, not ends it, when idle."
+    } else {
+        "The source is a template a live node offers to the caller (by name, as a 0.x \
+         `snapshot` or a 2.x `image`; a team's own template of that name first), else a \
+         registry image, built into the caller's template `daytona-<hash>` on every node \
+         with --guest-kit before the sandbox is placed: the create waits up to 30 minutes \
+         for it, and needs the `templates` scope as well (403 without it), else a \
+         Dockerfile of a single `FROM`. A Dockerfile with more than `FROM` is 501. The \
+         sandbox is placed as an E2B create is (the least loaded node with the template), \
+         owned by the caller's team. It lives 24 hours at most (HyperMachine's maximum) and \
+         pauses, not ends, when idle."
+    }
+}
 
-const TOOLBOX: &str = "Each command runs through the guest agent as one shell script (bash \
-     where the guest has it, else sh), as root, with the sandbox's create-time variables. A \
-     session keeps its shell state (exports, the working directory, under bash its \
-     functions) in the guest under /tmp/.hm-daytona/sessions/, so it survives a pause and \
-     a resume elsewhere; it is not one long-lived shell, so a background job a command \
-     leaves running is not the next command's job, and a guest program can read or change \
-     the saved state. Records of commands (their output, exit codes) and of sessions are \
-     kept by the node in memory: the newest 20000 across sandboxes, gone when the sandbox \
-     ends or the daemon restarts. A command's output is whole, not streamed: logs arrive \
-     once it ends. A request carrying the control plane's team header reaches only that \
-     team's sandbox; another's reads as 404. A stopped sandbox is 409: start it first.";
+/// How the toolbox runs commands, and who reaches it.
+fn toolbox_note(node: bool) -> String {
+    let common = "Each command runs through the guest agent as one shell script (bash where \
+         the guest has it, else sh), as root, with the sandbox's create-time variables. A \
+         session keeps its shell state (exports, the working directory, under bash its \
+         functions) in the guest under /tmp/.hm-daytona/sessions/, so it survives a pause and \
+         a resume elsewhere; it is not one long-lived shell, so a background job a command \
+         leaves running is not the next command's job, and a guest program can read or change \
+         the saved state. Records of commands (their output, exit codes) and of sessions are \
+         kept by the sandbox's node in memory: the newest 20000 across sandboxes, gone when \
+         the sandbox ends or the node's daemon restarts. A command's output is whole, not \
+         streamed: logs arrive once it ends. A stopped sandbox is 409: start it first.";
+    if node {
+        format!(
+            "{common} A request carrying the control plane's team header reaches only that \
+             team's sandbox; another's reads as 404."
+        )
+    } else {
+        format!(
+            "{common} Relayed to the sandbox's node once the caller is known to see the \
+             sandbox (another's reads as 404); the 0.x log WebSocket is answered by the \
+             control plane, which asks the node every 500 ms until the command ends."
+        )
+    }
+}
 
 impl HyperMachineOntology {
     /// The node's Daytona routes.
     pub(super) fn build_daytona_node_operations() -> Vec<Operation> {
-        let gate = || Self::sandbox_access_responses(true, false);
-        let refused_team_v0 =
-            || v0_error(403, "the request carries the control plane's team header");
-        let refused_team_v2 =
-            || v2_error(403, "the request carries the control plane's team header");
-        let specs = vec![
+        Self::daytona_specs(true)
+            .into_iter()
+            .map(|s| s.build(true))
+            .collect()
+    }
+
+    /// The control plane's Daytona routes.
+    pub(super) fn build_daytona_control_plane_operations() -> Vec<Operation> {
+        Self::daytona_specs(false)
+            .into_iter()
+            .map(|s| s.build(false))
+            .collect()
+    }
+
+    /// Both components' Daytona routes: the same paths, described for each.
+    #[allow(clippy::too_many_lines)]
+    fn daytona_specs(node: bool) -> Vec<Spec> {
+        let gate = || Self::sandbox_access_responses(node, false);
+        let only_node = |r: Vec<OperationResponse>| if node { r } else { vec![] };
+        let only_control = |r: Vec<OperationResponse>| if node { vec![] } else { r };
+        let refused_team_v0 = || {
+            only_node(vec![v0_error(
+                403,
+                "the request carries the control plane's team header",
+            )])
+        };
+        let refused_team_v2 = || {
+            only_node(vec![v2_error(
+                403,
+                "the request carries the control plane's team header",
+            )])
+        };
+        let builds_v0 = || {
+            only_control(vec![
+                v0_error(
+                    403,
+                    "the image must be built and the caller lacks the `templates` scope",
+                ),
+                v0_error(502, "no node would build the image (none has --guest-kit)"),
+                v0_error(504, "the image took longer than 30 minutes to build"),
+            ])
+        };
+        let builds_v2 = || {
+            only_control(vec![
+                v2_error(
+                    403,
+                    "the image must be built and the caller lacks the `templates` scope",
+                ),
+                v2_error(502, "no node would build the image (none has --guest-kit)"),
+                v2_error(504, "the image took longer than 30 minutes to build"),
+            ])
+        };
+        let main = main_api(node);
+        let sources = create_sources(node);
+        let tools = toolbox_note(node);
+        let on = if node {
+            "on this node"
+        } else {
+            "visible to the caller"
+        };
+        vec![
             // ------------------------------------------------ 0.x main API
             Spec::new(
                 "daytona_create_sandbox",
@@ -121,7 +214,7 @@ impl HyperMachineOntology {
                  `buildInfo.dockerfileContent`; `cpu`, `memory` (GiB), `env`, `labels` \
                  (kept as the sandbox's metadata), `autoStopInterval` (minutes idle before \
                  a pause; 15 by default, 0 for never). `gpu` and `volumes` are 400, a build \
-                 context (`contextHashes`) 501. {CREATE_SOURCES} {MAIN_API} Not \
+                 context (`contextHashes`) 501. {sources} {main} Not \
                  idempotent: each call makes a sandbox."
             ))
             .takes(
@@ -142,7 +235,8 @@ impl HyperMachineOntology {
                 501,
                 "a build context, or a Dockerfile of more than FROM",
             ))
-            .answers(refused_team_v0())
+            .answers_all(builds_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate()),
             Spec::new(
                 "daytona_list_sandboxes",
@@ -153,7 +247,7 @@ impl HyperMachineOntology {
             .about(format!(
                 "Every sandbox on the node, running or stopped (paused), oldest first, as a \
                  JSON array; `labels` narrows it to those carrying every label given. \
-                 {MAIN_API} Read-only."
+                 {main} Read-only."
             ))
             .with(labels_query())
             .answers(ok(
@@ -162,7 +256,7 @@ impl HyperMachineOntology {
                 Some(json!({ "type": "array", "items": sandbox_v0_schema() })),
             ))
             .answers(v0_error(400, "`labels` is not a JSON object of strings"))
-            .answers(refused_team_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -173,7 +267,7 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "As `daytona_list_sandboxes`, in the paginated envelope `{{items, total, \
-                 page, totalPages}}`: always one page. {MAIN_API} Read-only."
+                 page, totalPages}}`: always one page. {main} Read-only."
             ))
             .with(labels_query())
             .answers(ok(
@@ -184,7 +278,7 @@ impl HyperMachineOntology {
                     "total": { "type": "integer" }, "page": { "type": "integer" },
                     "totalPages": { "type": "integer" } } })),
             ))
-            .answers(refused_team_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -194,12 +288,12 @@ impl HyperMachineOntology {
                 "/api/sandbox/{id}",
             )
             .about(format!(
-                "One sandbox, running or stopped. {MAIN_API} Read-only."
+                "One sandbox, running or stopped. {main} Read-only."
             ))
             .with(sandbox_id())
             .answers(ok(200, "The sandbox.", Some(sandbox_v0_schema())))
-            .answers(v0_error(404, "no such sandbox on this node"))
-            .answers(refused_team_v0())
+            .answers(v0_error(404, &format!("no such sandbox {on}")))
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -211,12 +305,12 @@ impl HyperMachineOntology {
             .about(format!(
                 "End a sandbox, running or stopped, and forget its command and session \
                  records. Irreversible: its guest's state is gone. Answers the sandbox as \
-                 it was, with state `destroyed`. {MAIN_API}"
+                 it was, with state `destroyed`. {main}"
             ))
             .with(sandbox_id())
             .answers(ok(200, "The sandbox, destroyed.", Some(sandbox_v0_schema())))
-            .answers(v0_error(404, "no such sandbox on this node"))
-            .answers(refused_team_v0())
+            .answers(v0_error(404, &format!("no such sandbox {on}")))
+            .answers_all(refused_team_v0())
             .answers_all(gate()),
             Spec::new(
                 "daytona_sandbox_action",
@@ -229,7 +323,7 @@ impl HyperMachineOntology {
                  frozen; in a store when the node has one), `POST start` resumes it; either \
                  on a sandbox already so is a no-op. `GET toolbox-proxy-url` answers \
                  `{{url}}`, the toolbox's base. Any other action or method is 501. \
-                 {MAIN_API}"
+                 {main}"
             ))
             .with(sandbox_id())
             .with(path_param(
@@ -242,13 +336,13 @@ impl HyperMachineOntology {
                 "The sandbox after the action, or `{url}`.",
                 Some(sandbox_v0_schema()),
             ))
-            .answers(v0_error(404, "no such sandbox on this node"))
+            .answers(v0_error(404, &format!("no such sandbox {on}")))
             .answers(v0_error(
                 409,
                 "the pause or resume could not be made (the node's own reason)",
             ))
             .answers(v0_error(501, "an action HyperMachine does not support"))
-            .answers(refused_team_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -261,7 +355,7 @@ impl HyperMachineOntology {
                 "`POST autostop|autoarchive|autodelete|autopause|ttl/<value>` is ACCEPTED \
                  AND NOT APPLIED, as in open-daytona: the lifecycle is fixed at create. It \
                  answers the sandbox unchanged. Do not rely on it to stop or end a \
-                 sandbox; delete it. Anything else is 501. {MAIN_API}"
+                 sandbox; delete it. Anything else is 501. {main}"
             ))
             .with(sandbox_id())
             .with(path_param(
@@ -275,9 +369,9 @@ impl HyperMachineOntology {
                 json!({ "type": "string" }),
             ))
             .answers(ok(200, "The sandbox, unchanged.", Some(sandbox_v0_schema())))
-            .answers(v0_error(404, "no such sandbox on this node"))
+            .answers(v0_error(404, &format!("no such sandbox {on}")))
             .answers(v0_error(501, "a setting HyperMachine does not know"))
-            .answers(refused_team_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -289,10 +383,10 @@ impl HyperMachineOntology {
             .about(format!(
                 "Always 501: images built from local files (build contexts) are not \
                  supported; use a registry image or a Dockerfile with no local COPY or \
-                 ADD. Present so the SDK gets a clear answer. {MAIN_API}"
+                 ADD. Present so the SDK gets a clear answer. {main}"
             ))
             .answers(v0_error(501, "always"))
-            .answers(refused_team_v0())
+            .answers_all(refused_team_v0())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -317,7 +411,7 @@ impl HyperMachineOntology {
                  `error` parts), `GET files/download|info|` (`?path=`), `POST \
                  files/folder?path=&mode=`, `DELETE files?path=&recursive=`; `GET \
                  work-dir`, `user-home-dir`, `version`. A relative path is the template's \
-                 working directory's. Anything else is 501. {TOOLBOX} Writes and deletes \
+                 working directory's. Anything else is 501. {tools} Writes and deletes \
                  change the guest irreversibly; a command can do anything root in the \
                  guest can."
             ))
@@ -361,7 +455,7 @@ impl HyperMachineOntology {
                  `name`, `labels`, `env`, `cpu`, `memory_mib`, \
                  `network_policy.block_all` (no internet), \
                  `lifecycle_policy.idle_expiry_seconds` (seconds idle before a pause). \
-                 `ports`, `volumes` and `secrets` are 400. {CREATE_SOURCES} {MAIN_API} \
+                 `ports`, `volumes` and `secrets` are 400. {sources} {main} \
                  Not idempotent."
             ))
             .takes(
@@ -375,9 +469,10 @@ impl HyperMachineOntology {
             )
             .answers(ok(200, "The sandbox, running.", Some(sandbox_v2_schema())))
             .answers(v2_error(400, "a refused field, or a failed image build"))
-            .answers(v2_error(404, "an `img_` ID this node does not hold"))
+            .answers(v2_error(404, "an `img_` ID not registered with this server (each node and control plane keeps its own)"))
             .answers(v2_error(501, "a Dockerfile of more than FROM"))
-            .answers(refused_team_v2())
+            .answers_all(builds_v2())
+            .answers_all(refused_team_v2())
             .answers_all(gate()),
             Spec::new(
                 "daytona_v2_list_sandboxes",
@@ -387,7 +482,7 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "Every sandbox on the node as `{{items, next_cursor: null}}`; `labels` \
-                 narrows it. {MAIN_API} Read-only."
+                 narrows it. {main} Read-only."
             ))
             .with(labels_query())
             .answers(ok(
@@ -398,7 +493,7 @@ impl HyperMachineOntology {
                     "next_cursor": { "type": "null" } } })),
             ))
             .answers(v2_error(400, "`labels` is not a JSON object of strings"))
-            .answers(refused_team_v2())
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -409,7 +504,7 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "As `daytona_v2_list_sandboxes`, as `{{sandboxes, total, total_relation: \
-                 \"eq\", next_cursor: null}}`. {MAIN_API} Read-only."
+                 \"eq\", next_cursor: null}}`. {main} Read-only."
             ))
             .with(labels_query())
             .answers(ok(
@@ -419,7 +514,7 @@ impl HyperMachineOntology {
                     "sandboxes": { "type": "array", "items": sandbox_v2_schema() },
                     "total": { "type": "integer" } } })),
             ))
-            .answers(refused_team_v2())
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -428,11 +523,11 @@ impl HyperMachineOntology {
                 "GET",
                 "/api/v2/sandboxes/{id}",
             )
-            .about(format!("One sandbox. {MAIN_API} Read-only."))
+            .about(format!("One sandbox. {main} Read-only."))
             .with(sandbox_id())
             .answers(ok(200, "The sandbox.", Some(sandbox_v2_schema())))
-            .answers(v2_error(404, "no such sandbox on this node"))
-            .answers(refused_team_v2())
+            .answers(v2_error(404, &format!("no such sandbox {on}")))
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -443,12 +538,12 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "End a sandbox, running or stopped, and forget its records: `{{id, status: \
-                 \"deleted\"}}`. Irreversible. {MAIN_API}"
+                 \"deleted\"}}`. Irreversible. {main}"
             ))
             .with(sandbox_id())
             .answers(ok(200, "Deleted.", None))
-            .answers(v2_error(404, "no such sandbox on this node"))
-            .answers(refused_team_v2())
+            .answers(v2_error(404, &format!("no such sandbox {on}")))
+            .answers_all(refused_team_v2())
             .answers_all(gate()),
             Spec::new(
                 "daytona_v2_sandbox_action",
@@ -460,7 +555,7 @@ impl HyperMachineOntology {
                 "`POST stop` pauses the sandbox and `POST start` resumes it (no-ops when \
                  already so). `POST reset-idle-timer` counts as activity. `PATCH \
                  lifecycle-policy` is ACCEPTED AND NOT APPLIED: it echoes the policy given; \
-                 the lifecycle is fixed at create. Anything else is 501. {MAIN_API}"
+                 the lifecycle is fixed at create. Anything else is 501. {main}"
             ))
             .with(sandbox_id())
             .with(path_param(
@@ -469,10 +564,10 @@ impl HyperMachineOntology {
                 json!({ "type": "string" }),
             ))
             .answers(ok(200, "The sandbox, or the echoed policy.", Some(sandbox_v2_schema())))
-            .answers(v2_error(404, "no such sandbox on this node"))
+            .answers(v2_error(404, &format!("no such sandbox {on}")))
             .answers(v2_error(409, "the pause or resume could not be made"))
             .answers(v2_error(501, "an action HyperMachine does not support"))
-            .answers(refused_team_v2())
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -487,7 +582,7 @@ impl HyperMachineOntology {
                  same ID. Nothing is built here: the build happens at the first create that \
                  names it, so `status` is `ready` at once and a bad image fails that create. \
                  Kept in memory, the newest 10000, gone on a daemon restart. A build \
-                 context (`context_upload_id`) is 501. {MAIN_API} Idempotent."
+                 context (`context_upload_id`) is 501. {main} Idempotent."
             ))
             .takes(
                 json!({ "type": "object", "properties": {
@@ -503,7 +598,7 @@ impl HyperMachineOntology {
             ))
             .answers(v2_error(400, "neither a dockerfile nor a source"))
             .answers(v2_error(501, "a build context"))
-            .answers(refused_team_v2())
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -513,7 +608,7 @@ impl HyperMachineOntology {
                 "/api/v2/images/{id}",
             )
             .about(format!(
-                "An image registered here, always `ready`. {MAIN_API} Read-only."
+                "An image registered here, always `ready`. {main} Read-only."
             ))
             .with(path_param(
                 "id",
@@ -521,8 +616,8 @@ impl HyperMachineOntology {
                 json!({ "type": "string" }),
             ))
             .answers(ok(200, "The image.", None))
-            .answers(v2_error(404, "no such image on this node"))
-            .answers(refused_team_v2())
+            .answers(v2_error(404, "no such image registered with this server"))
+            .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
             Spec::new(
@@ -546,7 +641,7 @@ impl HyperMachineOntology {
                  process ends); files: `GET files/download|info|`, `POST files/upload` \
                  (multipart `file`), `POST files/folder`, `DELETE files` (all with \
                  `?path=`). An exit by timeout is code 124, by a signal 128+N. Anything \
-                 else is 501. {TOOLBOX} Writes and deletes change the guest \
+                 else is 501. {tools} Writes and deletes change the guest \
                  irreversibly; a command can do anything root in the guest can."
             ))
             .with(sandbox_id())
@@ -569,51 +664,76 @@ impl HyperMachineOntology {
             .answers(v2_error(501, "a toolbox path or process kind HyperMachine does not serve"))
             .answers(v2_error(502, "the guest agent did not answer"))
             .answers_all(gate()),
-        ];
-        specs.into_iter().map(|s| s.build(true)).collect()
+        ]
     }
 
-    /// The capability over the node's Daytona routes.
+    /// The capabilities over the Daytona routes: the control plane's and
+    /// the node's.
     pub(super) fn build_daytona_capabilities() -> Vec<Capability> {
-        vec![capability(
-            "daytona",
-            "Daytona API (node daemon)",
-            "Daytona's 0.x (`/api`) and 2.x (`/api/v2`) APIs on a node, so the official \
-             `daytona` SDKs drive HyperMachine sandboxes unmodified: create from a template, \
-             a registry image or a single-FROM Dockerfile; stop (pause) and start (resume); \
-             exec, sessions whose shell state survives a pause, background commands with \
-             logs over a WebSocket (0.x) or server-sent events (2.x); files. The main API \
-             acts on every tenant's sandboxes on the node behind the cluster token alone, \
-             and refuses a request made for a team; the toolbox serves a team's request \
-             only for its own sandbox. Not supported: volumes, GPUs, ports, secrets, build \
-             contexts, stdin to a process, streamed (rather than whole) output, and the \
-             lifecycle setters (accepted, not applied). Command records are in memory. See \
-             docs/DAYTONA.md, crates/hv2-cluster/src/daytona.rs and \
-             crates/hv2-sandboxd/src/daytona.rs",
-            &[
-                "daytona_create_sandbox",
-                "daytona_list_sandboxes",
-                "daytona_list_sandboxes_paginated",
-                "daytona_get_sandbox",
-                "daytona_delete_sandbox",
-                "daytona_sandbox_action",
-                "daytona_sandbox_setting",
-                "daytona_push_access",
-                "daytona_toolbox",
-                "daytona_v2_create_sandbox",
-                "daytona_v2_list_sandboxes",
-                "daytona_v2_search_sandboxes",
-                "daytona_v2_get_sandbox",
-                "daytona_v2_delete_sandbox",
-                "daytona_v2_sandbox_action",
-                "daytona_v2_create_image",
-                "daytona_v2_get_image",
-                "daytona_v2_toolbox",
-            ],
-            true,
-            &["a template on the node, or --guest-kit to build one from an image"],
-            &["cluster token"],
-        )]
+        let ids = [
+            "daytona_create_sandbox",
+            "daytona_list_sandboxes",
+            "daytona_list_sandboxes_paginated",
+            "daytona_get_sandbox",
+            "daytona_delete_sandbox",
+            "daytona_sandbox_action",
+            "daytona_sandbox_setting",
+            "daytona_push_access",
+            "daytona_toolbox",
+            "daytona_v2_create_sandbox",
+            "daytona_v2_list_sandboxes",
+            "daytona_v2_search_sandboxes",
+            "daytona_v2_get_sandbox",
+            "daytona_v2_delete_sandbox",
+            "daytona_v2_sandbox_action",
+            "daytona_v2_create_image",
+            "daytona_v2_get_image",
+            "daytona_v2_toolbox",
+        ];
+        let what = "so the official `daytona` SDKs drive HyperMachine sandboxes unmodified: \
+             create from a template, a registry image or a single-FROM Dockerfile; stop \
+             (pause) and start (resume); exec, sessions whose shell state survives a pause, \
+             background commands with logs over a WebSocket (0.x) or server-sent events \
+             (2.x); files. Not supported: volumes, GPUs, ports, secrets, build contexts, a \
+             Dockerfile of more than FROM, stdin to a process, streamed (rather than whole) \
+             output, and the lifecycle setters (accepted, not applied). Command records are \
+             in the node's memory. See docs/DAYTONA.md and crates/hv2-cluster/src/daytona.rs";
+        vec![
+            capability(
+                "daytona",
+                "Daytona API (control plane)",
+                &format!(
+                    "Daytona's 0.x (`/api`) and 2.x (`/api/v2`) APIs on the control plane, \
+                     {what}. An API key with the `sandboxes` scope, sent as a bearer as the \
+                     SDKs do; a caller sees only its team's sandboxes, which are placed as an \
+                     E2B create is; building an image also needs `templates`. The toolbox is \
+                     relayed to each sandbox's node. Also crates/hv2-cluster/src/control/\
+                     daytona_api.rs"
+                ),
+                &ids,
+                false,
+                &["a template on a node, or nodes with --guest-kit to build one from an image"],
+                &[
+                    "API key with the sandboxes scope",
+                    "templates scope to build an image",
+                ],
+            ),
+            capability(
+                "daytona",
+                "Daytona API (node daemon)",
+                &format!(
+                    "Daytona's 0.x (`/api`) and 2.x (`/api/v2`) APIs on a node, {what}. The \
+                     main API acts on every tenant's sandboxes on the node behind the cluster \
+                     token alone, and refuses a request made for a team; the toolbox serves a \
+                     team's request only for its own sandbox. Also \
+                     crates/hv2-sandboxd/src/daytona.rs"
+                ),
+                &ids,
+                true,
+                &["a template on the node, or --guest-kit to build one from an image"],
+                &["cluster token"],
+            ),
+        ]
     }
 
     /// What an agent using the Daytona API must know.
@@ -661,20 +781,25 @@ impl HyperMachineOntology {
                 severity: GuardrailSeverity::Info,
                 title: "Daytona command records are in memory; lifecycle setters do nothing"
                     .to_string(),
-                description: "What a command printed and how it ended, the session list and \
-                    2.x images are kept by the node in memory: a daemon restart loses them \
-                    (not the guest's state, nor a session's saved shell state). Output \
+                description: "What a command printed and how it ended and the session list \
+                    are kept by the sandbox's node in memory, and 2.x images by whichever node \
+                    or control plane registered them: a restart loses them (not the guest's \
+                    state, nor a session's saved shell state), and an image registered with \
+                    one control plane is unknown to another. Output \
                     arrives whole once a command ends, not streamed. The autostop, \
                     autoarchive, autodelete, autopause, ttl and lifecycle-policy setters \
                     are accepted and not applied."
                     .to_string(),
-                applies_to: vec![
-                    "node_daytona_toolbox".to_string(),
-                    "node_daytona_v2_toolbox".to_string(),
-                    "node_daytona_sandbox_setting".to_string(),
-                    "node_daytona_v2_sandbox_action".to_string(),
-                    "node_daytona_v2_create_image".to_string(),
-                ],
+                applies_to: [
+                    "daytona_toolbox",
+                    "daytona_v2_toolbox",
+                    "daytona_sandbox_setting",
+                    "daytona_v2_sandbox_action",
+                    "daytona_v2_create_image",
+                ]
+                .into_iter()
+                .flat_map(|id| [id.to_string(), format!("node_{id}")])
+                .collect(),
                 condition: "A client polls a long command across a daemon restart, or \
                     relies on a lifecycle setter to stop or end a sandbox."
                     .to_string(),

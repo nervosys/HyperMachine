@@ -734,6 +734,12 @@ impl ApiKeyPolicy {
             _ => {}
         }
         let family = match parts.as_slice() {
+            // Daytona's API (`control::daytona_api`): registering an image is
+            // making a template; everything else is a sandbox's. A create that
+            // has to build its image also needs `templates`, which the handler
+            // checks.
+            ["api", "v2", "images", ..] | ["api", "object-storage", ..] => ApiScope::Templates,
+            ["api", ..] => ApiScope::Sandboxes,
             ["v2", "sandboxes", ..] | ["sandboxes" | "sandbox-names", ..] => ApiScope::Sandboxes,
             ["v2" | "v3", "templates", ..] | ["templates" | "snapshots", ..] => ApiScope::Templates,
             ["volumes", ..] => ApiScope::Volumes,
@@ -921,6 +927,25 @@ mod tests {
         observer.scopes = BTreeSet::from([ApiScope::Sandboxes]);
         assert!(observer.permits(&Method::GET, "/sandboxes"));
         assert!(!observer.permits(&Method::GET, "/templates"));
+    }
+
+    #[test]
+    fn daytonas_api_is_the_sandboxes_scope_and_its_images_the_templates() {
+        let sandboxes = preset_policy(r#""scopes":["sandboxes"]"#).unwrap();
+        for (method, path) in [
+            (Method::POST, "/api/sandbox"),
+            (Method::GET, "/api/sandbox/sbx-1"),
+            (Method::POST, "/api/toolbox/sbx-1/process/execute"),
+            (Method::POST, "/api/v2/sandboxes"),
+            (Method::GET, "/api/v2/toolbox/sbx-1/files"),
+        ] {
+            assert!(sandboxes.permits(&method, path), "{method} {path}");
+        }
+        assert!(!sandboxes.permits(&Method::POST, "/api/v2/images"));
+        assert!(!sandboxes.permits(&Method::POST, "/api/object-storage/push-access"));
+        let templates = preset_policy(r#""scopes":["templates"]"#).unwrap();
+        assert!(templates.permits(&Method::POST, "/api/v2/images"));
+        assert!(!templates.permits(&Method::POST, "/api/sandbox"));
     }
 
     fn preset_policy(extra: &str) -> Result<ApiKeyPolicy, String> {

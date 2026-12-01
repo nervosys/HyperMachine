@@ -130,20 +130,6 @@ fn not_found(id: &str) -> ApiError {
     ApiError::new(404, format!("Sandbox with ID or name {id} not found"))
 }
 
-/// The URL a client reaches this node's toolbox at, from the request.
-fn base_url(headers: &HeaderMap) -> String {
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("localhost");
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("http");
-    format!("{scheme}://{host}")
-}
-
 fn query_map(uri: &axum::http::Uri) -> HashMap<String, String> {
     uri.query()
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
@@ -206,42 +192,16 @@ async fn template_for(state: &Arc<AppState>, source: &Source) -> Result<String, 
                 .get(id)
                 .map(|(d, _)| d.clone())
                 .ok_or_else(|| ApiError::new(404, format!("image {id} not found")))?;
-            only_from(&dockerfile)?
+            dt::only_from(&dockerfile)?
         }
-        Source::Dockerfile(dockerfile) => only_from(dockerfile)?,
+        Source::Dockerfile(dockerfile) => dt::only_from(dockerfile)?,
     };
     image_template(state, &image).await
 }
 
-/// The image a Dockerfile of a single `FROM` names.
-fn only_from(dockerfile: &str) -> Result<String, ApiError> {
-    let mut from = None;
-    for line in dockerfile
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let mut words = line.split_whitespace();
-        let keyword = words.next().unwrap_or_default();
-        if keyword.eq_ignore_ascii_case("FROM") && from.is_none() {
-            from = words.find(|w| !w.starts_with("--")).map(str::to_string);
-            continue;
-        }
-        return Err(ApiError::new(
-            501,
-            "a Dockerfile with more than FROM is built by the control plane, not by a node \
-             alone: point the SDK at hv2-control-plane, or use a registry image",
-        ));
-    }
-    from.ok_or_else(|| ApiError::new(400, "the Dockerfile has no FROM"))
-}
-
 /// The template built from `image`, building it if this node has none.
 async fn image_template(state: &Arc<AppState>, image: &str) -> Result<String, ApiError> {
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(image.as_bytes());
-    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    let name = format!("daytona-{hex}");
+    let name = dt::image_template_name(image);
     if state.initrds.read().contains_key(&name) {
         return Ok(name);
     }
@@ -368,7 +328,7 @@ async fn create_v0(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     let plan = match serde_json::from_slice::<Value>(&body)
         .map_err(|e| ApiError::new(400, format!("body: {e}")))
         .and_then(|b| dt::plan_v0(&b))
@@ -383,7 +343,7 @@ async fn create_v0(
 }
 
 async fn list_v0(State(state): State<Arc<AppState>>, request: Request) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(request.headers()));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(request.headers()));
     let query = query_map(request.uri());
     let wanted = match dt::labels_filter(query.get("labels").map(String::as_str)) {
         Ok(w) => w,
@@ -406,7 +366,7 @@ async fn get_v0(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     match record(&state, &id) {
         Some(r) => ok(dt::sandbox_v0(&r, &toolbox, None)),
         None => v0_error(&not_found(&id)),
@@ -418,7 +378,7 @@ async fn delete_v0(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     match delete(&state, &id).await {
         Ok(r) => ok(dt::sandbox_v0(&r, &toolbox, Some("destroyed"))),
         Err(e) => v0_error(&e),
@@ -431,7 +391,7 @@ async fn action_v0(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     let done = match (method.as_str(), action.as_str()) {
         ("POST", "stop") => stop(&state, &id).await,
         ("POST", "start") => start(&state, &id).await,
@@ -463,7 +423,7 @@ async fn action_v0_arg(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let toolbox = format!("{}/api/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     if method == Method::POST
         && ["autostop", "autoarchive", "autodelete", "autopause", "ttl"].contains(&action.as_str())
     {
@@ -493,7 +453,7 @@ async fn create_v2(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let toolbox = format!("{}/api/v2/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/v2/toolbox", dt::base_url(&headers));
     let plan = match serde_json::from_slice::<Value>(&body)
         .map_err(|e| ApiError::new(400, format!("body: {e}")))
         .and_then(|b| dt::plan_v2(&b))
@@ -508,7 +468,7 @@ async fn create_v2(
 }
 
 fn listed_v2(state: &AppState, request: &Request) -> Result<Vec<Value>, ApiError> {
-    let toolbox = format!("{}/api/v2/toolbox", base_url(request.headers()));
+    let toolbox = format!("{}/api/v2/toolbox", dt::base_url(request.headers()));
     let query = query_map(request.uri());
     let wanted = dt::labels_filter(query.get("labels").map(String::as_str))?;
     Ok(records(state)
@@ -542,7 +502,7 @@ async fn get_v2(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let toolbox = format!("{}/api/v2/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/v2/toolbox", dt::base_url(&headers));
     match record(&state, &id) {
         Some(r) => ok(dt::sandbox_v2(&r, &toolbox)),
         None => v2_error(&ApiError::new(404, format!("sandbox {id} not found"))),
@@ -563,7 +523,7 @@ async fn action_v2(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let toolbox = format!("{}/api/v2/toolbox", base_url(&headers));
+    let toolbox = format!("{}/api/v2/toolbox", dt::base_url(&headers));
     let done = match (method.as_str(), action.as_str()) {
         ("POST", "stop") => stop(&state, &id).await,
         ("POST", "start") => start(&state, &id).await,
@@ -1801,20 +1761,6 @@ pub(crate) fn sandbox_ended(sandbox: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_dockerfile_of_one_from_names_its_image() {
-        assert_eq!(
-            only_from("# c\nFROM python:3.12-slim\n").unwrap(),
-            "python:3.12-slim"
-        );
-        assert_eq!(
-            only_from("FROM --platform=linux/amd64 alpine:3\n").unwrap(),
-            "alpine:3"
-        );
-        assert_eq!(only_from("FROM a\nRUN x\n").unwrap_err().status, 501);
-        assert_eq!(only_from("").unwrap_err().status, 400);
-    }
 
     #[test]
     fn files_read_as_ls_would_show_them() {

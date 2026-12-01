@@ -525,6 +525,8 @@ its source; the first two are finding O12 in
 - **`mcp-http-single-shared-credential`** (warning; MCP over HTTP): [src/ai/mcp-server.md](src/ai/mcp-server.md).
 - **`jobs-serve-is-remote-execution`** (critical; hv2-jobs): [JOBS.md](JOBS.md).
 - **`schedule-receipts-trust-the-operator`** (warning; hv2-jobs): [JOBS.md](JOBS.md).
+- **`daytona-node-main-api-is-every-tenants`** (warning; a node's Daytona main API): it lists, stops and deletes every sandbox on the node behind the cluster token alone, and refuses a team's request ([DAYTONA.md](DAYTONA.md)).
+- **`daytona-records-and-lifecycle`** (info; the Daytona toolboxes, images and lifecycle setters): command records, sessions and images are in memory, output is whole rather than streamed, and the lifecycle setters are accepted and not applied ([DAYTONA.md](DAYTONA.md)).
 - **`sso-session-not-revocable`** (warning; applies to `sso_logout`,
   `sso_callback`, `sso_cli_token`). A session is a stateless signed token;
   signing out only clears the cookie, and a copied token works until it

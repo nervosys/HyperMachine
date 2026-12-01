@@ -74,15 +74,16 @@ def parse_multipart(content_type, body):
     return parts
 
 
-def websocket_frames(url, timeout=120):
+def websocket_frames(url, timeout=120, headers=None):
     """The binary frames a server sends until it closes; a minimal client."""
     parsed = urllib.parse.urlsplit(url)
     sock = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
     key = base64.b64encode(os.urandom(16)).decode()
     path = parsed.path + ("?" + parsed.query if parsed.query else "")
+    extra = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
     sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {parsed.netloc}\r\nUpgrade: websocket\r\n"
                   f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                  "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+                  f"Sec-WebSocket-Version: 13\r\n{extra}\r\n").encode())
     buf = b""
     while b"\r\n\r\n" not in buf:
         more = sock.recv(4096)

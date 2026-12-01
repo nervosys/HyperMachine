@@ -109,6 +109,12 @@ impl KeyCaller {
         }
     }
 
+    /// Whether the caller may build templates: an administrator, or a key
+    /// or member with the `templates` scope.
+    pub(super) fn may_build_templates(&self) -> bool {
+        self.administrator || self.scopes.contains(&ApiScope::Templates)
+    }
+
     // Handlers answer with a Response; see events.rs for the same allowance.
     #[allow(clippy::result_large_err)]
     fn authority(&self) -> Result<Authority, Response> {

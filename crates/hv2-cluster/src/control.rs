@@ -38,6 +38,7 @@ use crate::names::{NameReservation, SandboxName, NAME_OPERATION_HEADER};
 use crate::scheduler::candidates;
 use crate::store::{ClusterStore, DomainClaim};
 
+mod daytona_api;
 mod key_api;
 
 /// The header a node reads the cluster token from.
@@ -542,10 +543,14 @@ pub fn router(control: Arc<ControlPlane>) -> Router {
         )
         .route("/templates", get(templates).post(build_templates))
         .route("/cluster/events", get(cluster_events))
+        // Daytona's API, 0.x under /api and 2.x under /api/v2: see daytona_api.
+        .merge(daytona_api::router())
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&control),
             require_api_key,
-        ));
+        ))
+        // Before the key check: the Daytona SDKs send their key as a bearer.
+        .route_layer(axum::middleware::from_fn(daytona_api::bearer_as_key));
     Router::new()
         .route("/health", get(health))
         // Outside the key, like /health: a scraper holds no API key, and

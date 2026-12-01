@@ -1,15 +1,15 @@
 # Daytona's API
 
-A HyperMachine node serves Daytona's API, both the 0.x protocol and the 2.x
+HyperMachine serves Daytona's API, both the 0.x protocol and the 2.x
 protocol. The official `daytona` SDKs drive HyperMachine sandboxes without
-changes; you only point them at a node:
+changes. Point them at the control plane, with a HyperMachine API key:
 
 ```sh
 # 0.x SDK (daytona < 1)
-export DAYTONA_API_URL=http://NODE:3980/api
-export DAYTONA_API_KEY=unused          # the SDK insists on one; the node ignores it
+export DAYTONA_API_URL=https://CONTROL-PLANE/api
+export DAYTONA_API_KEY=<a HyperMachine API key with the sandboxes scope>
 # 2.x SDK
-export DAYTONA_V2_API_URL=http://NODE:3980/api/v2
+export DAYTONA_V2_API_URL=https://CONTROL-PLANE/api/v2
 ```
 
 ```python
@@ -21,8 +21,14 @@ print(sandbox.process.exec("uname -a").result)
 sandbox.delete()
 ```
 
+A single node serves the same API at `http://NODE:3980/api` and
+`/api/v2`, for a node used alone. There the key is ignored (the SDK insists
+on one), and the node's cluster token is the only gate (see
+[Who can use it](#who-can-use-it)).
+
 The translation from Daytona to HyperMachine is in
-`crates/hv2-cluster/src/daytona.rs`. The node's routes are in
+`crates/hv2-cluster/src/daytona.rs`. The control plane's routes are in
+`crates/hv2-cluster/src/control/daytona_api.rs`, and the node's in
 `crates/hv2-sandboxd/src/daytona.rs`. The mapping is ported from
 [open-daytona](https://github.com/andylizf/open-daytona) (Apache-2.0; see
 `THIRD_PARTY_NOTICES.md`). "Daytona" is a trademark of its owner, and
@@ -33,7 +39,7 @@ HyperMachine is not affiliated with it.
 | Daytona | HyperMachine |
 |---|---|
 | a snapshot (0.x), or an image that names a template (2.x) | that template |
-| a registry image | a template `daytona-<hash>`, built once with `--guest-kit` |
+| a registry image | a template `daytona-<hash>` (the team's own), built once on the nodes with `--guest-kit` |
 | a Dockerfile that is only `FROM ref` | the image `ref` |
 | a 2.x image (`POST /images`) | its Dockerfile, kept until a create uses it |
 | stop / start | pause / resume (memory and disk kept) |
@@ -90,16 +96,31 @@ end a sandbox by deleting it.
 
 ## Who can use it
 
-The node's main API (`/api/sandbox...`, `/api/v2/sandboxes...`,
-`/api/v2/images...`) lists, stops and deletes every sandbox on the node,
-whoever created it. Its only gate is the node's cluster token, and a node
-started without one answers anyone who can reach its port. So the main API
-is meant for a node used alone. It refuses any request the control plane
-makes on behalf of a team (403).
+**Through the control plane** every request needs an API key:
 
-The toolboxes (`/api/toolbox/<id>/...`, `/api/v2/toolbox/<id>/...`) serve a
-team's request only for that team's sandboxes. Another team's sandbox reads
-as 404.
+- The key goes in `x-api-key`, or in `Authorization: Bearer`, which is how
+  the SDKs send it. A signed-in member's session bearer works too.
+- The key needs the `sandboxes` scope.
+- Registering a 2.x image, or a create that has to build its image, also
+  needs the `templates` scope. Without it the create answers 403 before
+  anything is built.
+- A caller sees only its team's sandboxes. For a key with a principal and
+  no team, that means only its own. Another team's sandbox reads as 404 on
+  every route.
+
+Sandboxes are placed as an E2B create is: on the least loaded node that
+has the template. Toolbox calls are relayed to the sandbox's node. The 0.x
+log WebSocket is answered by the control plane, which asks the node every
+500 ms until the command ends. A 2.x image is remembered only by the
+control plane that registered it.
+
+**On a node used alone**, the main API (`/api/sandbox...`,
+`/api/v2/sandboxes...`, `/api/v2/images...`) lists, stops and deletes every
+sandbox on the node, whoever created it. Its only gate is the node's
+cluster token, and a node started without one answers anyone who can reach
+its port. It refuses any request the control plane makes on behalf of a
+team (403). The node's toolboxes serve a team's request only for that
+team's sandboxes; another team's sandbox reads as 404.
 
 To keep a node safe:
 
@@ -112,9 +133,10 @@ Both points are guardrails in the agent ontology
 
 ## Verifying it
 
-`tools/check-daytona-api-kvm.py` runs a node on KVM and makes the SDK's
-calls over raw HTTP, so it needs no SDK installed. It covers both
-protocols:
+Two checks run on KVM and make the SDK's calls over raw HTTP, so neither
+needs an SDK installed.
+
+`tools/check-daytona-api-kvm.py` drives one node through both protocols:
 
 - create, list, get and delete;
 - exec, with both streams, cwd and env;
@@ -125,7 +147,21 @@ protocols:
 - the team gate;
 - both error envelopes.
 
+`tools/check-daytona-cluster-kvm.py` runs Redis, a node and the control
+plane, with two team keys, and checks:
+
+- placement;
+- the relayed toolbox, including a 3 MiB upload and the WebSocket;
+- stop and start, through the control plane;
+- 2.x processes and server-sent-event logs;
+- that one team sees and reaches none of another's sandboxes;
+- the `templates` gate on builds;
+- the store's clean-up on delete.
+
 ```sh
 python3 tools/check-daytona-api-kvm.py --daemon target/release/hv2-sandboxd \
   --kernel bzImage --initrd initrd.cpio.gz --output /tmp/daytona-check
+python3 tools/check-daytona-cluster-kvm.py --daemon target/release/hv2-sandboxd \
+  --control target/release/hv2-control-plane --kernel bzImage \
+  --initrd initrd.cpio.gz --output /tmp/daytona-cluster-check
 ```

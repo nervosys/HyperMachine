@@ -64,7 +64,7 @@ rarely gives a user.
 | Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
 | Shell sessions keeping cwd, exported env and functions | yes | yes, through Daytona's session routes: the state is saved in the guest, so it survives a pause and a resume on another node (functions under bash only) | `crates/hv2-cluster/src/daytona.rs` `session_script` |
 | Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
-| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | on a node: 0.x and 2.x main API and toolboxes, 9/9 cases of `tools/check-daytona-api-kvm.py` on KVM (raw HTTP, not the SDK itself); **not yet** on the control plane, and a Dockerfile of more than `FROM` is 501 | `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
+| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 9/9 cases of `tools/check-daytona-api-kvm.py` and 7/7 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; a Dockerfile of more than `FROM` is 501 | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
@@ -99,9 +99,10 @@ Ranked by what an RL team choosing between the two would hit first:
    against open-daytona unchanged. *Partly closed:* a node now serves both
    Daytona protocols, 0.x (`/api` plus its toolbox) and 2.x (`/api/v2`), with
    shell sessions that keep the working directory, exported variables and
-   functions between commands (docs/DAYTONA.md). Still open: the control
-   plane's Daytona API (placement across nodes, team keys), Dockerfiles of
-   more than `FROM`, and a run of the official SDK's own checks.
+   functions between commands (docs/DAYTONA.md), and so does the control
+   plane, with team keys and placement across nodes. Still open:
+   Dockerfiles of more than `FROM`, and a run of the official SDK's own
+   checks.
 2. **A long-lived sandbox where there is no KVM and no root.** This is
    open-daytona's reason to exist: HPC compute nodes. HyperMachine's rootless
    sandbox is one-shot and takes no image. Closing it means a long-lived
