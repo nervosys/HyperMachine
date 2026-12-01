@@ -36,6 +36,7 @@ hv2-jobs = { path = "../hv2-jobs", version = "1.2.0" }
 # The proxy a sandboxed process is kept to under `--allow-host`, and the
 # egress policy it asks.
 hv2-net = { path = "../hv2-net", version = "1.2.0" }
+hv2-dockerfile = { path = "../hv2-dockerfile", version = "1.2.0" }
 # hv2-api = { path = "../hv2-api" }  # Requires protoc - enable when needed
 
 tokio = { workspace = true }

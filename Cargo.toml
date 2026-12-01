@@ -22,6 +22,7 @@ members = [
     "crates/hv2-tls",
     "crates/hv2-sandboxd",
     "crates/hv2-urltrace",
+    "crates/hv2-dockerfile",
     "crates/hv2-cli",
     "crates/hm-cli",
     "crates/hm-gui",

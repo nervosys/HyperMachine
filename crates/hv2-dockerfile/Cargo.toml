@@ -1,0 +1,20 @@
+[package]
+name = "hv2-dockerfile"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Turns a Dockerfile into the steps a HyperMachine node's template build runs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = "0.22"
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

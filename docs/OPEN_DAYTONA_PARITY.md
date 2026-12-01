@@ -49,7 +49,7 @@ rarely gives a user.
 | Runs with no KVM | yes | process sandbox only | as above |
 | Long-lived sandbox with exec and files, rootless | yes | **no**: the process sandbox is one-shot (one command per sandbox), and `hv2-sandboxd` does not use it | `crates/hm-cli/src/sandbox_cmd.rs` |
 | OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | microVM only: pulled and packed as an initramfs; the process sandbox takes a prepared directory | `crates/hv2-sandboxd/src/oci.rs` |
-| Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM | `crates/hm-cli/src/dockerfile.rs`, `crates/hv2-sandboxd/src/builds.rs` |
+| Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
 | Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
 | CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
 | Disk cap (ENOSPC inside) | yes, per-sandbox overlay `size=` | volumes with quotas (off by default); fixed-size disks; the microVM root is in guest RAM | `crates/hv2-sandboxd/src/ninep/quota.rs`, `disks.rs` |
@@ -64,7 +64,7 @@ rarely gives a user.
 | Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
 | Shell sessions keeping cwd, exported env and functions | yes | yes, through Daytona's session routes: the state is saved in the guest, so it survives a pause and a resume on another node (functions under bash only) | `crates/hv2-cluster/src/daytona.rs` `session_script` |
 | Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
-| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 9/9 cases of `tools/check-daytona-api-kvm.py` and 7/7 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; a Dockerfile of more than `FROM` is 501 | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
+| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 10/10 cases of `tools/check-daytona-api-kvm.py` and 8/8 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; Dockerfiles of one stage built by their steps, once (multi-stage and local files are 501: `hm build` does those) | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
@@ -100,9 +100,11 @@ Ranked by what an RL team choosing between the two would hit first:
    Daytona protocols, 0.x (`/api` plus its toolbox) and 2.x (`/api/v2`), with
    shell sessions that keep the working directory, exported variables and
    functions between commands (docs/DAYTONA.md), and so does the control
-   plane, with team keys and placement across nodes. Still open:
-   Dockerfiles of more than `FROM`, and a run of the official SDK's own
-   checks.
+   plane, with team keys and placement across nodes. A Dockerfile of one
+   stage is built from its steps, once, by the same parser as `hm build`.
+   Still open: a run of the official SDK's own checks, and Dockerfiles
+   that need a build context (local files) or several stages, which `hm
+   build` handles but the Daytona API does not.
 2. **A long-lived sandbox where there is no KVM and no root.** This is
    open-daytona's reason to exist: HPC compute nodes. HyperMachine's rootless
    sandbox is one-shot and takes no image. Closing it means a long-lived

@@ -21,6 +21,7 @@ hv2-core = { path = "../hv2-core", version = "1.2.0" }
 hv2-tls = { path = "../hv2-tls", version = "1.2.0" }
 zeroize = "1.9.0"
 base64 = "0.22"
+hv2-dockerfile = { path = "../hv2-dockerfile", version = "1.2.0" }
 
 tokio = { workspace = true }
 async-trait = { workspace = true }

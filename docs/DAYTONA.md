@@ -40,7 +40,8 @@ HyperMachine is not affiliated with it.
 |---|---|
 | a snapshot (0.x), or an image that names a template (2.x) | that template |
 | a registry image | a template `daytona-<hash>` (the team's own), built once on the nodes with `--guest-kit` |
-| a Dockerfile that is only `FROM ref` | the image `ref` |
+| a Dockerfile that is only `FROM ref` | the image `ref` (or the template `ref`) |
+| a Dockerfile of more than `FROM` | a template `daytona-<hash>` built once from its steps, read as `hm build` reads them (`crates/hv2-dockerfile`) |
 | a 2.x image (`POST /images`) | its Dockerfile, kept until a create uses it |
 | stop / start | pause / resume (memory and disk kept) |
 | `autoStopInterval`, `idle_expiry_seconds` | the idle timeout (a pause, not an end) |
@@ -85,7 +86,9 @@ These are refused with a clear status:
 - Volumes, GPUs, ports and secrets on create: 400.
 - Build contexts (`contextHashes`, `context_upload_id`,
   `/object-storage/push-access`): 501.
-- A Dockerfile with more than `FROM`, on a node alone: 501.
+- A Dockerfile of several stages, or with a `COPY` or `ADD` of local files
+  (they need a build context): 501. Build those with `hm build` and name the
+  template as the snapshot.
 - `stdin: "open"`, and process kinds other than `exec` and `session`: 501.
 - Any route not listed in the ontology: 501, naming the route.
 

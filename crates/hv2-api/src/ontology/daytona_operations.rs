@@ -95,8 +95,12 @@ fn create_sources(node: bool) -> &'static str {
         "The source is a template this node has (by name, as a 0.x `snapshot` or a 2.x \
          `image`), else a registry image (built into a template `daytona-<hash>` once, which \
          needs a node started with --guest-kit and takes minutes the first time; concurrent \
-         creates of one image wait on one build), else a Dockerfile of a single `FROM`. A \
-         Dockerfile with more than `FROM` is 501. A create carries the sandbox for 24 hours \
+         creates of one image wait on one build), else a Dockerfile: of a single `FROM`, that image (or template); of more than \
+         `FROM`, read as `hm build` reads one and built into a template `daytona-<hash>` \
+         once (ENV, WORKDIR, USER, RUN and the rest; a `FROM` that names a template builds \
+         on it), which needs --guest-kit. A Dockerfile with several stages, or a COPY or \
+         ADD of local files, is 501, and one that does not parse is 400. A create \
+         carries the sandbox for 24 hours \
          at most (Daytona has no lifetime; HyperMachine caps every sandbox at its \
          86400-second maximum) and pauses it, not ends it, when idle."
     } else {
@@ -105,7 +109,10 @@ fn create_sources(node: bool) -> &'static str {
          registry image, built into the caller's template `daytona-<hash>` on every node \
          with --guest-kit before the sandbox is placed: the create waits up to 30 minutes \
          for it, and needs the `templates` scope as well (403 without it), else a \
-         Dockerfile of a single `FROM`. A Dockerfile with more than `FROM` is 501. The \
+         Dockerfile: of a single `FROM`, that image; of more than `FROM`, read as `hm build` \
+         reads one and built as the caller's template `daytona-<hash>` on one node, by \
+         its steps (the same scope, and the same wait). A Dockerfile with several stages, \
+         or a COPY or ADD of local files, is 501, and one that does not parse is 400. The \
          sandbox is placed as an E2B create is (the least loaded node with the template), \
          owned by the caller's team. It lives 24 hours at most (HyperMachine's maximum) and \
          pauses, not ends, when idle."
@@ -233,7 +240,7 @@ impl HyperMachineOntology {
             ))
             .answers(v0_error(
                 501,
-                "a build context, or a Dockerfile of more than FROM",
+                "a build context, or a Dockerfile of several stages or with a COPY or ADD of local files",
             ))
             .answers_all(builds_v0())
             .answers_all(refused_team_v0())
@@ -470,7 +477,7 @@ impl HyperMachineOntology {
             .answers(ok(200, "The sandbox, running.", Some(sandbox_v2_schema())))
             .answers(v2_error(400, "a refused field, or a failed image build"))
             .answers(v2_error(404, "an `img_` ID not registered with this server (each node and control plane keeps its own)"))
-            .answers(v2_error(501, "a Dockerfile of more than FROM"))
+            .answers(v2_error(501, "a Dockerfile of several stages, or with a COPY or ADD of local files"))
             .answers_all(builds_v2())
             .answers_all(refused_team_v2())
             .answers_all(gate()),
@@ -579,10 +586,12 @@ impl HyperMachineOntology {
             .about(format!(
                 "Keep a `dockerfile`, or a registry `source.ref` (as `FROM <ref>`), under an \
                  `img_` ID derived from it, for a later create; the same Dockerfile is the \
-                 same ID. Nothing is built here: the build happens at the first create that \
-                 names it, so `status` is `ready` at once and a bad image fails that create. \
-                 Kept in memory, the newest 10000, gone on a daemon restart. A build \
-                 context (`context_upload_id`) is 501. {main} Idempotent."
+                 same ID. The Dockerfile is parsed here (400 if it does not parse; 501 for \
+                 several stages or a COPY or ADD of local files), but nothing is built: the \
+                 build happens at the first create that names it, so `status` is `ready` at \
+                 once and a step that fails, fails that create. Kept in memory, the newest \
+                 10000, gone on a daemon restart. A build context (`context_upload_id`) is \
+                 501. {main} Idempotent."
             ))
             .takes(
                 json!({ "type": "object", "properties": {
@@ -596,8 +605,14 @@ impl HyperMachineOntology {
                 Some(json!({ "type": "object", "properties": {
                     "id": { "type": "string" }, "status": { "type": "string" } } })),
             ))
-            .answers(v2_error(400, "neither a dockerfile nor a source"))
-            .answers(v2_error(501, "a build context"))
+            .answers(v2_error(
+                400,
+                "neither a dockerfile nor a source, or a Dockerfile that does not parse",
+            ))
+            .answers(v2_error(
+                501,
+                "a build context, several stages, or a COPY or ADD of local files",
+            ))
             .answers_all(refused_team_v2())
             .answers_all(gate())
             .repeatable(),
@@ -691,11 +706,12 @@ impl HyperMachineOntology {
             "daytona_v2_toolbox",
         ];
         let what = "so the official `daytona` SDKs drive HyperMachine sandboxes unmodified: \
-             create from a template, a registry image or a single-FROM Dockerfile; stop \
+             create from a template, a registry image or a Dockerfile (one stage, no local \
+             files); stop \
              (pause) and start (resume); exec, sessions whose shell state survives a pause, \
              background commands with logs over a WebSocket (0.x) or server-sent events \
-             (2.x); files. Not supported: volumes, GPUs, ports, secrets, build contexts, a \
-             Dockerfile of more than FROM, stdin to a process, streamed (rather than whole) \
+             (2.x); files. Not supported: volumes, GPUs, ports, secrets, build contexts, \
+             multi-stage Dockerfiles, stdin to a process, streamed (rather than whole) \
              output, and the lifecycle setters (accepted, not applied). Command records are \
              in the node's memory. See docs/DAYTONA.md and crates/hv2-cluster/src/daytona.rs";
         vec![

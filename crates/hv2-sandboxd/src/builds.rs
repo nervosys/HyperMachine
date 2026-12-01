@@ -593,6 +593,54 @@ pub(crate) struct StartBuild {
     ready_cmd: Option<String>,
 }
 
+/// Build `template` from `from` and the build API's `steps`, as a
+/// `POST /v2/templates/{id}/builds/{buildID}` would, and wait for it: a
+/// Daytona Dockerfile of more than `FROM`. An administrator's build, as the
+/// node's Daytona main API is the operator's. `from` is an image, or with
+/// `from_template` a template of this node.
+///
+/// # Errors
+///
+/// Why the build failed, and in which step.
+pub(crate) async fn build_steps(
+    state: &Arc<AppState>,
+    template: &str,
+    from: &str,
+    from_template: bool,
+    steps: Vec<Value>,
+) -> Result<(), String> {
+    if state.opts.guest_kit.is_none() {
+        return Err("this node builds no templates: start it with --guest-kit DIR".into());
+    }
+    let base = if from_template {
+        "fromTemplate"
+    } else {
+        "fromImage"
+    };
+    let spec: StartBuild = serde_json::from_value(json!({base: from, "steps": steps}))
+        .map_err(|e| format!("steps: {e}"))?;
+    let build = Arc::new(Build {
+        template: template.to_string(),
+        build_id: uuid::Uuid::new_v4().to_string(),
+        scope: scope_of(None),
+        team: None,
+        sizes: None,
+        state: parking_lot::Mutex::new(Progress {
+            status: "building",
+            ..Progress::default()
+        }),
+    });
+    let started = Instant::now();
+    run(state, &build, spec)
+        .await
+        .map_err(|(step, message)| format!("step {step}: {message}"))?;
+    tracing::info!(
+        "template {template} built by steps in {:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
 /// `POST /v2/templates/{id}/builds/{buildID}`: start the build.
 pub(crate) async fn start(
     State(state): State<Arc<AppState>>,

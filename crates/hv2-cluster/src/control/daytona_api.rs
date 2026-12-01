@@ -289,62 +289,233 @@ async fn template_for(
     source: &Source,
 ) -> Result<String, ApiError> {
     let requester = RequestTeam(caller.team.clone());
+    // Offered to this caller: an operator's template, or its team's own
+    // (or one shared with it), never another team's of the same name.
     let offered = |nodes: &[crate::model::NodeInfo], name: &str| {
         requester
-            .resolve_template(name, |n| nodes.iter().any(|node| node.offers(n)))
-            .filter(|resolved| nodes.iter().any(|node| node.offers(resolved)))
+            .resolve_template(name, |n| {
+                nodes.iter().any(|node| node.offers_to(n, &requester))
+            })
+            .filter(|resolved| {
+                nodes
+                    .iter()
+                    .any(|node| node.offers_to(resolved, &requester))
+            })
     };
     let nodes = control.store.nodes().await.map_err(unavailable)?;
-    let image = match source {
+    let recipe = match source {
         Source::Snapshot(name) | Source::Image(name) if offered(&nodes, name).is_some() => {
             return Ok(name.clone())
         }
-        Source::Snapshot(reference) | Source::Image(reference) => reference.clone(),
+        Source::Snapshot(reference) | Source::Image(reference) => {
+            dt::Recipe::Image(reference.clone())
+        }
         Source::Built(id) => {
             let dockerfile = IMAGES
                 .lock()
                 .get(id)
                 .map(|(d, _)| d.clone())
                 .ok_or_else(|| ApiError::new(404, format!("image {id} not found")))?;
-            dt::only_from(&dockerfile)?
+            dt::recipe(&dockerfile)?
         }
-        Source::Dockerfile(dockerfile) => dt::only_from(dockerfile)?,
+        Source::Dockerfile(dockerfile) => dt::recipe(dockerfile)?,
     };
-    let name = dt::image_template_name(&image);
+    // `FROM <a template>` with nothing after it is that template.
+    if let dt::Recipe::Image(image) = &recipe {
+        if offered(&nodes, image).is_some() {
+            return Ok(image.clone());
+        }
+    }
+    let name = recipe.template_name(caller.team.as_ref().map(crate::ownership::TeamId::as_str));
     if offered(&nodes, &name).is_some() {
         return Ok(name);
     }
+    let what = match &recipe {
+        dt::Recipe::Image(image) => image.clone(),
+        dt::Recipe::Steps { image, .. } => format!("the Dockerfile on {image}"),
+    };
     if !caller.may_build {
         return Err(ApiError::new(
             403,
             format!(
-                "no template {image}, and building one needs the `templates` scope as well as \
-                 `sandboxes`"
+                "no template for {what}, and building one needs the `templates` scope as well \
+                 as `sandboxes`"
             ),
         ));
     }
     let full = requester
         .build_template_name(&name)
         .ok_or_else(|| ApiError::new(403, "that template name is reserved"))?;
-    build_on_nodes(control, &nodes, &full, &image).await?;
     let deadline = tokio::time::Instant::now() + BUILD_WAIT;
+    match &recipe {
+        dt::Recipe::Image(image) => build_on_nodes(control, &nodes, &full, image).await?,
+        dt::Recipe::Steps { image, steps } => {
+            // Steps start from a template of that name, if the caller has one
+            // (`FROM base`), and otherwise from the image.
+            let base = offered(&nodes, image);
+            build_steps_on_a_node(control, caller, &nodes, &full, image, base, steps, deadline)
+                .await?;
+        }
+    }
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Built: offered once the node's next heartbeat lists it.
         let nodes = control.store.nodes().await.map_err(unavailable)?;
         if offered(&nodes, &name).is_some() {
             return Ok(name);
         }
-        if let Some(error) = build_failed(control, &nodes, &full).await {
-            return Err(ApiError::new(400, format!("building {image}: {error}")));
+        if matches!(recipe, dt::Recipe::Image(_)) {
+            if let Some(error) = build_failed(control, &nodes, &full).await {
+                return Err(ApiError::new(400, format!("building {what}: {error}")));
+            }
         }
         if tokio::time::Instant::now() > deadline {
             return Err(ApiError::new(
                 504,
                 format!(
-                    "building {image} took longer than {} minutes",
+                    "building {what} took longer than {} minutes",
                     BUILD_WAIT.as_secs() / 60
                 ),
             ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// One call to a node's build API, as the caller's team: its status and
+/// JSON answer.
+async fn build_call(
+    control: &ControlPlane,
+    caller: &Caller,
+    node: &crate::model::NodeInfo,
+    method: reqwest::Method,
+    segments: &[&str],
+    body: Option<Value>,
+) -> Result<(u16, Value), ApiError> {
+    let url = super::node_url(&node.api, segments).map_err(|e| ApiError::new(502, e))?;
+    let mut request = control
+        .http
+        .request(method, url)
+        .timeout(Duration::from_secs(60));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    if let Some(team) = &caller.team {
+        request = request.header(crate::ownership::TEAM_HEADER, team.as_str());
+    }
+    if let Some(token) = &control.config.cluster_token {
+        request = request.header(CLUSTER_TOKEN_HEADER, token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| ApiError::new(502, format!("{}: {e}", node.id)))?;
+    let status = response.status().as_u16();
+    Ok((status, response.json().await.unwrap_or(Value::Null)))
+}
+
+/// Build the template `full` from `image` (or the template `base`) and
+/// `steps`, through one node's E2B build API, and wait for the build to end.
+/// The node is one that has `base`, or else the template's build node, as
+/// for an E2B build.
+#[allow(clippy::too_many_arguments)]
+async fn build_steps_on_a_node(
+    control: &ControlPlane,
+    caller: &Caller,
+    nodes: &[crate::model::NodeInfo],
+    full: &str,
+    image: &str,
+    base: Option<String>,
+    steps: &[Value],
+    deadline: tokio::time::Instant,
+) -> Result<(), ApiError> {
+    let node = match base
+        .as_deref()
+        .and_then(|base| nodes.iter().find(|node| node.offers(base)))
+    {
+        Some(node) => node.clone(),
+        None => super::builder(control, full)
+            .await
+            .map_err(|(status, message)| ApiError::new(status.as_u16(), message))?,
+    };
+    let refused = |what: &str, status: u16, answer: &Value| {
+        let message = answer["message"].as_str().unwrap_or("no reason given");
+        ApiError::new(
+            if status == 501 { 502 } else { status.max(400) },
+            format!("{} would not {what}: {message}", node.id),
+        )
+    };
+    let (status, made) = build_call(
+        control,
+        caller,
+        &node,
+        reqwest::Method::POST,
+        &["v3", "templates"],
+        Some(json!({ "name": full })),
+    )
+    .await?;
+    if status != 202 {
+        return Err(refused("start a build", status, &made));
+    }
+    let (Some(template), Some(build)) = (made["templateID"].as_str(), made["buildID"].as_str())
+    else {
+        return Err(ApiError::new(
+            502,
+            format!("{}: no build was made", node.id),
+        ));
+    };
+    let start = match &base {
+        Some(base) => json!({ "fromTemplate": base, "steps": steps }),
+        None => json!({ "fromImage": image, "steps": steps }),
+    };
+    let (status, answer) = build_call(
+        control,
+        caller,
+        &node,
+        reqwest::Method::POST,
+        &["v2", "templates", template, "builds", build],
+        Some(start),
+    )
+    .await?;
+    if status != 202 {
+        return Err(refused("run the build", status, &answer));
+    }
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (status, answer) = build_call(
+            control,
+            caller,
+            &node,
+            reqwest::Method::GET,
+            &["templates", template, "builds", build, "status"],
+            None,
+        )
+        .await?;
+        if status != 200 {
+            return Err(refused("report the build", status, &answer));
+        }
+        match answer["status"].as_str() {
+            Some("ready") => return Ok(()),
+            Some("error") => {
+                let reason = &answer["reason"];
+                return Err(ApiError::new(
+                    400,
+                    format!(
+                        "building the Dockerfile, step {}: {}",
+                        reason["step"].as_str().unwrap_or("?"),
+                        reason["message"].as_str().unwrap_or("failed")
+                    ),
+                ));
+            }
+            _ if tokio::time::Instant::now() > deadline => {
+                return Err(ApiError::new(
+                    504,
+                    format!(
+                        "building the Dockerfile took longer than {} minutes",
+                        BUILD_WAIT.as_secs() / 60
+                    ),
+                ))
+            }
+            _ => {}
         }
     }
 }
@@ -816,6 +987,10 @@ async fn image_create_v2(body: Bytes) -> Response {
             "give a dockerfile or a registry source",
         ));
     };
+    // Refused now, rather than when a create first builds it.
+    if let Err(e) = dt::recipe(&dockerfile) {
+        return v2_error(&e);
+    }
     let id = dt::image_id(&dockerfile);
     {
         let mut images = IMAGES.lock();

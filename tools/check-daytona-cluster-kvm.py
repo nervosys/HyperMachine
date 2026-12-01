@@ -24,6 +24,14 @@ calls the official `daytona` SDK makes: the key goes in as
    built.
 7. A request with no key is 401; deleted sandboxes are gone from the
    Daytona API and from the cluster's store.
+8. Green's key holds `templates` too: a Dockerfile of more than FROM (ENV,
+   WORKDIR, RUN on the base template) is built on the node as green's own
+   template, and its sandbox holds what the RUN made, with the ENV and the
+   WORKDIR; the same Dockerfile registered as a 2.x image is the same
+   template, not built again; red, which may not build, cannot use it
+   either; a Dockerfile that needs a build context is refused at once.
+   The node's `--guest-kit` is an empty directory: a build on a template
+   pulls nothing.
 
 Writes report.json and each service's log into --output.
 """
@@ -62,7 +70,7 @@ def main():
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
     # Keys made here, never written into the repository.
-    keys = {k: secrets.token_hex(16) for k in ["red", "blue", "admin", "token"]}
+    keys = {k: secrets.token_hex(16) for k in ["red", "blue", "green", "admin", "token"]}
     processes, handles = [], []
     ports = set()
     while len(ports) < 5:
@@ -143,13 +151,16 @@ def main():
             namespace = "daytona-" + secrets.token_hex(8)
             expiry = int(time.time()) + 3600
             policy = [{"sha256": hashlib.sha256(keys[k].encode()).hexdigest(), "expires_at": expiry,
-                       "scopes": ["sandboxes"], "principal_id": f"{k}-a", "team_id": k}
-                      for k in ["red", "blue"]]
+                       "scopes": scopes, "principal_id": f"{k}-a", "team_id": k}
+                      for k, scopes in [("red", ["sandboxes"]), ("blue", ["sandboxes"]),
+                                        ("green", ["sandboxes", "templates"])]]
             policies = directory / "keys.json"
+            kit = directory / "kit"
+            kit.mkdir()
             policies.write_text(json.dumps(policy))
             start("node", [str(args.daemon), "--port", str(node_port), "--proxy-port", str(node_proxy),
                            "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "6",
-                           "--snapshot-store", str(directory / "snapshots"),
+                           "--snapshot-store", str(directory / "snapshots"), "--guest-kit", str(kit),
                            "--cluster-store", store, "--cluster-namespace", namespace, "--node-id", "daytona-node",
                            "--advertise-api", f"http://127.0.0.1:{node_port}",
                            "--advertise-proxy", f"127.0.0.1:{node_proxy}"],
@@ -259,6 +270,37 @@ def main():
                 assert status == 403 and "templates" in value["message"], (status, value)
                 return {}
             case("without the templates scope, nothing is built", needs_templates)
+
+            def green_builds():
+                dockerfile = "FROM base\nENV HM_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
+                started = time.monotonic()
+                one = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}},
+                         key="green", timeout=900)
+                first = time.monotonic() - started
+                assert one["state"] == "started" and one["organizationId"] == "green", one
+                tb = f"{one['toolboxProxyUrl']}/{one['id']}"
+                r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$HM_DT"; pwd'},
+                       key="green")
+                assert r["exitCode"] == 0 and r["result"].split() == ["made", "built", "/srv"], r
+                image = ok("POST", "/api/v2/images", {"dockerfile": dockerfile}, key="green")
+                two = ok("POST", "/api/v2/sandboxes", {"image": image["id"]}, key="green", timeout=900)
+                p = ok("POST", f"/api/v2/toolbox/{two['id']}/processes?waitMs=60000&logs=text",
+                       {"kind": "exec", "shellCommand": "cat /srv/made.txt"}, key="green")
+                assert p["exitCode"] == 0 and p["logs"]["frames"][0]["data"] == "made\n", p
+                node_log = (args.output / "node.log").read_text(errors="replace")
+                builds = sum(1 for line in node_log.splitlines() if "built by steps" in line)
+                assert builds == 1, f"{builds} step builds, not 1"
+                # The template is green's: red, which may not build, gets no use of it.
+                status, value = request("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}})
+                assert status == 403, (status, value)
+                status, value = request("POST", "/api/sandbox",
+                                        {"buildInfo": {"dockerfileContent": "FROM base\nCOPY . /app\n"}},
+                                        key="green")
+                assert status == 501, (status, value)
+                ok("DELETE", f"/api/sandbox/{one['id']}", key="green")
+                ok("DELETE", f"/api/v2/sandboxes/{two['id']}", key="green")
+                return {"first_create_seconds": round(first, 1)}
+            case("green builds a Dockerfile of more than FROM, once, as its own template", green_builds)
 
             def ends():
                 status, _ = request("GET", "/api/sandbox", key=None)

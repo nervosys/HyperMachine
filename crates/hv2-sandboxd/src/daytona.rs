@@ -177,26 +177,60 @@ fn guest(state: &AppState, id: &str) -> Result<(Arc<AgentVM>, ActivityGuard), Ap
     Err(not_found(id))
 }
 
+/// Whether this node has a template of `name`: one built from an image, or
+/// a snapshot (a build's, or `hm build`'s).
+fn has_template(state: &AppState, name: &str) -> bool {
+    state.initrds.read().contains_key(name) || crate::snapshots::lookup(state, name).is_some()
+}
+
+/// One build at a time per recipe: a second create of the same Dockerfile
+/// waits for the first's build and uses it.
+static RECIPE_BUILDS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// The template a Daytona source names, built here if it has to be.
 async fn template_for(state: &Arc<AppState>, source: &Source) -> Result<String, ApiError> {
-    let image = match source {
+    let recipe = match source {
         // A name this node has a template for is that template, whether
         // given as a 0.x snapshot or a 2.x image.
-        Source::Snapshot(name) | Source::Image(name) if state.initrds.read().contains_key(name) => {
+        Source::Snapshot(name) | Source::Image(name) if has_template(state, name) => {
             return Ok(name.clone())
         }
-        Source::Snapshot(reference) | Source::Image(reference) => reference.clone(),
+        Source::Snapshot(reference) | Source::Image(reference) => {
+            dt::Recipe::Image(reference.clone())
+        }
         Source::Built(id) => {
             let dockerfile = IMAGES
                 .lock()
                 .get(id)
                 .map(|(d, _)| d.clone())
                 .ok_or_else(|| ApiError::new(404, format!("image {id} not found")))?;
-            dt::only_from(&dockerfile)?
+            dt::recipe(&dockerfile)?
         }
-        Source::Dockerfile(dockerfile) => dt::only_from(dockerfile)?,
+        Source::Dockerfile(dockerfile) => dt::recipe(dockerfile)?,
     };
-    image_template(state, &image).await
+    let (image, steps) = match recipe {
+        dt::Recipe::Image(image) if has_template(state, &image) => return Ok(image),
+        dt::Recipe::Image(image) => return image_template(state, &image).await,
+        dt::Recipe::Steps {
+            ref image,
+            ref steps,
+        } => (image.clone(), steps.clone()),
+    };
+    let name = recipe.template_name(None);
+    let lock = Arc::clone(RECIPE_BUILDS.lock().entry(name.clone()).or_default());
+    let _building = lock.lock().await;
+    if has_template(state, &name) {
+        return Ok(name);
+    }
+    // The steps start from a template of that name if there is one (`FROM
+    // base`), and otherwise from the image's own template, so a second
+    // recipe on one image pulls it once.
+    let from_template = has_template(state, &image);
+    crate::builds::build_steps(state, &name, &image, from_template, steps)
+        .await
+        .map_err(|error| ApiError::new(400, format!("building the Dockerfile: {error}")))?;
+    Ok(name)
 }
 
 /// The template built from `image`, building it if this node has none.
@@ -599,6 +633,10 @@ async fn image_create_v2(body: axum::body::Bytes) -> Response {
             "give a dockerfile or a registry source",
         ));
     };
+    // Refused now, rather than when a create first builds it.
+    if let Err(e) = dt::recipe(&dockerfile) {
+        return v2_error(&e);
+    }
     let id = dt::image_id(&dockerfile);
     {
         let mut images = IMAGES.lock();

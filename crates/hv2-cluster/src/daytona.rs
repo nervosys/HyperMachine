@@ -373,30 +373,67 @@ pub fn base_url(headers: &axum::http::HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
-/// The image a Dockerfile of a single `FROM` names.
+/// What a Dockerfile asks to be built.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Recipe {
+    /// Only a `FROM`: the image, as it is.
+    Image(String),
+    /// A `FROM` and steps: the node build API's `fromImage` and `steps`.
+    Steps { image: String, steps: Vec<Value> },
+}
+
+impl Recipe {
+    /// The template it is built into: [`image_template_name`] of the image,
+    /// or of the owner, the image and its steps, so one recipe is built once
+    /// per owner. A build by steps is a snapshot its team owns, so two teams'
+    /// builds of one Dockerfile must not share a name; `owner` is the team
+    /// (`None` for an operator, and on a node used alone).
+    #[must_use]
+    pub fn template_name(&self, owner: Option<&str>) -> String {
+        match self {
+            Self::Image(image) => image_template_name(image),
+            Self::Steps { image, steps } => image_template_name(&format!(
+                "{}\n{image}\n{}",
+                owner.unwrap_or_default(),
+                Value::Array(steps.clone())
+            )),
+        }
+    }
+}
+
+/// What a Dockerfile asks to be built, read by the same parser as
+/// `hm build` (`hv2_dockerfile`).
 ///
 /// # Errors
 ///
-/// 501 for a Dockerfile with more than `FROM`, 400 for one with none.
-pub fn only_from(dockerfile: &str) -> Result<String, ApiError> {
-    let mut from = None;
-    for line in dockerfile
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let mut words = line.split_whitespace();
-        let keyword = words.next().unwrap_or_default();
-        if keyword.eq_ignore_ascii_case("FROM") && from.is_none() {
-            from = words.find(|w| !w.starts_with("--")).map(str::to_string);
-            continue;
-        }
+/// 400 for a Dockerfile the parser refuses; 501 for what a build with no
+/// local files cannot do: several stages, and a `COPY` or `ADD` of local
+/// files.
+pub fn recipe(dockerfile: &str) -> Result<Recipe, ApiError> {
+    let mut stages = hv2_dockerfile::parse_stages(dockerfile, &BTreeMap::new())
+        .map_err(|e| ApiError::new(400, format!("Dockerfile: {e}")))?;
+    if stages.len() != 1 {
         return Err(ApiError::new(
             501,
-            "a Dockerfile with more than FROM is not supported yet: use a registry image,              or build a template (`hm build`) and name it as the snapshot",
+            "a multi-stage Dockerfile is not supported here: build it with `hm build` and \
+             name the template as the snapshot",
         ));
     }
-    from.ok_or_else(|| ApiError::new(400, "the Dockerfile has no FROM"))
+    let plan = stages.remove(0);
+    if plan.copies_from_context() || plan.steps.iter().any(|s| s.from_stage.is_some()) {
+        return Err(ApiError::new(
+            501,
+            "COPY and ADD of local files need a build context, which is not supported: use \
+             RUN to fetch what the image needs, or build it with `hm build`",
+        ));
+    }
+    if plan.steps.is_empty() {
+        return Ok(Recipe::Image(plan.image));
+    }
+    Ok(Recipe::Steps {
+        image: plan.image,
+        steps: plan.steps.iter().map(|s| s.to_json(None)).collect(),
+    })
 }
 
 /// The template a registry image is built into: `daytona-` and 16 hex
@@ -867,35 +904,47 @@ mod tests {
     }
 
     #[test]
-    fn a_dockerfile_of_one_from_names_its_image() {
+    fn a_dockerfile_reads_as_an_image_or_as_steps() {
         assert_eq!(
-            only_from(
-                "# c
-FROM python:3.12-slim
-"
-            )
-            .unwrap(),
-            "python:3.12-slim"
+            recipe("# c\nFROM python:3.12-slim\n").unwrap(),
+            Recipe::Image("python:3.12-slim".into())
         );
+        let Recipe::Steps { image, steps } =
+            recipe("FROM alpine:3\nENV A=b\nRUN apk add --no-cache curl\nWORKDIR /w\n").unwrap()
+        else {
+            panic!("steps expected");
+        };
+        assert_eq!(image, "alpine:3");
+        let kinds: Vec<&str> = steps.iter().map(|s| s["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["ENV", "RUN", "WORKDIR"]);
+        assert!(steps.iter().all(|s| s.get("filesHash").is_none()));
+        // What needs a build context, or several stages, is refused by name.
+        assert_eq!(recipe("FROM a\nCOPY . /app\n").unwrap_err().status, 501);
         assert_eq!(
-            only_from(
-                "FROM --platform=linux/amd64 alpine:3
-"
-            )
-            .unwrap(),
-            "alpine:3"
-        );
-        assert_eq!(
-            only_from(
-                "FROM a
-RUN x
-"
-            )
-            .unwrap_err()
-            .status,
+            recipe("FROM a AS b\nRUN x\nFROM c\nCOPY --from=b /x /x\n")
+                .unwrap_err()
+                .status,
             501
         );
-        assert_eq!(only_from("").unwrap_err().status, 400);
+        assert_eq!(recipe("").unwrap_err().status, 400);
+        // A recipe's template differs from its bare image's, and by its steps.
+        let plain = recipe("FROM alpine:3\n").unwrap().template_name(None);
+        let one = recipe("FROM alpine:3\nRUN true\n")
+            .unwrap()
+            .template_name(None);
+        let other = recipe("FROM alpine:3\nRUN false\n")
+            .unwrap()
+            .template_name(None);
+        assert_eq!(plain, image_template_name("alpine:3"));
+        assert!(plain != one && one != other && one.starts_with("daytona-"));
+        // Per owner: two teams' builds of one Dockerfile are two templates.
+        let steps = recipe("FROM alpine:3\nRUN true\n").unwrap();
+        assert_ne!(
+            steps.template_name(Some("red")),
+            steps.template_name(Some("green"))
+        );
+        let image = recipe("FROM alpine:3\n").unwrap();
+        assert_eq!(image.template_name(Some("red")), image.template_name(None));
         let name = image_template_name("alpine:3");
         assert!(name.starts_with("daytona-") && name.len() == 24, "{name}");
         assert_eq!(name, image_template_name("alpine:3"));

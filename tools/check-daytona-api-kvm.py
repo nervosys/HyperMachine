@@ -24,6 +24,12 @@ it needs no SDK installed. Checks:
 8. A request made for a team (the control plane's team header) never
    reaches the main API, and the toolbox reads another team's sandbox as
    absent.
+9. A Dockerfile of more than FROM (ENV, WORKDIR, RUN on the base template)
+   is built into a template whose sandboxes hold what the RUN made, with the
+   ENV and the WORKDIR; the same Dockerfile registered as a 2.x image is the
+   same template, not built again; and what needs a build context, or does
+   not parse, is refused before anything is built. The daemon's
+   `--guest-kit` is an empty directory: a build on a template pulls nothing.
 
 Writes report.json and the daemon's log into --output.
 """
@@ -133,10 +139,12 @@ def main():
     api, proxy = port(), port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
+    kit = work / "kit"
+    kit.mkdir()
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(proxy),
          "--snapshot-store", str(work / "store"), "--node-id", "daytona",
-         "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "4"],
+         "--guest-kit", str(kit), "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "6"],
         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, raw=None, content_type="application/json", timeout=180):
@@ -348,6 +356,36 @@ def main():
             assert err["source"] == "hypermachine" and "code" in err, err
             return {}
         case("2.x files, and errors in 2.x's envelope", files_v2)
+
+        def dockerfile_builds():
+            dockerfile = "FROM base\nENV HM_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
+            started = time.monotonic()
+            one = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}}, timeout=900)
+            first = time.monotonic() - started
+            assert one["state"] == "started", one
+            tb = f"{one['toolboxProxyUrl']}/{one['id']}"
+            r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$HM_DT"; pwd'})
+            assert r["exitCode"] == 0 and r["result"].split() == ["made", "built", "/srv"], r
+            # 2.x: the same Dockerfile, registered as an image, is the same template.
+            image = ok("POST", "/api/v2/images", {"dockerfile": dockerfile})
+            started = time.monotonic()
+            two = ok("POST", "/api/v2/sandboxes", {"image": image["id"]}, timeout=900)
+            second = time.monotonic() - started
+            p = ok("POST", f"/api/v2/toolbox/{two['id']}/processes?waitMs=60000&logs=text",
+                   {"kind": "exec", "shellCommand": "cat /srv/made.txt"})
+            assert p["exitCode"] == 0 and p["logs"]["frames"][0]["data"] == "made\n", p
+            builds = sum(1 for line in (args.output / "daemon.log").read_text(errors="replace").splitlines()
+                         if "built by steps" in line)
+            assert builds == 1, f"{builds} step builds, not 1"
+            # Refused by name, before anything is built.
+            for bad, want in [("FROM base\nCOPY . /app\n", 501), ("FROM base\nFROBNICATE x\n", 400)]:
+                err = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": bad}}, want=want)
+                assert err["statusCode"] == want, err
+            ok("POST", "/api/v2/images", {"dockerfile": "FROM base\nCOPY . /app\n"}, want=501)
+            ok("DELETE", f"/api/sandbox/{one['id']}")
+            ok("DELETE", f"/api/v2/sandboxes/{two['id']}")
+            return {"first_create_seconds": round(first, 1), "second_create_seconds": round(second, 1)}
+        case("a Dockerfile of more than FROM is built once, and used by both protocols", dockerfile_builds)
 
         def deleted():
             gone = ok("DELETE", f"/api/sandbox/{s['id']}")
