@@ -584,6 +584,9 @@ struct FilesystemPlan {
     /// changes ([`FilesystemPolicy::Layered`]): mounted on `new_root`, an
     /// empty directory, in place of binding it onto itself.
     overlay: Option<CString>,
+    /// A `/dev` of the sandbox's own, made before the binds: see
+    /// [`mount_devices`].
+    devices: Option<DevicePlan>,
     /// Binds to place inside it, in the order the caller gave: the
     /// read-only ones, then the writable ones.
     binds: Vec<BindMount>,
@@ -688,6 +691,10 @@ fn pivot_into(plan: &FilesystemPlan) -> std::io::Result<()> {
     };
     if mounted != 0 {
         return Err(std::io::Error::last_os_error());
+    }
+
+    if let Some(devices) = &plan.devices {
+        mount_devices(devices)?;
     }
 
     for bind in &plan.binds {
@@ -808,6 +815,7 @@ fn run_filesystem_probe(root: &Path, outside: &Path, read_only: &Path) -> std::i
     let plan = FilesystemPlan {
         new_root: path_to_cstring(root)?,
         overlay: None,
+        devices: None,
         // The read-only bind is rehearsed too, because `FilesystemPolicy`
         // offers it and a host that can pivot but cannot make a subtree
         // read-only would enforce only half of what the control promises.
@@ -1115,6 +1123,7 @@ fn plan_filesystem(
     Ok(FilesystemPlan {
         new_root: cstring_or_invalid(root)?,
         overlay: None,
+        devices: None,
         binds,
         masks: plan_masks(denied, Some(root), &mounted)?,
         working_dir: working_dir.map(cstring_or_invalid).transpose()?,
@@ -1200,6 +1209,14 @@ fn plan_layered(
             )));
         }
         let relative = inside_path(&bind.inside)?;
+        // The sandbox's /dev is a filesystem of its own, mounted first; a
+        // mount point made in the changes would be under it, and hidden.
+        if relative.starts_with("dev") {
+            return Err(invalid(format!(
+                "nothing is mounted under /dev, which is the sandbox's own: {}",
+                bind.inside.display()
+            )));
+        }
         make_mount_point(layers, &relative, metadata.is_dir())?;
         binds.push(BindMount {
             source: cstring_or_invalid(&bind.host)?,
@@ -1212,6 +1229,8 @@ fn plan_layered(
             make_mount_point(layers, Path::new(name), true)?;
         }
     }
+    make_mount_point(layers, Path::new("dev"), true)?;
+    let devices = DevicePlan::under(root)?;
 
     let mut options = format!(
         "lowerdir={},upperdir={},workdir={}",
@@ -1230,6 +1249,7 @@ fn plan_layered(
         overlay: Some(CString::new(options).map_err(|_| {
             invalid("the layered root's directories must not contain a NUL byte".to_string())
         })?),
+        devices: Some(devices),
         binds,
         masks: Vec::new(),
         working_dir: working_dir.map(cstring_or_invalid).transpose()?,
@@ -1240,6 +1260,123 @@ fn plan_layered(
             .then(|| cstring_or_invalid(&root.join("sys")))
             .transpose()?,
     })
+}
+
+/// The host's device nodes a sandbox's `/dev` borrows: the harmless ones a
+/// program expects, and no disk, no `/dev/kvm`, nothing else of the host.
+const BORROWED_DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "tty"];
+
+/// A `/dev` of the sandbox's own, as an OCI runtime makes one: a small
+/// tmpfs, the host's [`BORROWED_DEVICES`] bound onto files in it, a
+/// private devpts for terminals, a tmpfs `/dev/shm`, and the usual links.
+///
+/// A tmpfs a user namespace mounts is `nodev`: a node made in it opens
+/// nothing. A bind of a host node keeps the host mount's flags, which is why
+/// the nodes are borrowed and not made.
+struct DevicePlan {
+    dev: CString,
+    /// Host node, and the file in `dev` it is bound onto.
+    nodes: Vec<(CString, CString)>,
+    pts: CString,
+    shm: CString,
+    /// Link target, and the link.
+    links: Vec<(CString, CString)>,
+}
+
+impl DevicePlan {
+    fn under(root: &Path) -> Result<Self, SandboxError> {
+        let dev = root.join("dev");
+        let mut nodes = Vec::new();
+        for name in BORROWED_DEVICES {
+            let host = Path::new("/dev").join(name);
+            if host.exists() {
+                nodes.push((
+                    cstring_or_invalid(&host)?,
+                    cstring_or_invalid(&dev.join(name))?,
+                ));
+            }
+        }
+        let mut links = Vec::new();
+        for (target, name) in [
+            ("pts/ptmx", "ptmx"),
+            ("/proc/self/fd", "fd"),
+            ("/proc/self/fd/0", "stdin"),
+            ("/proc/self/fd/1", "stdout"),
+            ("/proc/self/fd/2", "stderr"),
+        ] {
+            links.push((
+                cstring_or_invalid(Path::new(target))?,
+                cstring_or_invalid(&dev.join(name))?,
+            ));
+        }
+        Ok(Self {
+            pts: cstring_or_invalid(&dev.join("pts"))?,
+            shm: cstring_or_invalid(&dev.join("shm"))?,
+            dev: cstring_or_invalid(&dev)?,
+            nodes,
+            links,
+        })
+    }
+}
+
+/// Mount `plan`'s `/dev`. Async-signal-safe: syscalls on prepared strings.
+fn mount_devices(plan: &DevicePlan) -> std::io::Result<()> {
+    let check = |rc: libc::c_int| {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    };
+    // SAFETY: every pointer is a NUL-terminated string owned by `plan` or a
+    // literal, and outlives its call.
+    unsafe {
+        check(libc::mount(
+            c"tmpfs".as_ptr(),
+            plan.dev.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            c"mode=755,size=64k".as_ptr().cast(),
+        ))?;
+        for (host, target) in &plan.nodes {
+            let fd = libc::open(
+                target.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
+                0o666,
+            );
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fd);
+            check(libc::mount(
+                host.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            ))?;
+        }
+        check(libc::mkdir(plan.pts.as_ptr(), 0o755))?;
+        check(libc::mount(
+            c"devpts".as_ptr(),
+            plan.pts.as_ptr(),
+            c"devpts".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            c"newinstance,ptmxmode=0666,mode=0620".as_ptr().cast(),
+        ))?;
+        check(libc::mkdir(plan.shm.as_ptr(), 0o755))?;
+        check(libc::mount(
+            c"tmpfs".as_ptr(),
+            plan.shm.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=1777".as_ptr().cast(),
+        ))?;
+        for (target, link) in &plan.links {
+            check(libc::symlink(target.as_ptr(), link.as_ptr()))?;
+        }
+    }
+    Ok(())
 }
 
 /// `inside`, an absolute path in a layered root, as a relative path of plain

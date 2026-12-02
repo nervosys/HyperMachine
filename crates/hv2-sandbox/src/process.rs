@@ -791,6 +791,32 @@ mod tests {
         );
     }
 
+    /// A layered root's `/dev` is its own: the harmless nodes, working, a
+    /// terminal to be had, and none of the host's disks or devices.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layered_root_has_a_dev_of_its_own() {
+        let sandbox = ProcessSandbox::new();
+        let dirs = LayeredDirs::new("dev");
+        let Some(spec) = layered(&sandbox, &dirs) else {
+            return;
+        };
+        let script = "ls /dev | tr '\\n' ' '; echo; \
+                      echo gone > /dev/null && head -c 16 /dev/urandom | wc -c && \
+                      exec 3<>/dev/ptmx && ls /dev/pts | tr '\\n' ' ' && echo && \
+                      echo shared > /dev/shm/x && cat /dev/shm/x";
+        let out = sandbox
+            .run(&SandboxCommand::new("/bin/sh").args(["-c", script]), &spec)
+            .expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero \n\
+             16\n0 ptmx \nshared\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// A workload that leaves a link in its changes where a mount point will
     /// be made next time cannot have the host make it somewhere else.
     #[cfg(target_os = "linux")]

@@ -120,8 +120,12 @@ Ranked by what an RL team choosing between the two would hit first:
    workload in an image shared read-only under a directory of its own
    changes (`FilesystemPolicy::Layered`: overlayfs, mounted by an
    unprivileged user inside the workload's user namespace), which a second
-   run over the same directories finds as the first left it. Next: a
-   launcher that starts the agent that way, and `hv2-sandboxd --backend`.
+   run over the same directories finds as the first left it, with a `/dev`
+   of its own. And `ProcessGuest` starts the agent that way, as PID 1 of
+   its namespaces with no capabilities, and reaches it over its socket;
+   stopped and started again, the sandbox keeps its files and not its
+   processes. Run as an unprivileged user, no KVM. Next: `hv2-sandboxd
+   --backend process`, so the E2B and Daytona APIs drive it.
 3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
    the control plane finds them, drain on SIGTERM and reload; a shared image
    cache across nodes.

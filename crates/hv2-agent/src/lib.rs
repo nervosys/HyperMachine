@@ -62,6 +62,8 @@ pub mod perception;
 pub mod permissions;
 pub mod planning;
 pub mod policies;
+#[cfg(target_os = "linux")]
+pub mod process_guest;
 pub mod reasoning;
 pub mod runtime;
 pub mod sandbox;

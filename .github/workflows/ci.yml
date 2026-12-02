@@ -248,6 +248,19 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' agent.log)" -eq 2
 
+            - name: The guest agent in a sandbox of namespaces, no VM and no root
+              shell: bash
+              run: |
+                  cargo build -p hv2-guest-agent --bin hv2-guest-agentd
+                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
+                  cargo test -p hv2-agent --test process_guest -- --nocapture 2>&1 | tee guest.log
+                  test "${PIPESTATUS[0]}" -eq 0
+                  if grep -n 'skipping:' guest.log; then
+                      echo "::error::the process-guest test skipped on a host that grants user namespaces"
+                      exit 1
+                  fi
+                  test "$(grep -c '^test .* ok$' guest.log)" -eq 2
+
     fips:
         name: FIPS Build (AWS-LC validated module)
         runs-on: ubuntu-latest

@@ -313,7 +313,10 @@ pub enum FilesystemPolicy {
     /// What the workload writes, and what it deletes, lands in `changes`, so
     /// the image is never altered and the changes outlive the run: a sandbox
     /// started again over the same three directories finds its files as it
-    /// left them. Nothing else of the host is visible but `binds`.
+    /// left them. Nothing else of the host is visible but `binds`, and a
+    /// `/dev` of the sandbox's own: a small tmpfs holding the host's `null`,
+    /// `zero`, `full`, `random`, `urandom` and `tty`, a private devpts for
+    /// terminals, and a `/dev/shm`. No disk, no `/dev/kvm`, nothing else.
     ///
     /// With this policy [`SandboxSpec::grants`] must be empty and
     /// [`SandboxSpec::confine_paths`] unset: a workload with a root of its own
