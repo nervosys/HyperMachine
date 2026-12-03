@@ -199,6 +199,9 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
+            - name: Install protoc
+              run: python3 tools/ci-install-protoc.py
+
             - name: Allow unprivileged user namespaces
               run: |
                   if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -260,6 +263,18 @@ jobs:
                       exit 1
                   fi
                   test "$(grep -c '^test .* ok$' guest.log)" -eq 2
+
+            - name: hv2-sandboxd --backend process (E2B and Daytona, no VM and no root)
+              shell: bash
+              run: |
+                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
+                  cargo test -p hv2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
+                  test "${PIPESTATUS[0]}" -eq 0
+                  if grep -n 'skipping:' sandboxd.log; then
+                      echo "::error::the process-backend test skipped on a host that grants user namespaces"
+                      exit 1
+                  fi
+                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 2
 
     fips:
         name: FIPS Build (AWS-LC validated module)

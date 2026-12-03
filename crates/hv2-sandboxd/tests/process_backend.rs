@@ -1,0 +1,491 @@
+//! End-to-end tests for `hv2-sandboxd --backend process`: E2B and Daytona
+//! 0.x/2.x APIs driving real sandboxes in Linux namespaces and overlayfs, with
+//! no VM, no KVM, no kernel, no initrd and no root.
+//!
+//! Needs `hv2-guest-agentd`: `HV2_GUEST_AGENTD` names it (CI builds it first).
+//! Without it, or on a host that cannot enforce the namespaces, this prints
+//! `skipping:` and passes, so CI's containment job fails on that line.
+#![cfg(target_os = "linux")]
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
+use serde_json::{json, Value};
+
+struct Scratch {
+    base: PathBuf,
+    image: PathBuf,
+    process_dir: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir().join(format!("hv2-sd-proc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let image = base.join("image");
+        let process_dir = base.join("process");
+        std::fs::create_dir_all(image.join("etc")).expect("image/etc");
+        std::fs::create_dir_all(image.join("root")).expect("image/root");
+        std::fs::create_dir_all(image.join("tmp")).expect("image/tmp");
+        std::fs::create_dir_all(&process_dir).expect("process_dir");
+        for (link, target) in [
+            ("bin", "usr/bin"),
+            ("sbin", "usr/sbin"),
+            ("lib", "usr/lib"),
+            ("lib64", "usr/lib64"),
+        ] {
+            std::os::unix::fs::symlink(target, image.join(link)).expect("symlink");
+        }
+        std::fs::write(image.join("etc/hostname"), "image\n").expect("hostname");
+        Self {
+            base,
+            image,
+            process_dir,
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&self.base)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+struct Daemon {
+    child: Child,
+    base_url: String,
+    log_path: PathBuf,
+}
+
+impl Daemon {
+    async fn start(scratch: &Scratch, agent: &Path) -> Self {
+        let api_port = free_port();
+        let proxy_port = free_port();
+        let log_path = scratch.base.join("daemon.log");
+        let log_file = std::fs::File::create(&log_path).expect("log file");
+        let log_err = log_file.try_clone().expect("clone log file");
+
+        let child = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+            .env_remove("HV2_KERNEL")
+            .env_remove("HV2_INITRD")
+            .env_remove("HV2_CLUSTER_TOKEN")
+            .args([
+                "--backend",
+                "process",
+                "--rootfs",
+                scratch.image.to_str().expect("utf-8 image path"),
+                "--guest-agent",
+                agent.to_str().expect("utf-8 agent path"),
+                "--process-dir",
+                scratch
+                    .process_dir
+                    .to_str()
+                    .expect("utf-8 process_dir path"),
+                "--process-bind",
+                "/usr:/usr",
+                "--port",
+                &api_port.to_string(),
+                "--proxy-port",
+                &proxy_port.to_string(),
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn hv2-sandboxd");
+
+        let base_url = format!("http://127.0.0.1:{api_port}");
+        let mut daemon = Self {
+            child,
+            base_url,
+            log_path,
+        };
+        daemon.wait_ready().await;
+        daemon
+    }
+
+    async fn wait_ready(&mut self) {
+        let client = reqwest::Client::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                let log = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+                panic!("hv2-sandboxd exited early ({status}):\n{log}");
+            }
+            if let Ok(resp) = client
+                .get(format!("{}/sandboxes", self.base_url))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                let log = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+                panic!("hv2-sandboxd did not become ready:\n{log}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("local_addr")
+        .port()
+}
+
+fn agent_binary() -> Option<PathBuf> {
+    let Some(path) = std::env::var_os("HV2_GUEST_AGENTD").map(PathBuf::from) else {
+        eprintln!("skipping: HV2_GUEST_AGENTD does not name hv2-guest-agentd");
+        return None;
+    };
+    assert!(
+        path.is_file(),
+        "HV2_GUEST_AGENTD={} is not a file",
+        path.display()
+    );
+    let controls = ProcessSandbox::new().controls();
+    for control in [
+        Control::FilesystemIsolation,
+        Control::ProcessIsolation,
+        Control::NetworkIsolation,
+        Control::NoNewPrivileges,
+    ] {
+        if !controls.enforces(control) {
+            eprintln!("skipping: this host does not enforce {control}");
+            return None;
+        }
+    }
+    if !Path::new("/usr/bin/sh").exists() {
+        eprintln!("skipping: no /usr/bin/sh to borrow for the image");
+        return None;
+    }
+    Some(path)
+}
+
+#[tokio::test]
+async fn e2b_and_envd_drive_process_sandboxes_across_pause_and_resume() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let scratch = Scratch::new("e2b");
+    let daemon = Daemon::start(&scratch, &agent).await;
+    let client = reqwest::Client::new();
+
+    // Create a sandbox through E2B's POST /sandboxes with envVars.
+    let resp = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 120,
+            "envVars": { "HELLO": "from-e2b" },
+        }))
+        .send()
+        .await
+        .expect("create");
+    assert_eq!(resp.status(), 201, "create failed");
+    let created: Value = resp.json().await.expect("create json");
+    let id = created["sandboxID"].as_str().expect("sandboxID");
+    let process_port = created["processPort"].as_u64().expect("processPort");
+    let token = created["envdAccessToken"]
+        .as_str()
+        .expect("envdAccessToken");
+
+    // Verify isolation and envVars via /sandboxes/{id}/exec.
+    let exec: Value = client
+        .post(format!("{}/sandboxes/{id}/exec", daemon.base_url))
+        .json(&json!({
+            "cmd": "cat /proc/1/comm; id -u; cat /etc/hostname; \
+                    ls /sys/class/net 2>/dev/null | tr '\\n' ' '; echo; \
+                    test -e /home || echo no-host-home; echo \"$HELLO\""
+        }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(exec["exit_code"], 0, "{exec}");
+    assert_eq!(
+        exec["stdout"],
+        "agentd\n0\nimage\nlo \nno-host-home\nfrom-e2b\n"
+    );
+
+    // Exercise the per-sandbox envd listener directly (/files upload & read).
+    let put = client
+        .post(format!(
+            "http://127.0.0.1:{process_port}/files?path=/root/envd.txt"
+        ))
+        .header("X-Access-Token", token)
+        .header("Content-Type", "application/octet-stream")
+        .body("via-envd\n")
+        .send()
+        .await
+        .expect("envd upload");
+    assert!(put.status().is_success(), "envd upload: {}", put.status());
+    let got = client
+        .get(format!(
+            "http://127.0.0.1:{process_port}/files?path=/root/envd.txt"
+        ))
+        .header("X-Access-Token", token)
+        .send()
+        .await
+        .expect("envd read")
+        .text()
+        .await
+        .expect("envd text");
+    assert_eq!(got, "via-envd\n");
+
+    // Write a file and spawn a background sleep; image remains untouched.
+    let exec: Value = client
+        .post(format!("{}/sandboxes/{id}/exec", daemon.base_url))
+        .json(&json!({
+            "cmd": "echo kept > /root/kept.txt && (sleep 300 >/dev/null 2>&1 &) && pgrep -c sleep"
+        }))
+        .send()
+        .await
+        .expect("exec write")
+        .json()
+        .await
+        .expect("exec write json");
+    assert_eq!(exec["exit_code"], 0, "{exec}");
+    assert_eq!(exec["stdout"].as_str().unwrap().trim(), "1");
+    assert!(!scratch.image.join("root/kept.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(
+            scratch
+                .process_dir
+                .join(format!("sandboxes/{id}/changes/root/kept.txt"))
+        )
+        .unwrap(),
+        "kept\n"
+    );
+
+    // VM-only fork is honestly refused.
+    let fork = client
+        .post(format!("{}/sandboxes/{id}/fork", daemon.base_url))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("fork");
+    assert_eq!(fork.status(), 501);
+
+    // Pause ends processes and keeps files; connect brings it back over the same changes.
+    let pause = client
+        .post(format!("{}/sandboxes/{id}/pause", daemon.base_url))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status(), 204);
+
+    let connect = client
+        .post(format!("{}/sandboxes/{id}/connect", daemon.base_url))
+        .json(&json!({ "timeout": 120 }))
+        .send()
+        .await
+        .expect("connect");
+    assert_eq!(connect.status(), 201);
+
+    let after: Value = client
+        .post(format!("{}/sandboxes/{id}/exec", daemon.base_url))
+        .json(&json!({
+            "cmd": "cat /root/kept.txt /root/envd.txt; echo \"$HELLO\"; pgrep -c sleep || true"
+        }))
+        .send()
+        .await
+        .expect("exec after resume")
+        .json()
+        .await
+        .expect("exec after resume json");
+    assert_eq!(after["exit_code"], 0, "{after}");
+    assert_eq!(after["stdout"], "kept\nvia-envd\nfrom-e2b\n0\n");
+
+    // Delete stops the sandbox and cleans up its per-sandbox directory.
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
+    assert!(!scratch.process_dir.join(format!("sandboxes/{id}")).exists());
+}
+
+#[tokio::test]
+async fn daytona_v0_and_v2_drive_process_sandboxes_with_persistent_sessions() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let scratch = Scratch::new("daytona");
+    let daemon = Daemon::start(&scratch, &agent).await;
+    let client = reqwest::Client::new();
+
+    // --- Daytona 0.x ---
+    let dto: Value = client
+        .post(format!("{}/api/sandbox", daemon.base_url))
+        .json(&json!({
+            "snapshot": "base",
+            "labels": { "suite": "proc-v0" },
+            "env": { "GREETING": "hi-daytona" },
+            "autoStopInterval": 0,
+        }))
+        .send()
+        .await
+        .expect("v0 create")
+        .json()
+        .await
+        .expect("v0 create json");
+    assert_eq!(dto["state"], "started", "{dto}");
+    let id = dto["id"].as_str().expect("id");
+    let tb = format!("{}/api/toolbox/{id}", daemon.base_url);
+
+    // process/execute
+    let exec: Value = client
+        .post(format!("{tb}/process/execute"))
+        .json(&json!({
+            "command": "pwd; echo \"$A $GREETING\"",
+            "cwd": "/tmp",
+            "envs": { "A": "ok" },
+        }))
+        .send()
+        .await
+        .expect("execute")
+        .json()
+        .await
+        .expect("execute json");
+    assert_eq!(exec["exitCode"], 0, "{exec}");
+    assert_eq!(exec["result"], "/tmp\nok hi-daytona\n");
+
+    // Persistent shell session
+    let created_sess = client
+        .post(format!("{tb}/process/session"))
+        .json(&json!({ "sessionId": "s1" }))
+        .send()
+        .await
+        .expect("create session");
+    assert_eq!(created_sess.status(), 201);
+
+    let r1: Value = client
+        .post(format!("{tb}/process/session/s1/exec"))
+        .json(&json!({ "command": "mkdir -p /tmp/work && cd /tmp/work && export FOO=bar" }))
+        .send()
+        .await
+        .expect("session exec 1")
+        .json()
+        .await
+        .expect("session exec 1 json");
+    assert_eq!(r1["exitCode"], 0, "{r1}");
+
+    // Stop -> toolbox refuses with 409 -> Start -> session state survives!
+    let stopped: Value = client
+        .post(format!("{}/api/sandbox/{id}/stop", daemon.base_url))
+        .send()
+        .await
+        .expect("v0 stop")
+        .json()
+        .await
+        .expect("v0 stop json");
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+
+    let refused = client
+        .post(format!("{tb}/process/execute"))
+        .json(&json!({ "command": "true" }))
+        .send()
+        .await
+        .expect("exec while stopped");
+    assert_eq!(refused.status(), 409);
+
+    let started: Value = client
+        .post(format!("{}/api/sandbox/{id}/start", daemon.base_url))
+        .send()
+        .await
+        .expect("v0 start")
+        .json()
+        .await
+        .expect("v0 start json");
+    assert_eq!(started["state"], "started", "{started}");
+
+    let r2: Value = client
+        .post(format!("{tb}/process/session/s1/exec"))
+        .json(&json!({ "command": "pwd; echo \"$FOO\"" }))
+        .send()
+        .await
+        .expect("session exec 2")
+        .json()
+        .await
+        .expect("session exec 2 json");
+    assert_eq!(r2["exitCode"], 0, "{r2}");
+    assert_eq!(r2["stdout"], "/tmp/work\nbar\n");
+
+    let deleted: Value = client
+        .delete(format!("{}/api/sandbox/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("v0 delete")
+        .json()
+        .await
+        .expect("v0 delete json");
+    assert_eq!(deleted["state"], "destroyed", "{deleted}");
+
+    // --- Daytona 2.x ---
+    let v2: Value = client
+        .post(format!("{}/api/v2/sandboxes", daemon.base_url))
+        .json(&json!({
+            "image": "base",
+            "name": "proc-v2-box",
+            "labels": { "suite": "proc-v2" },
+        }))
+        .send()
+        .await
+        .expect("v2 create")
+        .json()
+        .await
+        .expect("v2 create json");
+    assert_eq!(v2["status"], "running", "{v2}");
+    let v2_id = v2["id"].as_str().expect("v2 id");
+
+    let proc_res: Value = client
+        .post(format!(
+            "{}/api/v2/toolbox/{v2_id}/processes?waitMs=30000&logs=text",
+            daemon.base_url
+        ))
+        .json(&json!({
+            "kind": "exec",
+            "shellCommand": "echo hello-v2; exit 7",
+        }))
+        .send()
+        .await
+        .expect("v2 exec")
+        .json()
+        .await
+        .expect("v2 exec json");
+    assert_eq!(proc_res["state"], "terminal", "{proc_res}");
+    assert_eq!(proc_res["exitCode"], 7, "{proc_res}");
+
+    let v2_del: Value = client
+        .delete(format!("{}/api/v2/sandboxes/{v2_id}", daemon.base_url))
+        .send()
+        .await
+        .expect("v2 delete")
+        .json()
+        .await
+        .expect("v2 delete json");
+    assert_eq!(v2_del["status"], "deleted", "{v2_del}");
+}

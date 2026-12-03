@@ -1215,6 +1215,9 @@ pub(crate) async fn create(
     headers: HeaderMap,
     Json(mut req): Json<NewMachine>,
 ) -> Response {
+    if state.process.is_some() {
+        return api_error(StatusCode::NOT_IMPLEMENTED, "machines require --backend vm");
+    }
     let team = match caller_team(&state, &headers) {
         Ok(team) => team,
         Err(response) => return response,

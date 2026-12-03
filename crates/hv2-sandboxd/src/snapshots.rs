@@ -110,6 +110,12 @@ pub(crate) async fn create(
     Path(sandbox_id): Path<String>,
     body: Option<Json<SnapshotRequest>>,
 ) -> Response {
+    if state.process.is_some() {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "snapshots require --backend vm",
+        );
+    }
     let requested = body.and_then(|Json(b)| b.name);
     let name = match requested.as_deref().map(untagged) {
         Some(name) if !valid_template_name(name) => {

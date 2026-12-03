@@ -47,8 +47,8 @@ rarely gives a user.
 | Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandbox/src/process/linux.rs` |
 | Runs with no root | yes: only unprivileged user namespaces | process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs` |
 | Runs with no KVM | yes | process sandbox only | as above |
-| Long-lived sandbox with exec and files, rootless | yes | **no**: the process sandbox is one-shot (one command per sandbox), and `hv2-sandboxd` does not use it | `crates/hm-cli/src/sandbox_cmd.rs` |
-| OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | microVM only: pulled and packed as an initramfs; the process sandbox takes a prepared directory | `crates/hv2-sandboxd/src/oci.rs` |
+| Long-lived sandbox with exec and files, rootless | yes | yes: `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel, **no seccomp filter**, no CPU or disk cap, memory only with a delegated cgroup | `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
+| OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | yes: microVM, packed as an initramfs; process backend, unpacked once into a shared read-only layer under a per-sandbox overlay (no link traversal, setuid stripped) | `crates/hv2-sandboxd/src/oci.rs`, `process_backend.rs` |
 | Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
 | Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
 | CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
@@ -124,8 +124,11 @@ Ranked by what an RL team choosing between the two would hit first:
    of its own. And `ProcessGuest` starts the agent that way, as PID 1 of
    its namespaces with no capabilities, and reaches it over its socket;
    stopped and started again, the sandbox keeps its files and not its
-   processes. Run as an unprivileged user, no KVM. Next: `hv2-sandboxd
-   --backend process`, so the E2B and Daytona APIs drive it.
+   processes. Run as an unprivileged user, no KVM. *Done:* `hv2-sandboxd
+   --backend process`, so the E2B and Daytona APIs drive it, with OCI
+   images unpacked into the shared layer (docs/PROCESS_BACKEND.md). Still
+   open: a seccomp filter, a per-sandbox disk cap, a CPU cap, and memory
+   limits without a delegated cgroup.
 3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
    the control plane finds them, drain on SIGTERM and reload; a shared image
    cache across nodes.

@@ -1,0 +1,661 @@
+//! Rootless, KVM-free sandbox backend for `hv2-sandboxd`: Linux namespaces and
+//! overlayfs ([`hv2_agent::process_guest::ProcessGuest`]), no microVM.
+//!
+//! Each sandbox runs `hv2-guest-agentd` as PID 1 inside its own user, mount,
+//! PID, IPC and network namespaces, rooted in a shared read-only image
+//! directory under a per-sandbox `changes/` directory. Stopping a sandbox ends
+//! all of its processes and keeps `changes/`; starting it again over the same
+//! directories restores its files and shell sessions (not its processes).
+//!
+//! Security boundary: a shared host kernel (filtered by namespaces, dropped
+//! capabilities, `no_new_privs`, and cgroup limits when delegated) is a weaker
+//! boundary than a microVM's guest kernel or gVisor's user-space kernel.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hv2_agent::AgentVM;
+use hv2_sandbox::Bind;
+
+use crate::oci::{Entry, Image};
+
+/// Maximum Unix socket path length on Linux (`sizeof(sockaddr_un.sun_path)`).
+#[cfg(target_os = "linux")]
+const MAX_UNIX_PATH: usize = 108;
+
+/// Validated runtime configuration for `--backend process`.
+#[derive(Clone, Debug)]
+// Elsewhere than Linux one is never made (`init` refuses), so nothing reads
+// the fields only a sandbox's start uses.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct ProcessConfig {
+    /// Host path to `hv2-guest-agentd` (bind-mounted read-only into each sandbox).
+    pub(crate) agent: PathBuf,
+    /// Directory holding `images/` and `sandboxes/<id>/{changes,work}`.
+    pub(crate) root_dir: PathBuf,
+    /// Directory holding per-sandbox `run/` socket directories; kept short so
+    /// `<run_root>/<id>/agent.sock` always fits `sun_path`.
+    pub(crate) run_root: PathBuf,
+    /// Extra read-only host binds configured by the operator (`--process-bind`).
+    pub(crate) binds: Vec<Bind>,
+    /// Whether this host enforces cgroup v2 memory limits for this user.
+    pub(crate) enforce_memory: bool,
+}
+
+/// Parse one `--process-bind HOST:INSIDE` specification (always read-only).
+pub(crate) fn parse_bind(spec: &str) -> Result<Bind, String> {
+    let (host, inside) = spec
+        .split_once(':')
+        .ok_or_else(|| format!("--process-bind takes HOST:INSIDE, not {spec:?}"))?;
+    let host = PathBuf::from(host);
+    let inside = PathBuf::from(inside);
+    if !host.is_absolute() || !inside.is_absolute() {
+        return Err(format!(
+            "--process-bind {spec:?}: both HOST and INSIDE must be absolute paths"
+        ));
+    }
+    Ok(Bind {
+        host,
+        inside,
+        writable: false,
+    })
+}
+
+/// Probe host capabilities and prepare directories for `--backend process`.
+#[cfg(target_os = "linux")]
+pub(crate) fn init(
+    agent: PathBuf,
+    root_dir: PathBuf,
+    binds: Vec<Bind>,
+) -> Result<ProcessConfig, String> {
+    use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
+
+    if !agent.is_file() {
+        return Err(format!(
+            "--backend process: guest agent {} does not exist or is not a file",
+            agent.display()
+        ));
+    }
+    let agent = std::fs::canonicalize(&agent)
+        .map_err(|e| format!("--backend process: guest agent {}: {e}", agent.display()))?;
+
+    let controls = ProcessSandbox::new().controls();
+    for required in [
+        Control::FilesystemIsolation,
+        Control::ProcessIsolation,
+        Control::NetworkIsolation,
+        Control::NoNewPrivileges,
+    ] {
+        if !controls.enforces(required) {
+            return Err(format!(
+                "--backend process: this host does not enforce {required} (unprivileged user \
+                 namespaces and overlayfs are required)"
+            ));
+        }
+    }
+    let enforce_memory = controls.enforces(Control::Memory);
+
+    std::fs::create_dir_all(root_dir.join("images"))
+        .map_err(|e| format!("{}: {e}", root_dir.join("images").display()))?;
+    std::fs::create_dir_all(root_dir.join("sandboxes"))
+        .map_err(|e| format!("{}: {e}", root_dir.join("sandboxes").display()))?;
+    let root_dir =
+        std::fs::canonicalize(&root_dir).map_err(|e| format!("{}: {e}", root_dir.display()))?;
+
+    // Check whether `<root_dir>/run/<32-char-id>/agent.sock` fits `sun_path`.
+    // If `--process-dir` is deeply nested, place sockets under a short directory
+    // in `temp_dir()`.
+    let candidate = root_dir.join("run");
+    let worst_case_len = candidate
+        .join("00000000000000000000000000000000")
+        .join(hv2_agent::process_guest::SOCKET_NAME)
+        .as_os_str()
+        .len();
+    let run_root = if worst_case_len < MAX_UNIX_PATH {
+        candidate
+    } else {
+        std::env::temp_dir().join(format!("hv2-p-{}", std::process::id()))
+    };
+    make_owner_only_dir(&run_root)?;
+    let run_root =
+        std::fs::canonicalize(&run_root).map_err(|e| format!("{}: {e}", run_root.display()))?;
+    let worst_after = run_root
+        .join("00000000000000000000000000000000")
+        .join(hv2_agent::process_guest::SOCKET_NAME)
+        .as_os_str()
+        .len();
+    if worst_after >= MAX_UNIX_PATH {
+        return Err(format!(
+            "--backend process: socket run directory {} is too long for Unix socket paths",
+            run_root.display()
+        ));
+    }
+
+    Ok(ProcessConfig {
+        agent,
+        root_dir,
+        run_root,
+        binds,
+        enforce_memory,
+    })
+}
+
+/// Non-Linux hosts cannot run Linux namespaces and overlayfs.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn init(
+    _agent: PathBuf,
+    _root_dir: PathBuf,
+    _binds: Vec<Bind>,
+) -> Result<ProcessConfig, String> {
+    Err("--backend process requires Linux (namespaces and overlayfs)".to_string())
+}
+
+/// Per-sandbox persistent directory (`changes/` + `work/`).
+pub(crate) fn sandbox_dir(cfg: &ProcessConfig, sandbox_id: &str) -> PathBuf {
+    cfg.root_dir.join("sandboxes").join(sandbox_id)
+}
+
+/// Start a [`ProcessGuest`](hv2_agent::process_guest::ProcessGuest) over `image_dir` and the sandbox's persistent
+/// `changes/` directory, wait until its agent answers, and wrap it as an
+/// [`AgentVM`].
+#[cfg(target_os = "linux")]
+pub(crate) async fn start_sandbox(
+    cfg: &ProcessConfig,
+    sandbox_id: &str,
+    image_dir: &Path,
+    cpus: u32,
+    memory_mb: u64,
+    ready_timeout: Duration,
+) -> Result<AgentVM, String> {
+    use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
+    use hv2_agent::CapabilitySet;
+    use hv2_sandbox::NetworkPolicy;
+
+    let base = sandbox_dir(cfg, sandbox_id);
+    let changes = base.join("changes");
+    let work = base.join("work");
+    let run_dir = cfg.run_root.join(sandbox_id);
+    let image = image_dir.to_path_buf();
+    let agent = cfg.agent.clone();
+    let binds = cfg.binds.clone();
+    let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
+    let enforced_memory = cfg.enforce_memory.then_some(memory_bytes);
+
+    tokio::task::spawn_blocking(move || {
+        // Ensure directories exist without clearing existing `changes/` on resume.
+        std::fs::create_dir_all(&changes)
+            .map_err(|e| format!("creating {}: {e}", changes.display()))?;
+        // overlayfs wants a clean `work/` on each mount (stale entries left by a
+        // sudden stop can make mount fail).
+        let _ = remove_tree_best_effort(&work);
+        std::fs::create_dir_all(&work).map_err(|e| format!("creating {}: {e}", work.display()))?;
+        make_owner_only_dir(&run_dir)?;
+
+        let mut config = ProcessGuestConfig::new(image, changes, work, agent, run_dir);
+        config.binds = binds;
+        config.network = NetworkPolicy::Denied;
+        config.memory_bytes = enforced_memory;
+
+        let guest = ProcessGuest::start(&config).map_err(|e| format!("starting sandbox: {e}"))?;
+        if let Err(e) = guest.wait_ready(ready_timeout) {
+            let _ = guest.stop();
+            return Err(format!("guest never became ready: {e}"));
+        }
+        Ok(AgentVM::from_process(
+            guest,
+            CapabilitySet::all(),
+            cpus,
+            memory_bytes,
+        ))
+    })
+    .await
+    .map_err(|e| format!("starting process sandbox task failed: {e}"))?
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn start_sandbox(
+    _cfg: &ProcessConfig,
+    _sandbox_id: &str,
+    _image_dir: &Path,
+    _cpus: u32,
+    _memory_mb: u64,
+    _ready_timeout: Duration,
+) -> Result<AgentVM, String> {
+    Err("--backend process requires Linux".to_string())
+}
+
+/// Remove a deleted or expired sandbox's `changes/`, `work/` and socket dir.
+pub(crate) fn cleanup_sandbox(cfg: &ProcessConfig, sandbox_id: &str) {
+    let _ = remove_tree_best_effort(&sandbox_dir(cfg, sandbox_id));
+    let _ = remove_tree_best_effort(&cfg.run_root.join(sandbox_id));
+}
+
+/// Safely unpack a pulled OCI [`Image`] into `<root_dir>/images/<name>-<tag>/`
+/// so it can serve as a shared read-only `lowerdir` for overlayfs.
+///
+/// Atomically staged into a temporary directory and renamed into place.
+/// Symlinks are resolved in memory first via [`crate::initramfs::through_links`]
+/// so no write ever traverses a symlink, setuid/setgid bits are stripped, and
+/// hard link targets are verified to stay within the image directory.
+pub(crate) fn unpack_oci_image(
+    cfg: &ProcessConfig,
+    name: &str,
+    digest_tag: &str,
+    image: &Image,
+) -> Result<PathBuf, String> {
+    let images_dir = cfg.root_dir.join("images");
+    std::fs::create_dir_all(&images_dir).map_err(|e| format!("{}: {e}", images_dir.display()))?;
+    let dest = images_dir.join(format!("{name}-{digest_tag}"));
+    if dest.is_dir() {
+        return Ok(dest);
+    }
+
+    let staging = images_dir.join(format!(".unpack-{}", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = unpack_into(&staging, image) {
+        let _ = remove_tree_best_effort(&staging);
+        return Err(e);
+    }
+    match std::fs::rename(&staging, &dest) {
+        Ok(()) => Ok(dest),
+        Err(_) if dest.is_dir() => {
+            // Another concurrent pull finished the same digest first.
+            let _ = remove_tree_best_effort(&staging);
+            Ok(dest)
+        }
+        Err(e) => {
+            let _ = remove_tree_best_effort(&staging);
+            Err(format!("installing image {}: {e}", dest.display()))
+        }
+    }
+}
+
+fn unpack_into(root: &Path, image: &Image) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut entries = crate::initramfs::through_links(&image.entries);
+    for dir in ["bin", "sbin", "dev", "proc", "sys", "tmp", "etc", "root"] {
+        entries
+            .entry(dir.to_string())
+            .or_insert(Entry::Dir { mode: 0o755 });
+    }
+
+    // Write image ENV, WORKDIR and USER to `/etc/hv2/defaults.json` so
+    // `hv2-guest-agentd` applies them to every command.
+    let env: BTreeMap<String, String> = image
+        .env
+        .iter()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(k, _)| !k.is_empty() && !k.contains('\0'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    if image.workdir.is_some() || image.user.is_some() || !env.is_empty() {
+        let defaults = hv2_guest_agent::TemplateDefaults {
+            cwd: image.workdir.clone(),
+            user: image.user.clone(),
+            env,
+        };
+        let bytes =
+            serde_json::to_vec(&defaults).map_err(|e| format!("encoding image defaults: {e}"))?;
+        let defaults_rel = crate::initramfs::resolved(&entries, "etc/hv2/defaults.json");
+        entries.insert(
+            defaults_rel,
+            Entry::File {
+                mode: 0o644,
+                data: bytes,
+            },
+        );
+    }
+
+    // Pass 1: directories (parents before children — BTreeMap is sorted).
+    let mut deferred_dir_modes: Vec<(PathBuf, u32)> = Vec::new();
+    for (rel, entry) in &entries {
+        let path = safe_join(root, rel)?;
+        if let Entry::Dir { mode } = entry {
+            no_link_on_the_way(root, &path, true)?;
+            std::fs::create_dir_all(&path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
+            // Keep directories writable by owner while unpacking; apply final
+            // permissions after files and links are placed.
+            deferred_dir_modes.push((path, mode & 0o777));
+        }
+    }
+
+    // Pass 2: regular files and symlinks.
+    let mut deferred_links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (rel, entry) in &entries {
+        let path = safe_join(root, rel)?;
+        no_link_on_the_way(root, &path, false)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        match entry {
+            Entry::Dir { .. } => {}
+            Entry::File { mode, data } => {
+                // Remove any existing file or symlink at this path first.
+                let _ = std::fs::remove_file(&path);
+                std::fs::write(&path, data)
+                    .map_err(|e| format!("writing {}: {e}", path.display()))?;
+                set_mode(&path, mode & 0o777)?;
+            }
+            Entry::Symlink { target } => {
+                let _ = std::fs::remove_file(&path);
+                make_symlink(target, &path)?;
+            }
+            Entry::Link { target } => {
+                let target_rel = target.trim_start_matches('/');
+                let target_path = safe_join(root, target_rel)?;
+                deferred_links.push((target_path, path));
+            }
+        }
+    }
+
+    // Pass 3: hard links (after all regular files exist).
+    for (target, link) in deferred_links {
+        no_link_on_the_way(root, &target, false)?;
+        no_link_on_the_way(root, &link, false)?;
+        if !target.exists() {
+            return Err(format!(
+                "image hard link {} points to missing target {}",
+                link.display(),
+                target.display()
+            ));
+        }
+        let _ = std::fs::remove_file(&link);
+        std::fs::hard_link(&target, &link)
+            .map_err(|e| format!("hard link {}: {e}", link.display()))?;
+    }
+
+    // Pass 4: directory modes (children before parents so read-only dirs still
+    // let us finish setting modes on their contents, always keeping owner rwx
+    // so an unprivileged overlayfs lowerdir remains readable and cleanable).
+    for (dir, mode) in deferred_dir_modes.into_iter().rev() {
+        // A later entry may have put a link where the directory was made;
+        // chmod follows links.
+        no_link_on_the_way(root, &dir, true)?;
+        set_mode(&dir, (mode & 0o777) | 0o700)?;
+    }
+
+    Ok(())
+}
+
+/// Refuse `path`, under `root`, if a symbolic link on disk is on the way to
+/// it (and, with `include_last`, if it is one).
+///
+/// The image's entries are written as the server's user, and a link an
+/// earlier entry left would carry a later write anywhere on the host.
+/// [`crate::initramfs::through_links`] resolves the image's links in memory,
+/// but entries that resolve to one path replace each other there, so a link
+/// can reach the disk that the resolution never followed; what is on disk is
+/// checked as well. The staging directory is this process's alone, so
+/// nothing changes it between the check and the write.
+fn no_link_on_the_way(root: &Path, path: &Path, include_last: bool) -> Result<(), String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| format!("image entry {} is outside the image", path.display()))?;
+    let components: Vec<_> = relative.components().collect();
+    let checked = if include_last {
+        components.len()
+    } else {
+        components.len().saturating_sub(1)
+    };
+    let mut at = root.to_path_buf();
+    for component in &components[..checked] {
+        at.push(component);
+        if let Ok(meta) = std::fs::symlink_metadata(&at) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "image entry {} passes through the link {}; nothing is written through a link",
+                    path.display(),
+                    at.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Join a relative image entry path onto `root`, refusing absolute paths,
+/// parent traversal (`..`), or NUL bytes.
+fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.contains('\0') {
+        return Err(format!("invalid image entry path {rel:?}"));
+    }
+    let mut out = root.to_path_buf();
+    for component in Path::new(rel).components() {
+        match component {
+            std::path::Component::Normal(part) => out.push(part),
+            std::path::Component::CurDir => {}
+            _ => return Err(format!("image entry path {rel:?} escapes its root")),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_symlink(target: &str, link: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, link)
+        .map_err(|e| format!("symlink {} -> {target}: {e}", link.display()))
+}
+
+#[cfg(not(unix))]
+fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
+    Err("unpacked OCI symlinks require Unix".to_string())
+}
+
+#[cfg(unix)]
+fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("chmod {}: {e}", dir.display()))
+}
+
+/// Remove a directory tree, making read-only directories owned by us writable
+/// first without ever following a symbolic link.
+fn remove_tree_best_effort(path: &Path) -> std::io::Result<()> {
+    if !path.exists() && path.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    make_tree_writable_no_follow(path);
+    std::fs::remove_dir_all(path)
+}
+
+#[cfg(unix)]
+fn make_tree_writable_no_follow(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700));
+        }
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                make_tree_writable_no_follow(&entry.path());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bind_requires_colon_and_absolute_paths() {
+        assert!(parse_bind("/usr:/usr").is_ok());
+        let bind = parse_bind("/opt/data:/data").unwrap();
+        assert_eq!(bind.host, Path::new("/opt/data"));
+        assert_eq!(bind.inside, Path::new("/data"));
+        assert!(!bind.writable);
+        assert!(parse_bind("relative:/usr").is_err());
+        assert!(parse_bind("/usr:relative").is_err());
+        assert!(parse_bind("/usr").is_err());
+    }
+
+    #[test]
+    fn safe_join_rejects_traversal_and_absolute_paths() {
+        let root = Path::new("/tmp/img");
+        assert!(safe_join(root, "../escape").is_err());
+        assert!(safe_join(root, "a/../../escape").is_err());
+        assert!(safe_join(root, "/etc/passwd").is_err());
+        assert!(safe_join(root, "a\0b").is_err());
+        assert_eq!(
+            safe_join(root, "usr/bin/sh").unwrap(),
+            root.join("usr/bin/sh")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_oci_image_writes_files_links_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ProcessConfig {
+            agent: dir.path().join("agentd"),
+            root_dir: dir.path().to_path_buf(),
+            run_root: dir.path().join("run"),
+            binds: Vec::new(),
+            enforce_memory: false,
+        };
+        let mut entries = BTreeMap::new();
+        entries.insert("usr".to_string(), Entry::Dir { mode: 0o755 });
+        entries.insert("usr/bin".to_string(), Entry::Dir { mode: 0o755 });
+        entries.insert(
+            "usr/bin/tool".to_string(),
+            Entry::File {
+                mode: 0o4755, // setuid bit must be stripped
+                data: b"#!/bin/sh\necho hi\n".to_vec(),
+            },
+        );
+        entries.insert(
+            "usr/bin/tool-hard".to_string(),
+            Entry::Link {
+                target: "usr/bin/tool".to_string(),
+            },
+        );
+        entries.insert(
+            "bin".to_string(),
+            Entry::Symlink {
+                target: "usr/bin".to_string(),
+            },
+        );
+        let image = Image {
+            entries,
+            env: vec!["APP=demo".to_string(), "PATH=/usr/bin:/bin".to_string()],
+            workdir: Some("/workspace".to_string()),
+            user: Some("1000".to_string()),
+            digest: "sha256:0123456789abcdef0123456789abcdef".to_string(),
+            ..Image::default()
+        };
+
+        let unpacked = unpack_oci_image(&cfg, "demo", "0123456789abcdef", &image).unwrap();
+        assert_eq!(
+            std::fs::read(unpacked.join("usr/bin/tool")).unwrap(),
+            b"#!/bin/sh\necho hi\n"
+        );
+        assert_eq!(
+            std::fs::read(unpacked.join("usr/bin/tool-hard")).unwrap(),
+            b"#!/bin/sh\necho hi\n"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(unpacked.join("usr/bin/tool"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o755, "setuid bit must be stripped");
+        assert_eq!(
+            std::fs::read_link(unpacked.join("bin")).unwrap(),
+            Path::new("usr/bin")
+        );
+
+        let defaults: hv2_guest_agent::TemplateDefaults =
+            serde_json::from_slice(&std::fs::read(unpacked.join("etc/hv2/defaults.json")).unwrap())
+                .unwrap();
+        assert_eq!(defaults.cwd.as_deref(), Some("/workspace"));
+        assert_eq!(defaults.user.as_deref(), Some("1000"));
+        assert_eq!(defaults.env.get("APP").map(String::as_str), Some("demo"));
+    }
+
+    /// An image whose entries resolve onto one path in memory, so that a
+    /// link reaches the disk where the resolution saw a file, cannot have a
+    /// later entry written through that link to somewhere on the host.
+    #[cfg(unix)]
+    #[test]
+    fn an_image_cannot_write_through_a_link_it_left_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cfg = ProcessConfig {
+            agent: dir.path().join("agentd"),
+            root_dir: dir.path().to_path_buf(),
+            run_root: dir.path().join("run"),
+            binds: Vec::new(),
+            enforce_memory: false,
+        };
+        let mut entries = BTreeMap::new();
+        // `s` is a file, so `s/passwd` resolves through nothing ...
+        entries.insert(
+            "s".to_string(),
+            Entry::File {
+                mode: 0o644,
+                data: Vec::new(),
+            },
+        );
+        entries.insert(
+            "s/passwd".to_string(),
+            Entry::File {
+                mode: 0o644,
+                data: b"owned\n".to_vec(),
+            },
+        );
+        // ... but `w/s`, through `w -> .`, also resolves to `s`, and is a
+        // link out of the image, which replaces the file there.
+        entries.insert(
+            "w".to_string(),
+            Entry::Symlink {
+                target: ".".to_string(),
+            },
+        );
+        entries.insert(
+            "w/s".to_string(),
+            Entry::Symlink {
+                target: outside.path().to_string_lossy().into_owned(),
+            },
+        );
+        let image = Image {
+            entries,
+            digest: "sha256:feedfacefeedfacefeedfacefeedface".to_string(),
+            ..Image::default()
+        };
+
+        let err = unpack_oci_image(&cfg, "evil", "feedface", &image)
+            .expect_err("a write through a link is refused");
+        assert!(err.contains("passes through the link"), "{err}");
+        assert!(
+            !outside.path().join("passwd").exists(),
+            "the image wrote outside itself"
+        );
+    }
+}

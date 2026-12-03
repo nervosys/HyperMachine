@@ -239,7 +239,7 @@ async fn image_template(state: &Arc<AppState>, image: &str) -> Result<String, Ap
     if state.initrds.read().contains_key(&name) {
         return Ok(name);
     }
-    if state.opts.guest_kit.is_none() {
+    if state.process.is_none() && state.opts.guest_kit.is_none() {
         return Err(ApiError::new(
             400,
             format!(

@@ -165,7 +165,7 @@ fn valid_env_key(key: &str) -> bool {
 /// root, a relative one from the link's directory, `..` held at the root.
 /// The last component is not followed. A path through more than 40 links (a
 /// loop) is returned as it came.
-fn resolved(entries: &BTreeMap<String, Entry>, path: &str) -> String {
+pub(crate) fn resolved(entries: &BTreeMap<String, Entry>, path: &str) -> String {
     let mut pending: Vec<&str> = path.split('/').rev().collect();
     let mut done: Vec<&str> = Vec::new();
     let mut hops = 0;
@@ -198,7 +198,7 @@ fn resolved(entries: &BTreeMap<String, Entry>, path: &str) -> String {
 }
 
 /// `entries` with every path (and hard link target) given as [`resolved`].
-fn through_links(entries: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+pub(crate) fn through_links(entries: &BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
     let mut out = BTreeMap::new();
     for (path, entry) in entries {
         let entry = match entry {

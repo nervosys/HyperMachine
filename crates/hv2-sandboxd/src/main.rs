@@ -161,6 +161,7 @@ mod machines;
 mod networks;
 mod pool;
 mod private_source;
+mod process_backend;
 mod processes;
 mod reboot;
 #[cfg(target_os = "linux")]
@@ -221,6 +222,23 @@ const ENVD_PORT: u16 = 49983;
 const ENVD_VERSION: &str = "0.6.3";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Backend {
+    #[default]
+    Vm,
+    Process,
+}
+
+impl Backend {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "vm" => Ok(Self::Vm),
+            "process" => Ok(Self::Process),
+            other => Err(format!("--backend is vm or process, not {other}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GuestTransport {
     #[default]
     Mmio,
@@ -239,6 +257,16 @@ impl GuestTransport {
 
 #[derive(Clone)]
 struct Options {
+    /// How sandboxes run: microVMs (`vm`, default) or Linux namespaces and
+    /// overlayfs (`process`, no VM, no KVM, no root).
+    backend: Backend,
+    /// Base rootfs directory for `--backend process` (`--rootfs` or `HV2_ROOTFS`).
+    rootfs: Option<String>,
+    /// Directory for process-backend unpacked images and per-sandbox state
+    /// (`--process-dir`).
+    process_dir: Option<std::path::PathBuf>,
+    /// Extra read-only host binds for `--backend process` (`--process-bind`).
+    process_binds: Vec<hv2_sandbox::Bind>,
     port: u16,
     proxy_port: u16,
     /// `--bind`: the address both listeners (API and proxy) bind. Unset, it is
@@ -415,15 +443,11 @@ struct Options {
 }
 
 fn parse_options() -> Result<Options, String> {
-    let kernel = std::env::var("HV2_KERNEL").map_err(|_| {
-        "HV2_KERNEL must name a bzImage -- this server has no template store yet, \
-                       only the one guest image cold_start.rs also uses"
-            .to_string()
-    })?;
-    let initrd = std::env::var("HV2_INITRD")
-        .map_err(|_| "HV2_INITRD must name an initramfs running hv2-guest-agentd".to_string())?;
-
     let mut opts = Options {
+        backend: Backend::default(),
+        rootfs: std::env::var("HV2_ROOTFS").ok().filter(|v| !v.is_empty()),
+        process_dir: None,
+        process_binds: Vec::new(),
         port: 3980,
         proxy_port: 3981,
         bind: None,
@@ -432,8 +456,8 @@ fn parse_options() -> Result<Options, String> {
         bind_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         tls_cert: None,
         tls_key: None,
-        kernel,
-        initrd,
+        kernel: String::new(),
+        initrd: String::new(),
         memory_mb: 1024,
         cpu_cores: 1,
         ready_timeout: Duration::from_secs(15),
@@ -513,6 +537,12 @@ fn parse_options() -> Result<Options, String> {
                 .ok_or_else(|| format!("{flag} needs a value"))
         };
         match args[i].as_str() {
+            "--backend" => opts.backend = Backend::parse(&value(&mut i)?)?,
+            "--rootfs" => opts.rootfs = Some(value(&mut i)?),
+            "--process-dir" => opts.process_dir = Some(value(&mut i)?.into()),
+            "--process-bind" => opts
+                .process_binds
+                .push(process_backend::parse_bind(&value(&mut i)?)?),
             "--port" => opts.port = value(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--proxy-port" => {
                 opts.proxy_port = value(&mut i)?.parse().map_err(|e| format!("{e}"))?;
@@ -742,8 +772,8 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
-                     [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=INITRAMFS ...] [--guest-kit DIR] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
+                    "usage: hv2-sandboxd [--backend vm|process] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                     [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
                      [--tls-cert F --tls-key F] \
@@ -752,7 +782,9 @@ fn parse_options() -> Result<Options, String> {
                      [--lit BIN [--lit-remote URL]...] [--git-remote URL]... [--git-credential PREFIX=ENV]... \
                      [--cluster-store redis://H:P --advertise-api URL --advertise-proxy H:P \
                      [--node-id ID] [--cluster-namespace NS] [--cluster-token T] [--node-ttl SECS] [--registration-reconcile-interval SECS]]\n\
-                     HV2_KERNEL and HV2_INITRD name the guest; HV2_CLUSTER_TOKEN may carry the token.\n\
+                     With --backend vm (default): HV2_KERNEL and HV2_INITRD name the guest.\n\
+                     With --backend process (Linux, no VM/KVM/root): --guest-agent (or HV2_GUEST_AGENTD) names hv2-guest-agentd, and --rootfs (or HV2_ROOTFS) / --template NAME=DIR name rootfs directories.\n\
+                     HV2_CLUSTER_TOKEN may carry the cluster token.\n\
                      --bind ADDR is the address the API and the proxy listen on: 127.0.0.1 unless the node \
                      has a cluster token or mTLS, then 0.0.0.0. A non-loopback ADDR with neither is refused \
                      unless --allow-unauthenticated. With a cluster token the proxy port also requires the \
@@ -763,6 +795,62 @@ fn parse_options() -> Result<Options, String> {
             other => return Err(format!("unrecognised argument {other}")),
         }
         i += 1;
+    }
+    match opts.backend {
+        Backend::Vm => {
+            opts.kernel = std::env::var("HV2_KERNEL").map_err(|_| {
+                "HV2_KERNEL must name a bzImage -- this server has no template store yet, \
+                 only the one guest image cold_start.rs also uses"
+                    .to_string()
+            })?;
+            opts.initrd = std::env::var("HV2_INITRD").map_err(|_| {
+                "HV2_INITRD must name an initramfs running hv2-guest-agentd".to_string()
+            })?;
+        }
+        Backend::Process => {
+            if opts.network {
+                return Err(
+                    "--network is not yet supported with --backend process (process sandboxes \
+                     run in an isolated loopback-only network namespace)"
+                        .to_string(),
+                );
+            }
+            if opts.require_template {
+                return Err(
+                    "--require-template applies to VM snapshot templates, not --backend process"
+                        .to_string(),
+                );
+            }
+            if opts.warm_pool > 0 {
+                return Err("--warm-pool requires --backend vm".to_string());
+            }
+            if opts.disk_slot {
+                return Err("--disk-slot requires --backend vm".to_string());
+            }
+            if !opts.template_sizes.is_empty() {
+                return Err("--template-size requires --backend vm".to_string());
+            }
+            if opts.idle_standby_after.is_some() {
+                return Err("--idle-standby-after requires --backend vm".to_string());
+            }
+            if opts.guest_agent.is_none() {
+                opts.guest_agent = std::env::var("HV2_GUEST_AGENTD")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        opts.guest_kit
+                            .as_ref()
+                            .map(|dir| dir.join("hv2-guest-agentd").to_string_lossy().into_owned())
+                    });
+            }
+            if opts.guest_agent.is_none() {
+                return Err(
+                    "--backend process needs hv2-guest-agentd: pass --guest-agent PATH or set \
+                     HV2_GUEST_AGENTD"
+                        .to_string(),
+                );
+            }
+        }
     }
     if opts.no_template && opts.require_template {
         return Err("--require-template conflicts with --no-template".to_string());
@@ -1042,6 +1130,8 @@ struct LiveNetwork {
 
 struct AppState {
     opts: Options,
+    /// Present when `--backend process`: Linux namespaces + overlayfs config.
+    process: Option<process_backend::ProcessConfig>,
     /// Signs the leaves the gateway presents when a rule injects headers.
     /// One per server process; its certificate is installed in each guest.
     authority: Option<Arc<Authority>>,
@@ -1472,7 +1562,15 @@ async fn connect_sandbox(
     // `Option` means "the SDK sent nothing", not "anything goes": a
     // malformed body is still refused by the extractor.
     let body = body.map(|Json(b)| b);
-    if body.as_ref().and_then(|b| b.memory) == Some(false) {
+    if state.process.is_some() {
+        if body.as_ref().and_then(|b| b.memory) == Some(true) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "memory=true (restoring live processes) requires --backend vm; with --backend \
+                 process, resuming starts fresh processes over the sandbox's kept files",
+            );
+        }
+    } else if body.as_ref().and_then(|b| b.memory) == Some(false) {
         return api_error(
             StatusCode::BAD_REQUEST,
             "memory=false (resume from disk only) is not available here: a sandbox's \
@@ -2229,6 +2327,89 @@ async fn bring_up(
     }
 
     let t0 = std::time::Instant::now();
+    if let Some(proc_cfg) = &state.process {
+        let image_dir = state
+            .initrds
+            .read()
+            .get(template_id)
+            .cloned()
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("template {template_id:?} not found"),
+                )
+            })?;
+        let vm = process_backend::start_sandbox(
+            proc_cfg,
+            sandbox_id,
+            std::path::Path::new(&image_dir),
+            sizes.cpus,
+            sizes.memory_mb,
+            state.opts.ready_timeout,
+        )
+        .await
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+        let vm = Arc::new(vm);
+        let mut startup_cleanup = StartupVmCleanup::new(Arc::clone(&vm));
+        let answered = t0.elapsed();
+        if let Err(e) = env_vars::apply(&vm, env).await {
+            startup_cleanup.stop().await;
+            return Err(internal(e));
+        }
+        if let Err(e) = env_vars::write_files(&vm, files).await {
+            startup_cleanup.stop().await;
+            return Err(internal(e));
+        }
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(e) => {
+                startup_cleanup.stop().await;
+                return Err(internal(format!(
+                    "binding the sandbox's envd listener: {e}"
+                )));
+            }
+        };
+        let process_addr = match listener.local_addr() {
+            Ok(addr) => addr,
+            Err(e) => {
+                startup_cleanup.stop().await;
+                return Err(internal(e.to_string()));
+            }
+        };
+        let (process_shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
+        let listener_token = Some(access_token.to_string());
+        let process_vm = Arc::clone(&vm);
+        let process_sandbox_id = sandbox_id.to_string();
+        let observer = Arc::new(history::Observer {
+            sandbox_id: sandbox_id.to_string(),
+        });
+        tokio::spawn(async move {
+            let served = hv2_api::connect::serve_on(
+                listener,
+                hv2_api::envd_process::EnvdProcess::new(Arc::clone(&process_vm))
+                    .with_observer(observer),
+                hv2_api::envd_filesystem::EnvdFilesystem::new(process_vm),
+                listener_token,
+                shutdown_rx,
+            )
+            .await;
+            if let Err(e) = served {
+                tracing::warn!("envd listener for {process_sandbox_id} stopped: {e}");
+            }
+        });
+        let total = t0.elapsed();
+        tracing::info!(
+            "sandbox {sandbox_id} ready in {total:?} (process backend, agent {answered:?}, \
+             envd {process_addr})"
+        );
+        return Ok(Running {
+            vm,
+            startup_cleanup,
+            process_shutdown,
+            process_addr,
+            network: None,
+        });
+    }
     let cold_boot_permit = if snapshot.is_none() {
         match &state.cold_boot_slots {
             Some(slots) => {
@@ -3219,6 +3400,26 @@ async fn create_sandbox(
             ),
         );
     }
+    if state.process.is_some() {
+        if from_snapshot.is_some() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "starting from a VM snapshot is not available with --backend process",
+            );
+        }
+        if !req.volume_mounts.is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "9P volumeMounts require --backend vm",
+            );
+        }
+        if req.disk_mount.is_some() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "block diskMount requires --backend vm",
+            );
+        }
+    }
     // Volumes that do not exist are the caller's mistake, found before a
     // slot is taken.
     let mounts = req.volume_mounts.clone();
@@ -3317,6 +3518,7 @@ async fn create_sandbox(
         Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
     };
     if (lifecycle.pause_on_timeout || lifecycle.idle_pause_secs > 0)
+        && state.process.is_none()
         && !state.templates.read().contains_key(&template_id)
     {
         return api_error(
@@ -3329,6 +3531,12 @@ async fn create_sandbox(
     // default on a sandbox that cannot be checkpointed is not a request, and
     // the timer says why each time it passes that sandbox over.
     if req.auto_checkpoint.is_some_and(|secs| secs > 0) {
+        if state.process.is_some() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "autoCheckpoint requires --backend vm",
+            );
+        }
         if !state.templates.read().contains_key(&template_id) {
             return api_error(
                 StatusCode::BAD_REQUEST,
@@ -3770,7 +3978,7 @@ async fn pause_sandbox(
             format!("sandbox {sandbox_id} is already paused"),
         ));
     }
-    if state.templates.read().is_empty() {
+    if state.process.is_none() && state.templates.read().is_empty() {
         return Err((
             StatusCode::CONFLICT,
             "pausing needs sandboxes restored from a template, and this node boots them".into(),
@@ -3806,39 +4014,48 @@ async fn pause_sandbox(
     // VM that is stopping.
     forwards::stop(state, sandbox_id);
     state.routes.remove_sandbox(sandbox_id);
-    let snapshot = state.suspend_dir.join(format!("{sandbox_id}.snap"));
-    let _ = std::fs::remove_file(&snapshot);
-    // A sandbox with a disk, or of a size of its own, booted, where the
-    // others were restored from a template: its memory is a change against
-    // no image, and is written whole.
-    let suspended = if disks::cold_booted(state, sandbox_id) || resized(state, &live.record) {
-        live.vm.suspend_whole_to(&snapshot).await
-    } else {
-        live.vm.suspend_to(&snapshot).await
-    };
-    if let Err(e) = suspended {
-        // Still running -- `suspend_to` resumes it on failure -- so put it
-        // back as it was.
-        let _ = std::fs::remove_file(&snapshot);
-        state
-            .routes
-            .insert(sandbox_id, ENVD_PORT, live.process_addr);
-        let mut sandboxes = state.sandboxes.lock();
-        if let (Some(scopes), Some(network)) = (&state.secret_scopes, &live.network) {
-            if network
-                .gateway
-                .set_secret_store(scopes.get(sandbox_id))
-                .is_err()
-            {
-                tracing::warn!("secret policy gateway attachment failed after pause refusal");
-            }
+    let snapshot = if let Some(proc_cfg) = &state.process {
+        let dir = process_backend::sandbox_dir(proc_cfg, sandbox_id);
+        if let Err(e) = live.vm.stop().await {
+            tracing::warn!("stopping process sandbox {sandbox_id} for pause: {e}");
         }
-        sandboxes.insert(sandbox_id.to_string(), live);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("pausing {sandbox_id}: {e}"),
-        ));
-    }
+        dir
+    } else {
+        let snapshot = state.suspend_dir.join(format!("{sandbox_id}.snap"));
+        let _ = std::fs::remove_file(&snapshot);
+        // A sandbox with a disk, or of a size of its own, booted, where the
+        // others were restored from a template: its memory is a change against
+        // no image, and is written whole.
+        let suspended = if disks::cold_booted(state, sandbox_id) || resized(state, &live.record) {
+            live.vm.suspend_whole_to(&snapshot).await
+        } else {
+            live.vm.suspend_to(&snapshot).await
+        };
+        if let Err(e) = suspended {
+            // Still running -- `suspend_to` resumes it on failure -- so put it
+            // back as it was.
+            let _ = std::fs::remove_file(&snapshot);
+            state
+                .routes
+                .insert(sandbox_id, ENVD_PORT, live.process_addr);
+            let mut sandboxes = state.sandboxes.lock();
+            if let (Some(scopes), Some(network)) = (&state.secret_scopes, &live.network) {
+                if network
+                    .gateway
+                    .set_secret_store(scopes.get(sandbox_id))
+                    .is_err()
+                {
+                    tracing::warn!("secret policy gateway attachment failed after pause refusal");
+                }
+            }
+            sandboxes.insert(sandbox_id.to_string(), live);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("pausing {sandbox_id}: {e}"),
+            ));
+        }
+        snapshot
+    };
     let _ = live.process_shutdown.send(());
     // What was running is ended here, before the history is copied anywhere.
     history::pausing(sandbox_id);
@@ -3859,11 +4076,12 @@ async fn pause_sandbox(
     record.paused = true;
     // In a shared store, described there too -- after the snapshot, so a
     // node that finds the description finds a whole snapshot beside it.
-    // Not with a disk: the disk is on this node, so only this node resumes it.
+    // Not with a disk, and not for a process sandbox (whose overlayfs upperdir
+    // lives on this node).
     if let Some(store) = state
         .store
         .as_ref()
-        .filter(|_| !disks::holds_one(sandbox_id))
+        .filter(|_| state.process.is_none() && !disks::holds_one(sandbox_id))
     {
         record.portable = true;
         let meta = PausedMeta {
@@ -4089,7 +4307,7 @@ async fn resume_sandbox(
         state,
         sandbox_id,
         &template_id,
-        (!fresh).then_some(&paused.snapshot),
+        (state.process.is_none() && !fresh).then_some(&paused.snapshot),
         network,
         &paused.record.volume_mounts,
         paused.record.team_id.as_ref(),
@@ -4110,9 +4328,10 @@ async fn resume_sandbox(
     };
     match (&state.store, &claim) {
         (Some(store), Some(claimed)) => store.finish(sandbox_id, claimed),
-        _ => {
+        _ if state.process.is_none() => {
             let _ = std::fs::remove_file(&paused.snapshot);
         }
+        _ => {}
     }
 
     let mut descriptor = paused.descriptor;
@@ -4378,6 +4597,9 @@ async fn standby_route(
     State(state): State<Arc<AppState>>,
     Path(sandbox_id): Path<String>,
 ) -> Response {
+    if state.process.is_some() {
+        return api_error(StatusCode::NOT_IMPLEMENTED, "standby requires --backend vm");
+    }
     // Under the sandbox's lock, as a pause is: not halfway through a
     // snapshot or a fork.
     let lock = transition_lock(&state, &sandbox_id);
@@ -4423,8 +4645,16 @@ async fn standby_status_route(
 }
 
 fn standby_status(vm: &AgentVM) -> serde_json::Value {
-    let (wakes, last) = vm.vm().standby_wakes();
-    let exits: u64 = vm.vm().all_vcpu_stats().iter().map(|s| s.exits()).sum();
+    let Some(machine) = vm.try_vm() else {
+        return json!({
+            "standby": false,
+            "wakes": 0,
+            "vcpuExits": 0,
+            "lastWakeMicros": 0.0,
+        });
+    };
+    let (wakes, last) = machine.standby_wakes();
+    let exits: u64 = machine.all_vcpu_stats().iter().map(|s| s.exits()).sum();
     json!({
         "standby": vm.in_standby(),
         "wakes": wakes,
@@ -4440,7 +4670,16 @@ async fn pause_route(
     Path(sandbox_id): Path<String>,
     body: Option<Json<PauseRequest>>,
 ) -> Response {
-    if body.and_then(|Json(b)| b.memory) == Some(false) {
+    let memory = body.and_then(|Json(b)| b.memory);
+    if state.process.is_some() {
+        if memory == Some(true) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "memory=true (keeping running processes across a pause) requires --backend vm; \
+                 with --backend process, pausing stops processes and keeps files",
+            );
+        }
+    } else if memory == Some(false) {
         return api_error(
             StatusCode::BAD_REQUEST,
             "memory=false (a filesystem-only pause) is not available here: a sandbox's \
@@ -4471,7 +4710,14 @@ async fn resume_route(
     body: Option<Json<ResumeRequest>>,
 ) -> Response {
     let body = body.map(|Json(b)| b).unwrap_or_default();
-    if body.memory == Some(false) {
+    if state.process.is_some() {
+        if body.memory == Some(true) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "memory=true (restoring live processes) requires --backend vm",
+            );
+        }
+    } else if body.memory == Some(false) {
         return api_error(
             StatusCode::BAD_REQUEST,
             "memory=false (resume from disk only) is not available here",
@@ -4532,6 +4778,12 @@ async fn fork_route(
     Path(sandbox_id): Path<String>,
     body: Option<Json<ForkRequest>>,
 ) -> Response {
+    if state.process.is_some() {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "fork requires --backend vm (memory snapshots are not available with --backend process)",
+        );
+    }
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let count = body.count.unwrap_or(1);
     if !(1..=100).contains(&count) {
@@ -5551,7 +5803,7 @@ async fn build_template_route(
             format!("template name {name:?}: letters, digits, - _ . only"),
         );
     }
-    if state.opts.guest_kit.is_none() {
+    if state.process.is_none() && state.opts.guest_kit.is_none() {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
             "this node builds no templates: start it with --guest-kit DIR",
@@ -5719,6 +5971,29 @@ async fn build_from_image(
     credentials: Option<oci::Credentials>,
     sizes: Sizes,
 ) -> Result<(), String> {
+    if let Some(proc_cfg) = &state.process {
+        let pulled = oci::pull(
+            &oci::Policy::new(
+                state.opts.allow_private_registries,
+                state.opts.registry_allow.clone(),
+            ),
+            image,
+            credentials,
+        )
+        .await?;
+        let digest = pulled.digest.clone();
+        let tag = image_file_tag(&digest);
+        let cfg = proc_cfg.clone();
+        let template_name = name.to_string();
+        let unpacked = tokio::task::spawn_blocking(move || {
+            process_backend::unpack_oci_image(&cfg, &template_name, &tag, &pulled)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let root_path = unpacked.to_string_lossy().into_owned();
+        offer(state, name, &root_path, sizes).await?;
+        return Ok(());
+    }
     let kit_dir = state.opts.guest_kit.clone().ok_or("no --guest-kit")?;
     let kit = initramfs::GuestKit::check(&kit_dir)?;
     let pulled = oci::pull(
@@ -5770,7 +6045,7 @@ async fn build_from_image(
 async fn offer(state: &AppState, name: &str, initramfs: &str, sizes: Sizes) -> Result<(), String> {
     let mut for_this = sizes.applied(&state.opts);
     for_this.initrd = initramfs.to_string();
-    if !state.opts.no_template {
+    if state.process.is_none() && !state.opts.no_template {
         let built = match &state.store {
             Some(store) => shared_template(&for_this, state.authority.as_deref(), store).await,
             None => {
@@ -6153,7 +6428,9 @@ async fn console_tail(vm: &AgentVM) -> String {
 /// bugs.
 async fn guest_report(vm: &AgentVM) -> String {
     let console = console_tail(vm).await;
-    let machine = vm.vm();
+    let Some(machine) = vm.try_vm() else {
+        return format!("{console}; process sandbox {:?}", vm.state());
+    };
     let stats = machine.all_vcpu_stats();
     let before: Vec<(u64, u64)> = stats
         .iter()
@@ -6587,7 +6864,9 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
         drop(held);
         state.transitions.lock().remove(sandbox_id);
         if let Some(paused) = &paused {
-            if state.store.is_none() {
+            if let Some(proc_cfg) = &state.process {
+                process_backend::cleanup_sandbox(proc_cfg, sandbox_id);
+            } else if state.store.is_none() {
                 let _ = std::fs::remove_file(&paused.snapshot);
             }
         }
@@ -6634,6 +6913,9 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
     }
     if let Err(e) = live.vm.stop().await {
         tracing::warn!("stopping sandbox {sandbox_id}: {e}");
+    }
+    if let Some(proc_cfg) = &state.process {
+        process_backend::cleanup_sandbox(proc_cfg, sandbox_id);
     }
     ended(state, sandbox_id, Some(&live.record), kind, running).await;
     true
@@ -6880,17 +7162,60 @@ async fn main() -> std::process::ExitCode {
         "sandboxes get no network interface (--network to change that)".to_string()
     };
 
+    let process = if opts.backend == Backend::Process {
+        let agent = std::path::PathBuf::from(
+            opts.guest_agent
+                .as_deref()
+                .expect("validated in parse_options"),
+        );
+        let root_dir = opts.process_dir.clone().unwrap_or_else(|| {
+            store.as_ref().map_or_else(
+                || {
+                    std::env::temp_dir()
+                        .join(format!("hv2-sandboxd-{}-process", std::process::id()))
+                },
+                |s| s.dir.join("process"),
+            )
+        });
+        match process_backend::init(agent, root_dir, opts.process_binds.clone()) {
+            Ok(cfg) => Some(cfg),
+            Err(e) => {
+                eprintln!("hv2-sandboxd: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     // The template, before anything listens: a node that advertised itself
     // and then spent a second booting would be scheduled onto meanwhile.
     // Normally a failed build falls back to cold boot. Operators requiring
     // snapshot latency can refuse that fallback before listening or joining.
     let mut initrds = BTreeMap::new();
-    initrds.insert("base".to_string(), opts.initrd.clone());
-    for (name, path) in &opts.templates {
-        initrds.insert(name.clone(), path.clone());
+    if opts.backend == Backend::Process {
+        if let Some(rootfs) = &opts.rootfs {
+            initrds.insert("base".to_string(), rootfs.clone());
+        }
+        for (name, path) in &opts.templates {
+            initrds.insert(name.clone(), path.clone());
+        }
+        for (name, path) in &initrds {
+            if !std::path::Path::new(path).is_dir() {
+                eprintln!(
+                    "hv2-sandboxd: --backend process template {name} ({path}) is not a directory"
+                );
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else {
+        initrds.insert("base".to_string(), opts.initrd.clone());
+        for (name, path) in &opts.templates {
+            initrds.insert(name.clone(), path.clone());
+        }
     }
     let mut templates = BTreeMap::new();
-    if !opts.no_template {
+    if opts.backend == Backend::Vm && !opts.no_template {
         for (name, initrd) in &initrds {
             // Each template is the guest its own initramfs boots: the same
             // build, with that initramfs.
@@ -6918,7 +7243,22 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    let template_line = if templates.is_empty() {
+    let template_line = if let Some(proc_cfg) = &process {
+        let names = if initrds.is_empty() {
+            "none (pull OCI images on demand)".to_string()
+        } else {
+            initrds.keys().cloned().collect::<Vec<_>>().join(", ")
+        };
+        let mem = if proc_cfg.enforce_memory {
+            "enforced (delegated cgroup)"
+        } else {
+            "unenforced (no delegated cgroup)"
+        };
+        format!(
+            "backend: process (Linux namespaces + overlayfs, no VM/KVM/root; shared host kernel \
+             is a weaker boundary than a VM); cgroup memory limit {mem}; rootfs templates: {names}"
+        )
+    } else if templates.is_empty() {
         "sandboxes boot from the kernel (no template snapshot)".to_string()
     } else {
         format!(
@@ -7047,6 +7387,7 @@ async fn main() -> std::process::ExitCode {
         host_git,
         upstream_roots,
         opts,
+        process,
         sandboxes: Mutex::new(HashMap::new()),
         next_cid: Mutex::new(0),
         local_networks: Arc::new(local_network::Registry::default()),
@@ -7129,12 +7470,15 @@ async fn main() -> std::process::ExitCode {
         ));
     }
     tokio::spawn(expire(Arc::clone(&state)));
-    tokio::spawn(adopt_built(Arc::clone(&state)));
-    for size in state.opts.template_sizes.clone() {
-        sized::want(&state, "base", size);
+    if state.process.is_none() {
+        tokio::spawn(adopt_built(Arc::clone(&state)));
+        for size in state.opts.template_sizes.clone() {
+            sized::want(&state, "base", size);
+        }
+        tokio::spawn(snapshots::follow_store(Arc::clone(&state)));
+        tokio::spawn(machines::supervise(Arc::clone(&state)));
+        tokio::spawn(pool::keep_full(Arc::clone(&state)));
     }
-    tokio::spawn(snapshots::follow_store(Arc::clone(&state)));
-    tokio::spawn(machines::supervise(Arc::clone(&state)));
     if let Some(config) = state.opts.otlp.clone() {
         let pushed = Arc::clone(&state);
         tokio::spawn(hv2_cluster::otlp::push(
@@ -7144,7 +7488,6 @@ async fn main() -> std::process::ExitCode {
             move || node_exposition(&pushed),
         ));
     }
-    tokio::spawn(pool::keep_full(Arc::clone(&state)));
     tokio::spawn(telemetry::sample(Arc::clone(&state)));
 
     // The proxy, on its own port beside the control plane.

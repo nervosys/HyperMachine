@@ -609,6 +609,9 @@ pub(crate) async fn build_steps(
     from_template: bool,
     steps: Vec<Value>,
 ) -> Result<(), String> {
+    if state.process.is_some() {
+        return Err("Dockerfile step builds require --backend vm".into());
+    }
     if state.opts.guest_kit.is_none() {
         return Err("this node builds no templates: start it with --guest-kit DIR".into());
     }
@@ -647,6 +650,12 @@ pub(crate) async fn start(
     Path((_template, build_id)): Path<(String, String)>,
     Json(spec): Json<StartBuild>,
 ) -> Response {
+    if state.process.is_some() {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "step builds require --backend vm",
+        );
+    }
     let Some(build) = state.step_builds.lock().get(&build_id).cloned() else {
         return api_error(StatusCode::NOT_FOUND, format!("no build {build_id}"));
     };

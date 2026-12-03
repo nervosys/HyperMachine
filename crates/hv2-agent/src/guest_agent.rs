@@ -343,6 +343,16 @@ impl GuestChannel for UnixChannel {
         // SAFETY: one valid pollfd, for the length given.
         unsafe { libc::poll(&mut poll, 1, ms) };
     }
+
+    fn into_stream(self: Box<Self>) -> Option<VsockStream> {
+        self.stream.set_nonblocking(false).ok()?;
+        Some(VsockStream {
+            inner: StreamBackend::Unix(Arc::new(UnixStreamInner {
+                stream: self.stream,
+                open: std::sync::atomic::AtomicBool::new(self.open),
+            })),
+        })
+    }
 }
 
 impl GuestChannel for VsockChannel {
@@ -369,20 +379,27 @@ impl GuestChannel for VsockChannel {
         let progress = self.device.lock().connection_progress(self.id)?;
         self.detached = true;
         Some(VsockStream {
-            inner: Arc::new(StreamInner {
+            inner: StreamBackend::Vsock(Arc::new(StreamInner {
                 device: Arc::clone(&self.device),
                 id: self.id,
                 progress,
-            }),
+            })),
         })
     }
 }
 
-/// A vsock connection as a byte stream, for two threads at once: one
-/// reading, one writing. Closed when the last clone goes.
+/// A guest connection (vsock or Unix socket) as a byte stream, for two
+/// threads at once: one reading, one writing. Closed when the last clone goes.
 #[derive(Clone)]
 pub struct VsockStream {
-    inner: Arc<StreamInner>,
+    inner: StreamBackend,
+}
+
+#[derive(Clone)]
+enum StreamBackend {
+    Vsock(Arc<StreamInner>),
+    #[cfg(unix)]
+    Unix(Arc<UnixStreamInner>),
 }
 
 struct StreamInner {
@@ -399,26 +416,67 @@ impl Drop for StreamInner {
     }
 }
 
+#[cfg(unix)]
+struct UnixStreamInner {
+    stream: std::os::unix::net::UnixStream,
+    open: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl Drop for UnixStreamInner {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 impl VsockStream {
     /// What arrived, waiting for something; empty once the guest has
     /// closed and everything it sent has been read.
     ///
     /// # Errors
     ///
-    /// The connection is gone from the device.
+    /// The connection is gone from the device or its socket failed.
     pub fn read(&self) -> Result<Vec<u8>> {
-        loop {
-            let seen = self.inner.progress.current();
-            let (data, open) = {
-                let mut device = self.inner.device.lock();
-                let data = device.recv(self.inner.id)?;
-                let open = device.receive_open(self.inner.id);
-                (data, open)
-            };
-            if !data.is_empty() || !open {
-                return Ok(data);
+        match &self.inner {
+            StreamBackend::Vsock(inner) => loop {
+                let seen = inner.progress.current();
+                let (data, open) = {
+                    let mut device = inner.device.lock();
+                    let data = device.recv(inner.id)?;
+                    let open = device.receive_open(inner.id);
+                    (data, open)
+                };
+                if !data.is_empty() || !open {
+                    return Ok(data);
+                }
+                inner.progress.wait_past(seen, Duration::from_secs(1));
+            },
+            #[cfg(unix)]
+            StreamBackend::Unix(inner) => {
+                use std::io::Read;
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match (&inner.stream).read(&mut buf) {
+                        Ok(0) => {
+                            inner
+                                .open
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            return Ok(Vec::new());
+                        }
+                        Ok(n) => {
+                            buf.truncate(n);
+                            return Ok(buf);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            inner
+                                .open
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            return Err(AgentError::Script(format!("agent stream: {e}")));
+                        }
+                    }
+                }
             }
-            self.inner.progress.wait_past(seen, Duration::from_secs(1));
         }
     }
 
@@ -428,46 +486,84 @@ impl VsockStream {
     ///
     /// The guest closed the connection first.
     pub fn write_all(&self, mut data: &[u8]) -> Result<()> {
-        while !data.is_empty() {
-            let seen = self.inner.progress.current();
-            let sent = {
-                let mut device = self.inner.device.lock();
-                if !matches!(
-                    device.state(self.inner.id),
-                    Some(VsockConnectionState::Established)
-                ) {
-                    return Err(AgentError::Script("the guest closed the connection".into()));
+        match &self.inner {
+            StreamBackend::Vsock(inner) => {
+                while !data.is_empty() {
+                    let seen = inner.progress.current();
+                    let sent = {
+                        let mut device = inner.device.lock();
+                        if !matches!(
+                            device.state(inner.id),
+                            Some(VsockConnectionState::Established)
+                        ) {
+                            return Err(AgentError::Script(
+                                "the guest closed the connection".into(),
+                            ));
+                        }
+                        device.send(inner.id, data)?
+                    };
+                    data = &data[sent..];
+                    if sent == 0 {
+                        inner.progress.wait_past(seen, Duration::from_millis(100));
+                    }
                 }
-                device.send(self.inner.id, data)?
-            };
-            data = &data[sent..];
-            if sent == 0 {
-                self.inner
-                    .progress
-                    .wait_past(seen, Duration::from_millis(100));
+                Ok(())
+            }
+            #[cfg(unix)]
+            StreamBackend::Unix(inner) => {
+                use std::io::Write;
+                (&inner.stream).write_all(data).map_err(|e| {
+                    inner
+                        .open
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    AgentError::Script(format!("the guest closed the connection: {e}"))
+                })
             }
         }
-        Ok(())
     }
 
     /// Whether the connection still carries anything.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        matches!(
-            self.inner.device.lock().state(self.inner.id),
-            Some(VsockConnectionState::Established)
-        )
+        match &self.inner {
+            StreamBackend::Vsock(inner) => matches!(
+                inner.device.lock().state(inner.id),
+                Some(VsockConnectionState::Established)
+            ),
+            #[cfg(unix)]
+            StreamBackend::Unix(inner) => inner.open.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Close both directions now, whoever else holds a clone.
     pub fn close(&self) {
-        let _ = self.inner.device.lock().close(self.inner.id);
+        match &self.inner {
+            StreamBackend::Vsock(inner) => {
+                let _ = inner.device.lock().close(inner.id);
+            }
+            #[cfg(unix)]
+            StreamBackend::Unix(inner) => {
+                inner
+                    .open
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = inner.stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
     }
 
     /// Send EOF without discarding the guest's remaining response.
     pub fn shutdown_write(&self) -> Result<()> {
-        self.inner.device.lock().shutdown_write(self.inner.id)?;
-        Ok(())
+        match &self.inner {
+            StreamBackend::Vsock(inner) => {
+                inner.device.lock().shutdown_write(inner.id)?;
+                Ok(())
+            }
+            #[cfg(unix)]
+            StreamBackend::Unix(inner) => inner
+                .stream
+                .shutdown(std::net::Shutdown::Write)
+                .map_err(|e| AgentError::Script(format!("shutdown write: {e}"))),
+        }
     }
 }
 

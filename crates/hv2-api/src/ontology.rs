@@ -5356,6 +5356,41 @@ impl HyperMachineOntology {
                     .to_string(),
                 reference: "crates/hv2-api/src/snapshot_routes.rs".to_string(),
             },
+            Guardrail {
+                id: "process-backend-shares-the-host-kernel".to_string(),
+                severity: GuardrailSeverity::Warning,
+                title: "Process-backend sandboxes share the host kernel, with no syscall filter"
+                    .to_string(),
+                description: "A node started with `--backend process` runs each sandbox \
+                    as Linux namespaces on the host's kernel, not as a microVM. A kernel bug \
+                    reachable from an unprivileged user namespace escapes every sandbox on \
+                    the node at once. The backend installs no seccomp filter, caps no CPU \
+                    or disk, enforces memory only where the daemon's user has a delegated \
+                    cgroup, and runs every sandbox as the daemon's own host uid. Network is \
+                    loopback only. Memory snapshots, fork, standby, checkpoints, 9P volumes \
+                    and block disks are refused."
+                    .to_string(),
+                applies_to: [
+                    "node_create_sandbox",
+                    "node_create_sandbox_v2",
+                    "node_daytona_create_sandbox",
+                    "node_daytona_v2_create_sandbox",
+                    "node_exec_in_sandbox",
+                    "node_connect_sandbox",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+                condition: "The node runs `--backend process` and its sandboxes run code \
+                    from parties who must not reach the host or each other."
+                    .to_string(),
+                mitigation: "Use the microVM backend for mutually untrusted tenants. Offer \
+                    the process backend where the tenants could already run code as that \
+                    user on that host, delegate a cgroup so memory limits hold, and watch \
+                    the free space under `--process-dir`."
+                    .to_string(),
+                reference: "docs/PROCESS_BACKEND.md#the-boundary".to_string(),
+            },
         ]
         .into_iter()
         .chain(template_operations::template_guardrails())
@@ -8816,6 +8851,7 @@ mod tests {
             "schedule-receipts-trust-the-operator",
             "daytona-node-main-api-is-every-tenants",
             "daytona-records-and-lifecycle",
+            "process-backend-shares-the-host-kernel",
         ];
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for id in ids {

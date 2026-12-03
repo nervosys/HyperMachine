@@ -1,0 +1,95 @@
+# The process backend: sandboxes with no VM, no KVM and no root
+
+`hv2-sandboxd --backend process` serves the same E2B and Daytona APIs as the
+default microVM backend. Each sandbox is a set of Linux namespaces with
+`hv2-guest-agentd` as PID 1, not a VM. It is for hosts that give a user neither
+`/dev/kvm` nor root, such as HPC compute nodes and many CI runners. It is a
+weaker boundary than a microVM; see [The boundary](#the-boundary) before
+offering it to anyone you do not trust with the host kernel.
+
+```text
+hv2-sandboxd --backend process \
+    --guest-agent /path/to/hv2-guest-agentd \
+    --rootfs /srv/rootfs/ubuntu            # or --template NAME=DIR, repeatable
+    [--process-dir DIR]                    # images, sandboxes, sockets
+    [--process-bind HOST:INSIDE ...]       # extra read-only binds
+```
+
+Linux only. At startup it checks that the host enforces filesystem, process
+and network isolation and `no_new_privs` for an unprivileged user (user
+namespaces and overlayfs), and refuses to start otherwise.
+
+## What a sandbox is
+
+- **Namespaces.** Its own user, mount, PID, IPC and network namespaces. The
+  user namespace maps one uid: the daemon's own uid appears as root inside.
+- **Filesystem.** The image directory, shared read-only by every sandbox
+  made from it, under an overlayfs whose writable layer is the sandbox's
+  `changes/` directory, entered with `pivot_root`. Each sandbox also gets a
+  `/dev` of its own. `--process-bind` adds read-only host paths.
+- **Images.** A template is a root filesystem directory (`--rootfs`,
+  `--template`). An OCI image named at create is pulled and unpacked once
+  into `images/`, and every sandbox from it shares that copy. The unpacker
+  resolves links in memory, never writes through a link (including one an
+  earlier layer left on disk), and strips setuid and setgid bits.
+- **Lifecycle.** Pausing or stopping a sandbox ends all of its processes and
+  keeps `changes/`. Resuming starts the agent again over the same
+  directories: files and shell sessions come back, running processes do not.
+  Deleting it removes `changes/`, `work/` and its socket directory.
+- **The agent.** The daemon talks to the agent over a Unix socket in an
+  owner-only run directory. The agent serves the same toolbox (exec,
+  files, sessions) as in a microVM. As PID 1 it reaps orphans and
+  passes stop signals on.
+
+## What it refuses
+
+Things that need a VM's memory or devices answer an error rather than
+pretending:
+
+| Request | Answer |
+|---|---|
+| `memory=true` on pause, resume or connect (keep or restore running processes) | 400 |
+| Create from a VM snapshot, 9P `volumeMounts`, block `diskMount`, `autoCheckpoint` | 400 |
+| Fork, standby, checkpoints, snapshots, machines, step builds | 501 |
+| `--network`, `--require-template`, `--warm-pool`, `--disk-slot`, `--template-size`, `--idle-standby-after` at startup | refused, daemon does not start |
+
+## The boundary
+
+A process sandbox shares the host's kernel. Every system call it makes is
+served by that kernel, so a kernel bug reachable from an unprivileged user
+namespace is a way out of every sandbox on the host at once. A microVM puts a
+guest kernel and the hypervisor in between, and gVisor (open-daytona) puts a
+user-space kernel in between. Neither is in the path here.
+
+What stands in the way:
+
+- the namespaces above, and `pivot_root` into the overlay;
+- no capabilities in the host's user namespace, and `no_new_privs`;
+- no network: the network namespace has loopback only, always. There is no
+  egress policy to configure because there is no egress;
+- a cgroup v2 memory limit (`memory.max`, swap 0), only where this user has
+  a delegated cgroup. Without one the size's memory is reported but **not
+  enforced**.
+
+What it does not have, all of which a microVM sandbox does:
+
+- **No syscall filter.** The process backend installs no seccomp shield.
+  The kernel's whole unprivileged surface is reachable.
+- **No CPU cap**, and no memory cap without cgroup delegation.
+- **No disk cap.** `changes/` grows until the host's filesystem is full.
+- **One uid inside.** Every process in a sandbox is the same host uid as the
+  daemon. The sandboxes are kept apart by namespaces, not by uids.
+
+Offer it where the tenants could already run code as that user on that host,
+for example one user's own jobs on an HPC allocation. For mutually untrusted
+tenants, use the microVM backend.
+
+## Checks
+
+- `crates/hv2-sandboxd/tests/process_backend.rs` drives a real daemon through
+  the E2B, envd and Daytona APIs (create, exec, files, pause and resume keeping
+  files, Daytona sessions that persist, delete). It is run as root and as an
+  unprivileged user.
+- `process_backend.rs` unit tests cover the unpacker: setuid stripping,
+  entries that resolve onto one path, and an image that tries to write
+  through a link it left on disk.

@@ -123,7 +123,7 @@ impl AgentVMBuilder {
         let sandbox = Sandbox::new(self.sandbox_config);
 
         Ok(AgentVM {
-            vm: Arc::new(vm),
+            backend: GuestBackend::Vm(Arc::new(vm)),
             script_engine: Arc::new(script_engine),
             sandbox: Arc::new(sandbox),
             script_timeout: self.script_timeout,
@@ -139,9 +139,41 @@ impl Default for AgentVMBuilder {
     }
 }
 
-/// Virtual machine with AI agent scripting capabilities
+enum GuestBackend {
+    Vm(Arc<VM>),
+    #[cfg(target_os = "linux")]
+    Process(ProcessState),
+}
+
+#[cfg(target_os = "linux")]
+struct ProcessState {
+    guest: parking_lot::Mutex<Option<crate::process_guest::ProcessGuest>>,
+    socket: std::path::PathBuf,
+    vcpu_count: u32,
+    memory_size: u64,
+}
+
+/// How to open a fresh connection to the guest agent.
+#[derive(Clone)]
+enum ChannelTarget {
+    Vsock(Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>),
+    #[cfg(target_os = "linux")]
+    Unix(std::path::PathBuf),
+}
+
+impl ChannelTarget {
+    fn connect(&self, timeout: Duration) -> Result<GuestAgent> {
+        match self {
+            Self::Vsock(device) => GuestAgent::over_vsock(Arc::clone(device), timeout),
+            #[cfg(target_os = "linux")]
+            Self::Unix(path) => GuestAgent::over_unix(path),
+        }
+    }
+}
+
+/// Virtual machine (or namespace process sandbox) with AI agent capabilities.
 pub struct AgentVM {
-    vm: Arc<VM>,
+    backend: GuestBackend,
     script_engine: Arc<ScriptEngine>,
     sandbox: Arc<Sandbox>,
     script_timeout: Duration,
@@ -159,6 +191,68 @@ impl AgentVM {
     /// Create a new builder
     pub fn builder() -> AgentVMBuilder {
         AgentVMBuilder::new()
+    }
+
+    /// Wrap a running [`crate::process_guest::ProcessGuest`] so every guest
+    /// agent operation (exec, processes, files, port forwards) drives it the
+    /// same way as a microVM, without KVM or root.
+    #[cfg(target_os = "linux")]
+    pub fn from_process(
+        guest: crate::process_guest::ProcessGuest,
+        capabilities: CapabilitySet,
+        vcpu_count: u32,
+        memory_size: u64,
+    ) -> Self {
+        let socket = guest.socket().to_path_buf();
+        let sandbox_config = SandboxConfig::default();
+        let script_engine = ScriptEngine::with_limits(capabilities.clone(), &sandbox_config);
+        let sandbox = Sandbox::new(sandbox_config);
+        Self {
+            backend: GuestBackend::Process(ProcessState {
+                guest: parking_lot::Mutex::new(Some(guest)),
+                socket,
+                vcpu_count,
+                memory_size,
+            }),
+            script_engine: Arc::new(script_engine),
+            sandbox: Arc::new(sandbox),
+            script_timeout: Duration::from_secs(300),
+            started_at: RwLock::new(Some(Instant::now())),
+            capabilities,
+        }
+    }
+
+    /// Whether this guest is a Linux namespace process sandbox rather than a VM.
+    #[must_use]
+    pub fn is_process(&self) -> bool {
+        match &self.backend {
+            GuestBackend::Vm(_) => false,
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(_) => true,
+        }
+    }
+
+    /// The underlying microVM, or `None` for a process sandbox.
+    #[must_use]
+    pub fn try_vm(&self) -> Option<Arc<VM>> {
+        match &self.backend {
+            GuestBackend::Vm(vm) => Some(Arc::clone(vm)),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(_) => None,
+        }
+    }
+
+    fn require_vm(&self, what: &str) -> Result<&Arc<VM>> {
+        // Only a process sandbox, which is Linux's alone, is refused.
+        #[cfg(not(target_os = "linux"))]
+        let _ = what;
+        match &self.backend {
+            GuestBackend::Vm(vm) => Ok(vm),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(_) => Err(AgentError::Script(format!(
+                "{what} requires a microVM backend (not available on a process sandbox)"
+            ))),
+        }
     }
 
     /// The wall-clock bound applied to a script.
@@ -182,7 +276,7 @@ impl AgentVM {
         // The `Sandbox` is a policy object, not OS-level containment: what keeps
         // a script off the network and filesystem is that Rhai's default engine
         // registers no I/O at all.
-        let vm = Arc::clone(&self.vm);
+        let vm = Arc::clone(self.require_vm("agent scripting")?);
         let script_engine = Arc::clone(&self.script_engine);
         let script = script.to_string();
 
@@ -198,7 +292,18 @@ impl AgentVM {
 
     /// Get VM state
     pub fn state(&self) -> VMState {
-        self.vm.state()
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.state(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => {
+                let guard = proc.guest.lock();
+                if guard.as_ref().is_some_and(|g| g.running()) {
+                    VMState::Running
+                } else {
+                    VMState::Stopped
+                }
+            }
+        }
     }
 
     /// Start the VM without executing guest code.
@@ -207,7 +312,7 @@ impl AgentVM {
     /// rest of the stack, but nothing drives its vCPUs. Use [`Self::launch`] to
     /// actually boot the guest.
     pub async fn start(&self) -> Result<()> {
-        self.vm.start().await?;
+        self.require_vm("start")?.start().await?;
         *self.started_at.write().await = Some(Instant::now());
         Ok(())
     }
@@ -218,7 +323,7 @@ impl AgentVM {
     /// On return the guest is executing on a background task. This is what a
     /// CLI or API "start this VM" handler wants.
     pub async fn launch(&self) -> Result<()> {
-        self.vm.launch().await?;
+        self.require_vm("launch")?.launch().await?;
         *self.started_at.write().await = Some(Instant::now());
         Ok(())
     }
@@ -242,7 +347,7 @@ impl AgentVM {
         snapshot: &std::path::Path,
         prefault: &[(u64, u64)],
     ) -> Result<()> {
-        self.vm
+        self.require_vm("snapshot restore")?
             .launch_from_snapshot_prefaulted(
                 snapshot,
                 hv2_core::snapshot::machine::ClockOnRestore::Continue,
@@ -256,14 +361,15 @@ impl AgentVM {
     /// Every guest page this VM has touched since its memory was mapped, as
     /// guest-physical (address, length) ranges. See `VM::touched_ranges`.
     pub fn touched_ranges(&self) -> Result<Vec<(u64, u64)>> {
-        Ok(self.vm.touched_ranges()?)
+        Ok(self.require_vm("touched_ranges")?.touched_ranges()?)
     }
 
     /// Pause, write this VM to `snapshot`, and resume it.
     pub async fn snapshot_to(&self, snapshot: &std::path::Path) -> Result<()> {
-        self.vm.pause().await?;
-        let written = self.vm.snapshot_with(snapshot, true).await;
-        self.vm.resume().await?;
+        let vm = self.require_vm("snapshot")?;
+        vm.pause().await?;
+        let written = vm.snapshot_with(snapshot, true).await;
+        vm.resume().await?;
         written?;
         Ok(())
     }
@@ -275,9 +381,10 @@ impl AgentVM {
     /// host, and [`Self::launch_from_snapshot`] on a fresh VM brings it back.
     /// On failure the VM is resumed rather than left paused.
     pub async fn suspend_to(&self, snapshot: &std::path::Path) -> Result<()> {
-        self.vm.pause().await?;
-        if let Err(e) = self.vm.snapshot_layered(snapshot).await {
-            self.vm.resume().await?;
+        let vm = self.require_vm("suspend")?;
+        vm.pause().await?;
+        if let Err(e) = vm.snapshot_layered(snapshot).await {
+            vm.resume().await?;
             return Err(e.into());
         }
         self.stop().await
@@ -291,9 +398,10 @@ impl AgentVM {
     /// the only kind such a guest can have. On failure the VM is resumed
     /// rather than left paused.
     pub async fn suspend_whole_to(&self, snapshot: &std::path::Path) -> Result<()> {
-        self.vm.pause().await?;
-        if let Err(e) = self.vm.snapshot_with(snapshot, false).await {
-            self.vm.resume().await?;
+        let vm = self.require_vm("suspend")?;
+        vm.pause().await?;
+        if let Err(e) = vm.snapshot_with(snapshot, false).await {
+            vm.resume().await?;
             return Err(e.into());
         }
         self.stop().await
@@ -319,17 +427,18 @@ impl AgentVM {
         whole: bool,
         while_paused: impl FnOnce() -> std::result::Result<T, String>,
     ) -> Result<T> {
-        self.vm.pause().await?;
+        let vm = self.require_vm("checkpoint")?;
+        vm.pause().await?;
         let written = if whole {
-            self.vm.snapshot_with(snapshot, false).await
+            vm.snapshot_with(snapshot, false).await
         } else {
-            self.vm.snapshot_layered(snapshot).await
+            vm.snapshot_layered(snapshot).await
         };
         let copied = match &written {
             Ok(()) => Some(tokio::task::block_in_place(while_paused)),
             Err(_) => None,
         };
-        self.vm.resume().await?;
+        vm.resume().await?;
         written?;
         copied
             .expect("run when the snapshot was written")
@@ -349,9 +458,10 @@ impl AgentVM {
         &self,
         while_paused: impl FnOnce() -> std::result::Result<T, String>,
     ) -> Result<T> {
-        self.vm.pause().await?;
+        let vm = self.require_vm("pause")?;
+        vm.pause().await?;
         let done = tokio::task::block_in_place(while_paused);
-        self.vm.resume().await?;
+        vm.resume().await?;
         done.map_err(AgentError::Script)
     }
 
@@ -359,9 +469,10 @@ impl AgentVM {
     /// image it was restored from, and resume it: a checkpoint to fork from,
     /// which the guest sees as a pause of a few milliseconds.
     pub async fn checkpoint_to(&self, snapshot: &std::path::Path) -> Result<()> {
-        self.vm.pause().await?;
-        let written = self.vm.snapshot_layered(snapshot).await;
-        self.vm.resume().await?;
+        let vm = self.require_vm("checkpoint")?;
+        vm.pause().await?;
+        let written = vm.snapshot_layered(snapshot).await;
+        vm.resume().await?;
         written?;
         Ok(())
     }
@@ -389,12 +500,27 @@ impl AgentVM {
 
     /// Whether this VM has a boot source configured.
     pub fn has_boot_source(&self) -> bool {
-        self.vm.config().boot.is_some()
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.config().boot.is_some(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(_) => false,
+        }
     }
 
-    /// Stop the VM
+    /// Stop the VM or process sandbox.
     pub async fn stop(&self) -> Result<()> {
-        self.vm.stop().await?;
+        match &self.backend {
+            GuestBackend::Vm(vm) => {
+                vm.stop().await?;
+            }
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => {
+                let guest = proc.guest.lock().take();
+                if let Some(guest) = guest {
+                    let _ = tokio::task::spawn_blocking(move || guest.stop()).await;
+                }
+            }
+        }
         *self.started_at.write().await = None;
         Ok(())
     }
@@ -402,33 +528,42 @@ impl AgentVM {
     /// Stop the guest's vCPUs and keep its memory resident; the next thing
     /// sent to it resumes it. See [`hv2_core::VM::standby`].
     pub async fn standby(&self) -> Result<()> {
-        self.vm.standby().await?;
+        self.require_vm("standby")?.standby().await?;
         Ok(())
     }
 
     /// Whether the guest is stopped in standby, waiting for traffic.
     pub fn in_standby(&self) -> bool {
-        self.vm.in_standby()
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.in_standby(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(_) => false,
+        }
     }
 
     /// Pause the VM
     pub async fn pause(&self) -> Result<()> {
-        self.vm.pause().await?;
+        self.require_vm("pause")?.pause().await?;
         Ok(())
     }
 
     /// Resume the VM
     pub async fn resume(&self) -> Result<()> {
-        self.vm.resume().await?;
+        self.require_vm("resume")?.resume().await?;
         Ok(())
     }
 
     /// Get VM metrics for AI monitoring
     pub async fn get_metrics(&self) -> Result<VMMetrics> {
+        let (vcpu_count, memory_size) = match &self.backend {
+            GuestBackend::Vm(vm) => (vm.vcpus().len() as u32, vm.memory().total_size()),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => (proc.vcpu_count, proc.memory_size),
+        };
         Ok(VMMetrics {
-            state: self.vm.state(),
-            vcpu_count: self.vm.vcpus().len() as u32,
-            memory_size: self.vm.memory().total_size(),
+            state: self.state(),
+            vcpu_count,
+            memory_size,
             uptime_seconds: self
                 .started_at
                 .read()
@@ -454,7 +589,8 @@ impl AgentVM {
     /// without a boot source moves a VM to `Running` but never executes it, and
     /// reporting 0% there would claim an idle guest where there is no guest.
     pub async fn cpu_usage_percent(&self) -> Option<f64> {
-        let stats = self.vm.all_vcpu_stats();
+        let vm = self.try_vm()?;
+        let stats = vm.all_vcpu_stats();
         if stats.iter().all(|s| s.exits() == 0) {
             return None;
         }
@@ -481,16 +617,22 @@ impl AgentVM {
     /// console would read as a silent guest and send an agent looking for a
     /// bug that is not there.
     pub async fn console_output(&self) -> Option<String> {
-        let per_device = self.vm.console_output_by_device().await;
-        if per_device.is_empty() {
-            return None;
+        match &self.backend {
+            GuestBackend::Vm(vm) => {
+                let per_device = vm.console_output_by_device().await;
+                if per_device.is_empty() {
+                    return None;
+                }
+                Some(
+                    per_device
+                        .iter()
+                        .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+                        .collect(),
+                )
+            }
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => proc.guest.lock().as_ref().map(|g| g.log_text()),
         }
-        Some(
-            per_device
-                .iter()
-                .map(|(_, bytes)| String::from_utf8_lossy(bytes))
-                .collect(),
-        )
     }
 
     /// Attach the vsock channel a guest agent will connect over.
@@ -499,14 +641,16 @@ impl AgentVM {
     /// on its command line: virtio-mmio has no enumeration, so a guest that is
     /// not told the window exists will never probe it.
     pub async fn attach_guest_channel(&self, guest_cid: u64) -> Result<()> {
-        self.vm.attach_vsock(guest_cid).await?;
+        self.require_vm("attach_guest_channel")?
+            .attach_vsock(guest_cid)
+            .await?;
         Ok(())
     }
 
     /// Kernel arguments that make a Linux guest find the channel attached by
     /// [`Self::attach_guest_channel`], or `None` if none is attached.
     pub fn guest_kernel_args(&self) -> Option<String> {
-        self.vm.vsock_kernel_args()
+        self.try_vm().and_then(|vm| vm.vsock_kernel_args())
     }
 
     /// Run a program inside the guest and wait for it to finish.
@@ -544,28 +688,15 @@ impl AgentVM {
         user: Option<&str>,
         timeout: Duration,
     ) -> Result<GuestExec> {
-        if !self.capabilities.has(Capability::GuestExec) {
-            return Err(AgentError::PermissionDenied(
-                "running a command inside the guest requires the GuestExec capability".to_string(),
-            ));
-        }
+        let target = self.guest_channel("run a command inside the guest")?;
 
-        let Some(device) = self.vm.vsock() else {
-            return Err(AgentError::Script(
-                "this VM has no guest channel: call attach_guest_channel() before the guest \
-                 boots, and put guest_kernel_args() on its kernel command line"
-                    .to_string(),
-            ));
-        };
-
-        // The client polls a device that only moves bytes when the guest kicks
-        // a queue, so it blocks. Keeping that off the async runtime is what
-        // stops one slow guest from stalling every other task.
+        // The client polls a device (or blocks on a Unix socket), so keep it
+        // off the async runtime.
         let program = program.to_string();
         let args = args.to_vec();
         let user = user.map(str::to_string);
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.exec_as(&program, &args, None, None, user.as_deref(), timeout)
         })
         .await
@@ -600,19 +731,19 @@ impl AgentVM {
         owner: Option<&str>,
         timeout: Duration,
     ) -> Result<()> {
-        let device = self.file_channel()?;
+        let target = self.file_channel()?;
         let path = path.to_string();
         let owner = owner.map(str::to_string);
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.write_file_as(&path, &data, owner.as_deref(), timeout)
         })
         .await
         .map_err(|e| AgentError::Script(format!("guest file write task failed: {e}")))?
     }
 
-    /// A connection to TCP `port` inside the guest, carried over vsock: a
-    /// sandbox's web server reached from the host, with or without a network.
+    /// A connection to TCP `port` inside the guest, carried over vsock or Unix:
+    /// a sandbox's web server reached from the host, with or without a network.
     ///
     /// # Errors
     ///
@@ -622,17 +753,15 @@ impl AgentVM {
         port: u16,
         timeout: Duration,
     ) -> Result<(crate::guest_agent::VsockStream, Vec<u8>)> {
-        let device = self.file_channel()?;
-        tokio::task::spawn_blocking(move || {
-            GuestAgent::over_vsock(device, timeout)?.forward(port, timeout)
-        })
-        .await
-        .map_err(|e| AgentError::Script(format!("guest forward task failed: {e}")))?
+        let target = self.file_channel()?;
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.forward(port, timeout))
+            .await
+            .map_err(|e| AgentError::Script(format!("guest forward task failed: {e}")))?
     }
 
     /// The next connection a guest program makes to its TCP `port`, carried
-    /// over vsock out to the host: see [`GuestAgent::listen`]. Returns once
-    /// the guest listens, not when a program connects.
+    /// over vsock or Unix out to the host: see [`GuestAgent::listen`]. Returns
+    /// once the guest listens, not when a program connects.
     ///
     /// # Errors
     ///
@@ -642,15 +771,13 @@ impl AgentVM {
         port: u16,
         timeout: Duration,
     ) -> Result<(crate::guest_agent::VsockStream, Vec<u8>)> {
-        let device = self.file_channel()?;
-        tokio::task::spawn_blocking(move || {
-            GuestAgent::over_vsock(device, timeout)?.listen(port, timeout)
-        })
-        .await
-        .map_err(|e| AgentError::Script(format!("guest listen task failed: {e}")))?
+        let target = self.file_channel()?;
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.listen(port, timeout))
+            .await
+            .map_err(|e| AgentError::Script(format!("guest listen task failed: {e}")))?
     }
 
-    /// Open a framed UDP connection to a guest loopback port over vsock.
+    /// Open a framed UDP connection to a guest loopback port.
     ///
     /// # Errors
     /// Requires GuestExec, a nonzero port and successful guest socket setup.
@@ -663,15 +790,13 @@ impl AgentVM {
         if port == 0 {
             return Err(AgentError::Script("UDP port must be nonzero".into()));
         }
-        let device = self.file_channel()?;
-        tokio::task::spawn_blocking(move || {
-            GuestAgent::over_vsock(device, timeout)?.forward_udp(port, timeout)
-        })
-        .await
-        .map_err(|e| AgentError::Script(format!("guest UDP forward task failed: {e}")))?
+        let target = self.file_channel()?;
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.forward_udp(port, timeout))
+            .await
+            .map_err(|e| AgentError::Script(format!("guest UDP forward task failed: {e}")))?
     }
 
-    /// Open a framed IPv6 loopback UDP connection over vsock.
+    /// Open a framed IPv6 loopback UDP connection.
     ///
     /// # Errors
     /// Requires GuestExec, a nonzero port and guest IPv6 socket support.
@@ -683,9 +808,9 @@ impl AgentVM {
         if port == 0 {
             return Err(AgentError::Script("UDP port must be nonzero".into()));
         }
-        let device = self.file_channel()?;
+        let target = self.file_channel()?;
         tokio::task::spawn_blocking(move || {
-            GuestAgent::over_vsock(device, timeout)?.forward_udp_ipv6(port, timeout)
+            target.connect(timeout)?.forward_udp_ipv6(port, timeout)
         })
         .await
         .map_err(|e| AgentError::Script(format!("guest IPv6 UDP forward task failed: {e}")))?
@@ -703,13 +828,11 @@ impl AgentVM {
         path: &str,
         timeout: Duration,
     ) -> Result<(Box<dyn crate::GuestChannel>, Vec<u8>)> {
-        let device = self.file_channel()?;
+        let target = self.file_channel()?;
         let path = path.to_string();
-        tokio::task::spawn_blocking(move || {
-            GuestAgent::over_vsock(device, timeout)?.mount_volume(&path, timeout)
-        })
-        .await
-        .map_err(|e| AgentError::Script(format!("guest mount task failed: {e}")))?
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.mount_volume(&path, timeout))
+            .await
+            .map_err(|e| AgentError::Script(format!("guest mount task failed: {e}")))?
     }
 
     /// What the guest is using, as it sees it.
@@ -718,8 +841,8 @@ impl AgentVM {
     ///
     /// Requires the `GuestExec` capability; propagates the guest's refusal.
     pub async fn stats_in_guest(&self, timeout: Duration) -> Result<hv2_guest_agent::GuestStats> {
-        let device = self.file_channel()?;
-        tokio::task::spawn_blocking(move || GuestAgent::over_vsock(device, timeout)?.stats(timeout))
+        let target = self.file_channel()?;
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.stats(timeout))
             .await
             .map_err(|e| AgentError::Script(format!("guest stats task failed: {e}")))?
     }
@@ -735,10 +858,10 @@ impl AgentVM {
         limit: u64,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
-        let device = self.file_channel()?;
+        let target = self.file_channel()?;
         let path = path.to_string();
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.read_file(&path, limit, timeout)
         })
         .await
@@ -757,14 +880,13 @@ impl AgentVM {
         timeout: Duration,
         run: impl FnOnce(&mut GuestAgent) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let device = self.file_channel()?;
+        let target = self.file_channel()?;
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device.clone(), timeout)?;
+            let mut agent = target.connect(timeout)?;
             match run(&mut agent) {
                 Err(e) if crate::is_unsupported_op(&e) => {
                     drop(agent);
-                    match GuestAgent::over_vsock(device, timeout).and_then(|mut a| a.ping(timeout))
-                    {
+                    match target.connect(timeout).and_then(|mut a| a.ping(timeout)) {
                         Ok(_) => Err(e),
                         Err(_) => Err(AgentError::Script(format!(
                             "the connection to the guest agent closed during {what}"
@@ -1046,21 +1168,22 @@ impl AgentVM {
 
     /// The guest channel, for moving files: gated as running a command is,
     /// since writing any file is as much power over the guest.
-    fn file_channel(
-        &self,
-    ) -> Result<std::sync::Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>>
-    {
+    fn file_channel(&self) -> Result<ChannelTarget> {
         if !self.capabilities.has(Capability::GuestExec) {
             return Err(AgentError::PermissionDenied(
                 "moving files in the guest requires the GuestExec capability".to_string(),
             ));
         }
-        self.vm.vsock().ok_or_else(|| {
-            AgentError::Script(
-                "this VM has no guest channel: call attach_guest_channel() before the guest boots"
-                    .to_string(),
-            )
-        })
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.vsock().map(ChannelTarget::Vsock).ok_or_else(|| {
+                AgentError::Script(
+                    "this VM has no guest channel: call attach_guest_channel() before the guest boots"
+                        .to_string(),
+                )
+            }),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => Ok(ChannelTarget::Unix(proc.socket.clone())),
+        }
     }
 
     /// Start a program in the guest and leave it running.
@@ -1104,14 +1227,14 @@ impl AgentVM {
         user: Option<&str>,
         timeout: Duration,
     ) -> Result<u32> {
-        let device = self.guest_channel("start a program in the guest")?;
+        let target = self.guest_channel("start a program in the guest")?;
         let program = program.to_string();
         let args = args.to_vec();
         let cwd = cwd.map(str::to_string);
         let envs = envs.clone();
         let user = user.map(str::to_string);
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.start_as(
                 &program,
                 &args,
@@ -1133,9 +1256,9 @@ impl AgentVM {
     /// Requires the `GuestExec` capability. Fails if the guest does not know
     /// that pid.
     pub async fn poll_in_guest(&self, pid: u32, timeout: Duration) -> Result<GuestOutput> {
-        let device = self.guest_channel("poll a program in the guest")?;
+        let target = self.guest_channel("poll a program in the guest")?;
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.poll(pid, timeout)
         })
         .await
@@ -1155,10 +1278,10 @@ impl AgentVM {
         close: bool,
         timeout: Duration,
     ) -> Result<()> {
-        let device = self.guest_channel("write to a program in the guest")?;
+        let target = self.guest_channel("write to a program in the guest")?;
         let data = data.to_string();
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.write_stdin(pid, &data, close, timeout)
         })
         .await
@@ -1178,9 +1301,9 @@ impl AgentVM {
         size: PtySize,
         timeout: Duration,
     ) -> Result<()> {
-        let device = self.guest_channel("resize a terminal in the guest")?;
+        let target = self.guest_channel("resize a terminal in the guest")?;
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.resize_pty(pid, size, timeout)
         })
         .await
@@ -1201,14 +1324,14 @@ impl AgentVM {
     ///
     /// The agent could not be reached, or could not reseed.
     pub async fn after_restore(&self, timeout: Duration) -> Result<()> {
-        let device = self.guest_channel("resynchronise a restored guest")?;
+        let target = self.guest_channel("resynchronise a restored guest")?;
         let mut entropy = rand::random::<[u8; 32]>().to_vec();
         entropy.extend_from_slice(&rand::random::<[u8; 32]>());
-        let vm_name = self.vm.config().name.clone();
+        let vm_name = self.guest_name();
         let queued_at = std::time::Instant::now();
         let reseeded = tokio::task::spawn_blocking(move || {
             let started_at = std::time::Instant::now();
-            let mut agent = match GuestAgent::over_vsock(device, timeout) {
+            let mut agent = match target.connect(timeout) {
                 Ok(agent) => agent,
                 Err(error) => {
                     tracing::debug!(vm = %vm_name,
@@ -1250,36 +1373,41 @@ impl AgentVM {
     /// that pid -- which includes every pid the agent did not start, so this
     /// cannot be used to signal arbitrary processes in the guest.
     pub async fn signal_in_guest(&self, pid: u32, signal: i32, timeout: Duration) -> Result<()> {
-        let device = self.guest_channel("signal a program in the guest")?;
+        let target = self.guest_channel("signal a program in the guest")?;
         tokio::task::spawn_blocking(move || {
-            let mut agent = GuestAgent::over_vsock(device, timeout)?;
+            let mut agent = target.connect(timeout)?;
             agent.signal(pid, signal, timeout)
         })
         .await
         .map_err(|e| AgentError::Script(format!("guest signal task failed: {e}")))?
     }
 
-    /// The vsock device to talk to the guest agent over, with the capability
+    /// The channel to talk to the guest agent over, with the capability
     /// checked.
-    ///
-    /// One place rather than five copies: every call above needs the same two
-    /// refusals, and five copies of them is five chances for one to drift.
-    fn guest_channel(
-        &self,
-        what: &str,
-    ) -> Result<std::sync::Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>>
-    {
+    fn guest_channel(&self, what: &str) -> Result<ChannelTarget> {
         if !self.capabilities.has(Capability::GuestExec) {
             return Err(AgentError::PermissionDenied(format!(
                 "to {what} requires the GuestExec capability"
             )));
         }
-        self.vm.vsock().ok_or_else(|| {
-            AgentError::Script(format!(
-                "this VM has no guest channel, so it cannot {what}: call \
-                 attach_guest_channel() before the guest boots"
-            ))
-        })
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.vsock().map(ChannelTarget::Vsock).ok_or_else(|| {
+                AgentError::Script(format!(
+                    "this VM has no guest channel, so it cannot {what}: call \
+                     attach_guest_channel() before the guest boots"
+                ))
+            }),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => Ok(ChannelTarget::Unix(proc.socket.clone())),
+        }
+    }
+
+    fn guest_name(&self) -> String {
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.config().name.clone(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => proc.socket.display().to_string(),
+        }
     }
 
     /// Ask the guest agent to identify itself, returning its version.
@@ -1288,22 +1416,12 @@ impl AgentVM {
     /// running guest with no agent in it looks exactly like a running guest
     /// with one, until something asks.
     pub async fn ping_guest(&self, timeout: Duration) -> Result<String> {
-        if !self.capabilities.has(Capability::GuestExec) {
-            return Err(AgentError::PermissionDenied(
-                "talking to the guest agent requires the GuestExec capability".to_string(),
-            ));
-        }
-        let Some(device) = self.vm.vsock() else {
-            return Err(AgentError::Script(
-                "this VM has no guest channel: call attach_guest_channel() first".to_string(),
-            ));
-        };
-
-        let vm_name = self.vm.config().name.clone();
+        let target = self.guest_channel("talk to the guest agent")?;
+        let vm_name = self.guest_name();
         let queued_at = std::time::Instant::now();
         tokio::task::spawn_blocking(move || {
             let started_at = std::time::Instant::now();
-            let mut agent = match GuestAgent::over_vsock(device, timeout) {
+            let mut agent = match target.connect(timeout) {
                 Ok(agent) => agent,
                 Err(error) => {
                     tracing::debug!(target: "hv2_agent::cold_readiness", vm = %vm_name,
@@ -1328,9 +1446,15 @@ impl AgentVM {
         .map_err(|e| AgentError::Script(format!("guest ping task failed: {e}")))?
     }
 
-    /// Get the underlying VM
+    /// Get the underlying VM.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a process sandbox ([`Self::is_process`]); use
+    /// [`Self::try_vm`] when a guest may be either backend.
     pub fn vm(&self) -> Arc<VM> {
-        Arc::clone(&self.vm)
+        self.try_vm()
+            .expect("AgentVM::vm() called on a process sandbox; use try_vm()")
     }
 }
 

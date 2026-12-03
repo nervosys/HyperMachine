@@ -159,6 +159,12 @@ enum Refused {
 /// toward [`MAX_PER_SANDBOX`].
 async fn save(state: &Arc<AppState>, sandbox_id: &str, name: &str) -> Result<u64, Refused> {
     let automatic = name == AUTO;
+    if state.process.is_some() {
+        return Err(Refused::Because(
+            StatusCode::NOT_IMPLEMENTED,
+            "checkpoints require --backend vm".into(),
+        ));
+    }
     if state.templates.read().is_empty() {
         return Err(Refused::Because(
             StatusCode::CONFLICT,
