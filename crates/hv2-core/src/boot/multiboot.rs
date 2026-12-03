@@ -156,11 +156,17 @@ pub struct MultibootModule {
 /// that can map memory into a guest (KVM) maps the same file there and copies
 /// nothing at all. See `KvmVm::map_file_into_guest`.
 ///
-/// Mapped, the file must not be truncated or rewritten while the VM is
-/// alive: a page past a new end of file is `SIGBUS` on the host, and a
-/// rewritten page that the guest has not yet read is what it reads. That is
-/// the contract `BootSource` paths already had for snapshot memory images,
-/// and the reason a model file belongs to the host and not to a tenant.
+/// How long the file stays mapped depends on the backend. A backend that
+/// copies (WHPX, HVF) holds this mapping only while it provisions: the loaded
+/// images are dropped once they are in guest RAM, so afterwards the file can
+/// be replaced freely, and on Windows nothing keeps it open. On KVM the file
+/// is mapped into the guest for the VM's whole life, and there it must not be
+/// truncated or rewritten in place (as `cp` over it does): a page past a new
+/// end of file is `SIGBUS` on the host, and a rewritten page the guest has not
+/// yet read is what it reads. Writing a new file and renaming it over the old
+/// one is safe, because the mapping keeps the old file. That is the contract
+/// snapshot memory images already had, and the reason a model file belongs to
+/// the host and not to a tenant.
 #[derive(Clone)]
 pub struct ModuleData(ModuleBytes);
 
