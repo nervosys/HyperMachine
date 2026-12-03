@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796279808874,
+  "lastUpdate": 1796284976193,
   "repoUrl": "https://github.com/nervosys/HyperMachine",
   "entries": {
     "HyperMachine Benchmarks": [
@@ -110807,6 +110807,330 @@ window.BENCHMARK_DATA = {
             "name": "tool_formats/serialize_openai_tools",
             "value": 6048.815,
             "range": "+/- 40.908",
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "opensource@nervosys.ai",
+            "name": "nervosys",
+            "username": "admercs"
+          },
+          "committer": {
+            "email": "opensource@nervosys.ai",
+            "name": "nervosys",
+            "username": "admercs"
+          },
+          "distinct": true,
+          "id": "90bc8bb50abdd0ede2a244f3dda19a96d97a2b61",
+          "message": "CI checks hv2-infer without std on the guest's own target\n\nx86_64-unknown-none is soft-float, and Rust 1.100 turns enabling SSE there\ninto a future-incompatibility warning, which the workflow's -D warnings\nmakes an error, so the step failed on master (9292e58b). The guest is\nnever built for that target. Check against x86_64-hv2-infer.json with\n-Z build-std, as the unikernel build does, and keep the workflow's\nRUSTFLAGS off core and alloc.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-02T23:39:33-08:00",
+          "tree_id": "cc78da57f70383b8f9c9959ff83376ce3f831a73",
+          "url": "https://github.com/nervosys/HyperMachine/commit/90bc8bb50abdd0ede2a244f3dda19a96d97a2b61"
+        },
+        "date": 1796284971035,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "aes_gcm_decrypt/1024",
+            "value": 4277.022,
+            "range": "+/- 16.173",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/16384",
+            "value": 9551.13,
+            "range": "+/- 32.78",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/256",
+            "value": 4029.356,
+            "range": "+/- 18.841",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/4096",
+            "value": 5331.753,
+            "range": "+/- 29.44",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/64",
+            "value": 3929.432,
+            "range": "+/- 11.432",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_decrypt/65536",
+            "value": 27141.408,
+            "range": "+/- 118.181",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/1024",
+            "value": 5231.076,
+            "range": "+/- 17.416",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/16384",
+            "value": 11180.129,
+            "range": "+/- 75.031",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/256",
+            "value": 5000.969,
+            "range": "+/- 48.653",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/4096",
+            "value": 6364.03,
+            "range": "+/- 19.596",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/64",
+            "value": 4890.334,
+            "range": "+/- 17.542",
+            "unit": "ns"
+          },
+          {
+            "name": "aes_gcm_encrypt/65536",
+            "value": 29895.842,
+            "range": "+/- 177.983",
+            "unit": "ns"
+          },
+          {
+            "name": "fips_self_tests",
+            "value": 43167006.5,
+            "range": "+/- 136153.203",
+            "unit": "ns"
+          },
+          {
+            "name": "generate_aes128_key",
+            "value": 902.72,
+            "range": "+/- 3.008",
+            "unit": "ns"
+          },
+          {
+            "name": "generate_aes256_key",
+            "value": 912.889,
+            "range": "+/- 2.314",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/128",
+            "value": 1419.954,
+            "range": "+/- 4.077",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/256",
+            "value": 2524.668,
+            "range": "+/- 8.828",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/32",
+            "value": 588.663,
+            "range": "+/- 1.631",
+            "unit": "ns"
+          },
+          {
+            "name": "hkdf/64",
+            "value": 864.421,
+            "range": "+/- 2.177",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/1024",
+            "value": 904.058,
+            "range": "+/- 2.035",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/16384",
+            "value": 10621.123,
+            "range": "+/- 15.464",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/256",
+            "value": 418.688,
+            "range": "+/- 2.02",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/4096",
+            "value": 2842.682,
+            "range": "+/- 3.435",
+            "unit": "ns"
+          },
+          {
+            "name": "hmac_sha256/64",
+            "value": 296.308,
+            "range": "+/- 1.09",
+            "unit": "ns"
+          },
+          {
+            "name": "ontology/deserialize_ontology",
+            "value": 71547.684,
+            "range": "+/- 243.93",
+            "unit": "ns"
+          },
+          {
+            "name": "ontology/serialize_ontology",
+            "value": 12643.727,
+            "range": "+/- 68.991",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/1024",
+            "value": 9090.647,
+            "range": "+/- 37.691",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/16",
+            "value": 810.747,
+            "range": "+/- 2.496",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/256",
+            "value": 2677.77,
+            "range": "+/- 5.779",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/32",
+            "value": 814.402,
+            "range": "+/- 3.344",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/4096",
+            "value": 34660.313,
+            "range": "+/- 83.722",
+            "unit": "ns"
+          },
+          {
+            "name": "random_bytes/64",
+            "value": 1077.532,
+            "range": "+/- 2.81",
+            "unit": "ns"
+          },
+          {
+            "name": "request_parsing/parse_create_vm_request",
+            "value": 2064.778,
+            "range": "+/- 11.951",
+            "unit": "ns"
+          },
+          {
+            "name": "request_parsing/serialize_list_response",
+            "value": 16734.575,
+            "range": "+/- 65.039",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/1024",
+            "value": 730.43,
+            "range": "+/- 1.918",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/1048576",
+            "value": 663469.29,
+            "range": "+/- 487.216",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/16384",
+            "value": 10452.192,
+            "range": "+/- 13.887",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/256",
+            "value": 241.371,
+            "range": "+/- 0.464",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/4096",
+            "value": 2674.378,
+            "range": "+/- 5.873",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/64",
+            "value": 119.577,
+            "range": "+/- 0.239",
+            "unit": "ns"
+          },
+          {
+            "name": "sha256/65536",
+            "value": 41646.126,
+            "range": "+/- 69.732",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/1024",
+            "value": 2192.865,
+            "range": "+/- 8.806",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/1048576",
+            "value": 1923589.783,
+            "range": "+/- 8041.589",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/16384",
+            "value": 30295.887,
+            "range": "+/- 135.58",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/256",
+            "value": 793.112,
+            "range": "+/- 4.711",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/4096",
+            "value": 7996.713,
+            "range": "+/- 68.814",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/64",
+            "value": 336.017,
+            "range": "+/- 1.463",
+            "unit": "ns"
+          },
+          {
+            "name": "sha512/65536",
+            "value": 122371.896,
+            "range": "+/- 1650.229",
+            "unit": "ns"
+          },
+          {
+            "name": "tool_formats/serialize_anthropic_tools",
+            "value": 7548.109,
+            "range": "+/- 55.722",
+            "unit": "ns"
+          },
+          {
+            "name": "tool_formats/serialize_openai_tools",
+            "value": 8371.862,
+            "range": "+/- 53.241",
             "unit": "ns"
           }
         ]
