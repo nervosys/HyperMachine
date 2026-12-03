@@ -48,16 +48,16 @@ pub(crate) fn parse_bind(spec: &str) -> Result<Bind, String> {
     let (host, inside) = spec
         .split_once(':')
         .ok_or_else(|| format!("--process-bind takes HOST:INSIDE, not {spec:?}"))?;
-    let host = PathBuf::from(host);
-    let inside = PathBuf::from(inside);
-    if !host.is_absolute() || !inside.is_absolute() {
+    // Linux paths, whatever this was compiled for: the backend runs only on
+    // Linux, and `Path::is_absolute` on Windows would demand a drive letter.
+    if !host.starts_with('/') || !inside.starts_with('/') {
         return Err(format!(
             "--process-bind {spec:?}: both HOST and INSIDE must be absolute paths"
         ));
     }
     Ok(Bind {
-        host,
-        inside,
+        host: PathBuf::from(host),
+        inside: PathBuf::from(inside),
         writable: false,
     })
 }
