@@ -13,19 +13,41 @@
 //! ```text
 //! cargo run --release -p hv2-core --example infer_fleet -- \
 //!     <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-//!     [--clones N] [--timeout S] [n=<tokens>]
+//!     [--clones N] [--timeout S] [--vsock] [n=<tokens>]
 //! ```
+//!
+//! With `--vsock`, every VM gets a vsock device (the same guest CID: each
+//! VM's device is its own) and each clone is asked over it, the way an agent
+//! would ask: an `hv2_agent_proto` `ToolCall` frame carrying the question,
+//! answered by a `ToolResult` frame carrying the answer. Without it, over
+//! COM1.
 //!
 //! `<snapshot-dir>` must not hold a previous run's `template.snap`; the
 //! snapshot refuses to overwrite. Clone `i` is asked question `i` of a fixed
 //! list, round-robin, and the run fails unless every clone answers and clone
 //! 0 (asked for the capital of France) names Paris.
 
+use hv2_agent_proto::{parse, Header, Kind, HEADER_LEN};
+use hv2_core::devices::virtio_vsock::VsockConnectionState;
 use hv2_core::snapshot::machine::ClockOnRestore;
 use hv2_core::{BootSource, VMConfig, VM};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// The guest's context ID. Every VM has its own device, so they can share it.
+const GUEST_CID: u64 = 3;
+/// The port the guest is asked on; it answers on any.
+const GUEST_PORT: u32 = 5000;
+
+/// One frame: header, then payload.
+fn frame(id: u32, kind: Kind, payload: &[u8]) -> Vec<u8> {
+    let mut head = [0u8; HEADER_LEN];
+    Header::new(id, kind, payload.len() as u32).encode(&mut head);
+    let mut out = head.to_vec();
+    out.extend_from_slice(payload);
+    out
+}
 
 const QUESTIONS: &[&str] = &[
     "What is the capital of France?",
@@ -90,6 +112,8 @@ async fn wait_for(vm: &VM, marker: &str, count: usize, deadline: Instant) -> Opt
 #[derive(Default)]
 struct Clone {
     restored: Duration,
+    /// When the vsock connection was established (`--vsock` only).
+    connected: Option<Duration>,
     first_token: Option<Duration>,
     answered: Option<Duration>,
     answer: String,
@@ -104,7 +128,7 @@ async fn main() -> std::process::ExitCode {
     if args.len() < 3 {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-             [--clones N] [--timeout S] [guest cmdline...]"
+             [--clones N] [--timeout S] [--vsock] [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
     }
@@ -112,9 +136,14 @@ async fn main() -> std::process::ExitCode {
     let model = PathBuf::from(&args[1]);
     let dir = PathBuf::from(&args[2]);
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
+    let mut use_vsock = false;
     let mut rest = &args[3..];
     loop {
         match rest {
+            [flag, tail @ ..] if flag == "--vsock" => {
+                use_vsock = true;
+                rest = tail;
+            }
             [flag, value, tail @ ..] if flag == "--vcpus" => {
                 vcpus = value.parse().unwrap_or(vcpus);
                 rest = tail;
@@ -157,6 +186,12 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if use_vsock {
+        if let Err(e) = template.attach_vsock(GUEST_CID).await {
+            eprintln!("attaching vsock to the template failed — {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     if let Err(e) = template.launch().await {
         eprintln!("launching the template failed — {e}");
         return std::process::ExitCode::FAILURE;
@@ -216,6 +251,19 @@ async fn main() -> std::process::ExitCode {
                     return (clone, None);
                 }
             };
+            // The device is attached before the restore, as the template
+            // had it: its rings are in the memory the restore brings back.
+            let device = if use_vsock {
+                match vm.attach_vsock(GUEST_CID).await {
+                    Ok(device) => Some(device),
+                    Err(e) => {
+                        clone.error = Some(format!("attach vsock: {e}"));
+                        return (clone, None);
+                    }
+                }
+            } else {
+                None
+            };
             if let Err(e) = vm
                 .launch_from_snapshot(&snapshot, ClockOnRestore::Continue)
                 .await
@@ -224,11 +272,44 @@ async fn main() -> std::process::ExitCode {
                 return (clone, None);
             }
             clone.restored = t0.elapsed();
-            if let Err(e) = vm.send_serial(format!("{question}\n").as_bytes()).await {
+            let deadline = Instant::now() + Duration::from_secs(timeout);
+            let id = i as u32 + 1;
+            let mut channel = None;
+            if let Some(device) = device {
+                // The guard is never held across an await: the device is
+                // also locked from the delivery thread.
+                let opened = device.lock().connect(10_000 + i as u32, GUEST_PORT);
+                let conn = match opened {
+                    Ok(conn) => conn,
+                    Err(e) => {
+                        clone.error = Some(format!("connect: {e}"));
+                        return (clone, Some(vm));
+                    }
+                };
+                loop {
+                    let state = device.lock().state(conn);
+                    if state == Some(VsockConnectionState::Established) {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        clone.error = Some(format!("the guest never accepted ({state:?})"));
+                        return (clone, Some(vm));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                clone.connected = Some(t0.elapsed());
+                let sent = device
+                    .lock()
+                    .send(conn, &frame(id, Kind::ToolCall, question.as_bytes()));
+                if let Err(e) = sent {
+                    clone.error = Some(format!("send: {e}"));
+                    return (clone, Some(vm));
+                }
+                channel = Some((device, conn));
+            } else if let Err(e) = vm.send_serial(format!("{question}\n").as_bytes()).await {
                 clone.error = Some(format!("send: {e}"));
                 return (clone, Some(vm));
             }
-            let deadline = Instant::now() + Duration::from_secs(timeout);
             while Instant::now() < deadline {
                 let console = vm.console_output().await;
                 if clone.first_token.is_none() {
@@ -238,13 +319,37 @@ async fn main() -> std::process::ExitCode {
                         }
                     }
                 }
-                if console.contains("\ndone\n") {
+                let reply = channel.as_ref().and_then(|(device, conn)| {
+                    let got = device.lock().peek(*conn).unwrap_or_default();
+                    parse(&got).map(|(header, body)| (header, body.to_vec()))
+                });
+                let finished = match &channel {
+                    Some(_) => reply.is_some(),
+                    None => console.contains("\ndone\n"),
+                };
+                if finished {
                     clone.answered = Some(t0.elapsed());
-                    clone.answer = console
-                        .lines()
-                        .find_map(|l| l.strip_prefix("answer   : "))
-                        .unwrap_or("")
-                        .to_string();
+                    clone.answer = match reply {
+                        Some((header, body))
+                            if header.kind == Kind::ToolResult && header.id == id =>
+                        {
+                            String::from_utf8_lossy(&body).into_owned()
+                        }
+                        Some((header, body)) => {
+                            clone.error = Some(format!(
+                                "expected a ToolResult for {id}, got {:?} for {}: {}",
+                                header.kind,
+                                header.id,
+                                String::from_utf8_lossy(&body)
+                            ));
+                            String::new()
+                        }
+                        None => console
+                            .lines()
+                            .find_map(|l| l.strip_prefix("answer   : "))
+                            .unwrap_or("")
+                            .to_string(),
+                    };
                     clone.guest_times = console
                         .lines()
                         .filter_map(|l| {
@@ -277,7 +382,10 @@ async fn main() -> std::process::ExitCode {
     let fleet = fleet_started.elapsed();
     let after = anonymous_bytes().unwrap_or(0);
     let mut vms = Vec::new();
-    println!("--- fleet: {clones} clone(s) of {vcpus} vCPU(s), {mib_ram} MiB each ---");
+    println!(
+        "--- fleet: {clones} clone(s) of {vcpus} vCPU(s), {mib_ram} MiB each, asked over {} ---",
+        if use_vsock { "vsock" } else { "COM1" }
+    );
     let mut failed = false;
     for (i, (clone, vm)) in results.into_iter().enumerate() {
         if let Some(vm) = vm {
@@ -289,8 +397,11 @@ async fn main() -> std::process::ExitCode {
                 println!("clone {i:3}: FAILED — {e}");
             }
             None => println!(
-                "clone {i:3}: restored {}, first token {}, answered {} — {:?} → {}",
+                "clone {i:3}: restored {},{} first token {}, answered {} — {:?} → {}",
                 ms(clone.restored),
+                clone
+                    .connected
+                    .map_or(String::new(), |c| format!(" connected {},", ms(c))),
                 clone.first_token.map_or("—".into(), ms),
                 clone.answered.map_or("—".into(), ms),
                 QUESTIONS[i % QUESTIONS.len()],

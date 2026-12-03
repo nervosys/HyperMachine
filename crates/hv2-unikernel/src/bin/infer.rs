@@ -14,7 +14,9 @@
 //! integer products (activations quantised to eight bits, as llm.asm does).
 //! `serve=1` makes it a server: once the model is loaded it prints `ready`,
 //! then answers each line it reads from COM1 as a prompt, ending each answer
-//! with `done`. That is the point to snapshot it: every VM restored from
+//! with `done`. If the host attached a vsock device it also answers there:
+//! an `hv2_agent_proto` `ToolCall` frame whose payload is a prompt gets a
+//! `ToolResult` with the same id whose payload is the answer. That is the point to snapshot it: every VM restored from
 //! there starts with the model loaded and its processors up.
 //! `cpus=<n>` says how many processors to start (each gets up to a second to
 //! answer); without it the guest probes, giving each 20 ms, and uses every
@@ -44,11 +46,17 @@ mod boot;
 mod paging;
 #[path = "../smp.rs"]
 mod smp;
+// The agent guest's driver. This guest uses part of it (no interrupts), so
+// the rest would be reported as dead.
+#[path = "../vsock.rs"]
+#[allow(dead_code)]
+mod vsock;
 
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm, x86_64};
 use core::panic::PanicInfo;
 
+use hv2_agent_proto::{Header as Frame, Kind, HEADER_LEN};
 use hv2_infer::{argmax, chat_prompt, Gguf, Model, Runner, Session};
 use linked_list_allocator::LockedHeap;
 
@@ -61,6 +69,15 @@ const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2BAD_B002;
 /// Nothing above this is heap: the vsock window is at 3.25 GiB and the boot
 /// page tables reach 4 GiB.
 const HEAP_CEILING: u64 = 0xC000_0000;
+
+/// The vsock device's register window, where the host's `VM::attach_vsock`
+/// puts it (and where `vsock.rs` looks).
+const VSOCK_MMIO: u64 = 0xD000_0000;
+
+/// The largest prompt frame taken over vsock. A longer one is refused with
+/// an `Error` rather than buffered: the host is trusted, but a stream that
+/// grows without bound is a heap that does.
+const MAX_FRAME: usize = 64 * 1024;
 
 extern "C" {
     /// The image's layout, from the linker script and `boot.rs`.
@@ -129,6 +146,12 @@ unsafe fn protect(boot: &Boot, heap: (u64, u64), online: u32) -> u64 {
         Span {
             start: 0xFEE0_0000,
             end: 0xFEE0_1000,
+            access: Access::ReadWrite
+        },
+        // The vsock device's registers, if the host attached one.
+        Span {
+            start: VSOCK_MMIO,
+            end: VSOCK_MMIO + 0x1000,
             access: Access::ReadWrite
         },
     ];
@@ -699,32 +722,45 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
         // A server: this is the point to snapshot. Every VM restored from
         // here starts with the model loaded and the processors up, and is
         // asked its own questions.
+        // The vsock device comes up before `ready`, so a snapshot taken
+        // there holds a driver whose rings the host already knows.
+        let mut device = start_vsock();
         print("ready\n");
         let mut line = Vec::new();
+        let mut links: Vec<Link> = Vec::new();
         loop {
-            read_line(&mut line);
-            match core::str::from_utf8(&line) {
-                Ok(question) if !question.trim().is_empty() => {
-                    answer(&model, &mut runner, question.trim(), limit, raw, hz);
+            if poll_line(&mut line) {
+                match core::str::from_utf8(&line) {
+                    Ok(question) if !question.trim().is_empty() => {
+                        let _ = answer(&model, &mut runner, question.trim(), limit, raw, hz);
+                    }
+                    Ok(_) => {}
+                    Err(_) => print("prompt is not UTF-8\n"),
                 }
-                Ok(_) => {}
-                Err(_) => print("prompt is not UTF-8\n"),
+                print("done\n");
+                line.clear();
             }
-            print("done\n");
+            if let Some(device) = device.as_mut() {
+                serve_vsock(device, &mut links, &mut |question| {
+                    answer(&model, &mut runner, question, limit, raw, hz)
+                });
+            }
+            core::hint::spin_loop();
         }
     }
 
     let question = arg(boot.cmdline, "prompt").unwrap_or("What is the capital of France?");
-    answer(&model, &mut runner, question, limit, raw, hz);
+    let _ = answer(&model, &mut runner, question, limit, raw, hz);
     print("done\n");
     halt()
 }
 
-/// One line from COM1, without its end: polled, since nothing here takes
-/// interrupts. A line longer than 16 KiB is cut there.
-fn read_line(line: &mut Vec<u8>) {
+/// Read what COM1 holds into `line`, without waiting: true once `line` is a
+/// whole line (its end not included), which the caller then clears. Polled,
+/// since nothing here takes interrupts. A line longer than 16 KiB is cut
+/// there.
+fn poll_line(line: &mut Vec<u8>) -> bool {
     const LINE_STATUS: u16 = COM1 + 5;
-    line.clear();
     loop {
         let status: u8;
         // SAFETY: COM1's line status register; reading it has no effect.
@@ -733,8 +769,7 @@ fn read_line(line: &mut Vec<u8>) {
                  options(nomem, nostack, preserves_flags));
         }
         if status & 1 == 0 {
-            core::hint::spin_loop();
-            continue;
+            return false;
         }
         let byte: u8;
         // SAFETY: COM1's receive buffer, which has a byte (data ready).
@@ -743,7 +778,7 @@ fn read_line(line: &mut Vec<u8>) {
                  options(nomem, nostack, preserves_flags));
         }
         match byte {
-            b'\n' => return,
+            b'\n' => return true,
             b'\r' => {}
             _ if line.len() < 16 * 1024 => line.push(byte),
             _ => {}
@@ -751,9 +786,189 @@ fn read_line(line: &mut Vec<u8>) {
     }
 }
 
+/// Bring up the vsock device, if the host attached one, with its rings in a
+/// page-aligned piece of the heap (the agent guest's fixed map is where this
+/// guest's model is).
+fn start_vsock() -> Option<vsock::Vsock> {
+    let layout = alloc::alloc::Layout::from_size_align(vsock::mem::SPAN, 4096).ok()?;
+    // SAFETY: a non-zero size; the memory is never freed, because the device
+    // owns it for as long as the guest runs.
+    let base = unsafe { alloc::alloc::alloc_zeroed(layout) } as usize;
+    if base == 0 {
+        print("vsock    : no memory for its rings\n");
+        return None;
+    }
+    match vsock::Vsock::init_at(base) {
+        Ok(device) => {
+            print("vsock    : cid ");
+            print_u64(device.cid());
+            print(", answering ToolCall frames\n");
+            Some(device)
+        }
+        Err(vsock::InitError::NoDevice) => None,
+        Err(e) => {
+            print("vsock    : ");
+            print(e.as_str());
+            print("\n");
+            None
+        }
+    }
+}
+
+/// One host connection: the packet header its replies take their ports
+/// from, and the bytes received on it that are not yet a whole frame.
+struct Link {
+    header: vsock::Header,
+    inbox: Vec<u8>,
+}
+
+/// Handle one packet from the host, if one has arrived.
+///
+/// The packet conversation is the agent guest's (`REQUEST` → `RESPONSE`,
+/// `RW` both ways, `SHUTDOWN` → `RST`); the frames on it are
+/// `hv2_agent_proto`'s. This guest plays the tool's side: a `ToolCall` whose
+/// payload is a prompt is answered by a `ToolResult` with the same id, whose
+/// payload is the answer; anything else is refused with an `Error`. So an
+/// agent's call to an `infer` tool can be routed here as it stands.
+fn serve_vsock(
+    device: &mut vsock::Vsock,
+    links: &mut Vec<Link>,
+    ask: &mut dyn FnMut(&str) -> Vec<u8>,
+) {
+    let Some(packet) = device.recv() else {
+        return;
+    };
+    let header = packet.header;
+    let body = payload_bytes(&packet);
+    device.release(&packet);
+    let at = links
+        .iter()
+        .position(|l| l.header.src_cid == header.src_cid && l.header.src_port == header.src_port);
+    match header.op {
+        vsock::op::REQUEST => {
+            device.reply(&header, vsock::op::RESPONSE, &[]);
+            match at {
+                Some(i) => {
+                    links[i] = Link {
+                        header,
+                        inbox: Vec::new(),
+                    }
+                }
+                None => links.push(Link {
+                    header,
+                    inbox: Vec::new(),
+                }),
+            }
+        }
+        vsock::op::RW => {
+            let i = at.unwrap_or_else(|| {
+                links.push(Link {
+                    header,
+                    inbox: Vec::new(),
+                });
+                links.len() - 1
+            });
+            links[i].header = header;
+            links[i].inbox.extend_from_slice(&body);
+            drain(device, &mut links[i], ask);
+        }
+        vsock::op::SHUTDOWN => {
+            device.reply(&header, vsock::op::RST, &[]);
+            if let Some(i) = at {
+                links.remove(i);
+            }
+        }
+        vsock::op::RST => {
+            if let Some(i) = at {
+                links.remove(i);
+            }
+        }
+        vsock::op::CREDIT_REQUEST => device.reply(&header, vsock::op::CREDIT_UPDATE, &[]),
+        _ => {}
+    }
+}
+
+/// Act on every whole frame `link` holds.
+fn drain(device: &mut vsock::Vsock, link: &mut Link, ask: &mut dyn FnMut(&str) -> Vec<u8>) {
+    while link.inbox.len() >= HEADER_LEN {
+        let Some(frame) = Frame::decode(&link.inbox) else {
+            // A kind this build does not know: there is no resynchronising,
+            // since the length that says where the next frame starts is part
+            // of what could not be read.
+            send(device, &link.header, 0, Kind::Error, b"unreadable frame");
+            link.inbox.clear();
+            return;
+        };
+        if frame.len as usize > MAX_FRAME {
+            send(
+                device,
+                &link.header,
+                frame.id,
+                Kind::Error,
+                b"frame too long",
+            );
+            link.inbox.clear();
+            return;
+        }
+        let end = HEADER_LEN + frame.len as usize;
+        if link.inbox.len() < end {
+            return;
+        }
+        let body: Vec<u8> = link.inbox[HEADER_LEN..end].to_vec();
+        link.inbox.drain(..end);
+        match (frame.kind, core::str::from_utf8(&body).map(str::trim)) {
+            (Kind::ToolCall, Ok(question)) if !question.is_empty() => {
+                let text = ask(question);
+                print("done\n");
+                send(device, &link.header, frame.id, Kind::ToolResult, &text);
+            }
+            (Kind::ToolCall, _) => send(
+                device,
+                &link.header,
+                frame.id,
+                Kind::Error,
+                b"a prompt is non-empty UTF-8",
+            ),
+            _ => send(
+                device,
+                &link.header,
+                frame.id,
+                Kind::Error,
+                b"an inference guest answers ToolCall frames only",
+            ),
+        }
+    }
+}
+
+/// Write one frame on `link`, in as many packets as it takes.
+fn send(device: &mut vsock::Vsock, link: &vsock::Header, id: u32, kind: Kind, payload: &[u8]) {
+    let mut head = [0u8; HEADER_LEN];
+    Frame::new(id, kind, payload.len() as u32).encode(&mut head);
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(payload);
+    for chunk in out.chunks(vsock::MAX_PAYLOAD) {
+        device.reply(link, vsock::op::RW, chunk);
+    }
+}
+
+/// A received packet's payload, copied out of the receive buffer.
+fn payload_bytes(packet: &vsock::Packet) -> Vec<u8> {
+    let mut out = Vec::with_capacity(packet.payload_len as usize);
+    for i in 0..packet.payload_len {
+        // SAFETY: inside the receive buffer the device wrote, bounded by the
+        // length it reported.
+        out.push(unsafe {
+            core::ptr::read_volatile((packet.payload_at + i as usize) as *const u8)
+        });
+    }
+    out
+}
+
 /// Answer `question` with up to `limit` tokens, streaming them to COM1, and
-/// report the time the prompt and the answer took. A fresh conversation each
-/// time: the runner's buffers are reused, the key/value cache is not.
+/// report the time the prompt and the answer took; the answer is also
+/// returned. A fresh conversation each time: the runner's buffers are reused,
+/// the key/value cache is not.
 fn answer(
     model: &Model,
     runner: &mut Runner,
@@ -761,7 +976,7 @@ fn answer(
     limit: usize,
     raw: bool,
     hz: Option<u64>,
-) {
+) -> Vec<u8> {
     let prompt: Vec<u32> = if raw {
         model.tokenizer.encode(question)
     } else {
@@ -779,15 +994,18 @@ fn answer(
             Ok(logits) => next = argmax(logits),
             Err(_) => {
                 print("forward pass failed\n");
-                return;
+                return Vec::new();
             }
         }
     }
     let decode_started = rdtsc();
     let mut produced = 0u64;
     let mut position = prompt.len();
+    let mut text = Vec::new();
     while (produced as usize) < limit && !model.stops.contains(&next) {
-        write_bytes(&model.tokenizer.decode_bytes(&[next]));
+        let piece = model.tokenizer.decode_bytes(&[next]);
+        write_bytes(&piece);
+        text.extend_from_slice(&piece);
         produced += 1;
         match runner.forward(&mut session, next, position) {
             Ok(logits) => next = argmax(logits),
@@ -825,6 +1043,7 @@ fn answer(
         prompt.len() as u64,
     );
     report("decode   : ", finished - decode_started, produced);
+    text
 }
 
 fn halt() -> ! {

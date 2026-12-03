@@ -108,20 +108,30 @@ const BUF_SIZE: usize = 4096;
 const RX_QUEUE: u32 = 0;
 const TX_QUEUE: u32 = 1;
 
-/// Guest memory for the rings and buffers.
+/// Guest memory for the rings and buffers: offsets from a base the caller
+/// chooses ([`Vsock::init_at`]), [`mem::SPAN`] bytes from there.
 ///
-/// Fixed addresses at 2 MiB, chosen because the image is linked at 1 MiB and is
-/// a few kilobytes: nothing else in this guest allocates, so a static map is
-/// both sufficient and the only thing that could be verified by reading it.
-mod mem {
-    pub const RX_DESC: usize = 0x0020_0000;
-    pub const RX_AVAIL: usize = 0x0020_1000;
-    pub const RX_USED: usize = 0x0020_2000;
-    pub const TX_DESC: usize = 0x0020_3000;
-    pub const TX_AVAIL: usize = 0x0020_4000;
-    pub const TX_USED: usize = 0x0020_5000;
+/// The agent guest uses 2 MiB ([`mem::DEFAULT_BASE`]), because its image is
+/// linked at 1 MiB and is a few kilobytes: nothing else in that guest
+/// allocates, so a static map is both sufficient and the only thing that
+/// could be verified by reading it. The inference guest cannot: its model
+/// arrives as a Multiboot module placed right after the image, across 2 MiB,
+/// so it gives the driver a page-aligned piece of its heap instead.
+pub mod mem {
+    /// Where the agent guest puts the map.
+    pub const DEFAULT_BASE: usize = 0x0020_0000;
+    /// Bytes of guest memory the map covers, from its base. Used by the
+    /// inference guest, which places the map itself.
+    #[allow(dead_code)]
+    pub const SPAN: usize = 0x0002_8000;
+    pub const RX_DESC: usize = 0x0000_0000;
+    pub const RX_AVAIL: usize = 0x0000_1000;
+    pub const RX_USED: usize = 0x0000_2000;
+    pub const TX_DESC: usize = 0x0000_3000;
+    pub const TX_AVAIL: usize = 0x0000_4000;
+    pub const TX_USED: usize = 0x0000_5000;
     /// Eight 4 KiB receive buffers.
-    pub const RX_BUFS: usize = 0x0021_0000;
+    pub const RX_BUFS: usize = 0x0001_0000;
     /// Eight 4 KiB transmit buffers, one per ring slot.
     ///
     /// It was one buffer, reused, which was correct for a driver that sent one
@@ -141,7 +151,7 @@ mod mem {
     /// slot removes the dependence for 28 KiB more of the fixed map below —
     /// guest-physical addresses this driver claims, not image bytes, so the
     /// pages nothing writes to cost nothing resident.
-    pub const TX_BUFS: usize = 0x0022_0000;
+    pub const TX_BUFS: usize = 0x0002_0000;
 }
 
 /// The 44-byte packet header.
@@ -165,6 +175,11 @@ pub struct Header {
 
 /// Bytes in a header on the wire.
 pub const HEADER_SIZE: usize = 44;
+
+/// Payload bytes one packet carries; [`Vsock::reply`] cuts anything longer.
+/// Used by the inference guest, which sends answers of any length.
+#[allow(dead_code)]
+pub const MAX_PAYLOAD: usize = BUF_SIZE - HEADER_SIZE;
 
 impl Header {
     fn write_to(&self, at: usize) {
@@ -301,6 +316,8 @@ pub struct Packet {
 
 /// The driver.
 pub struct Vsock {
+    /// Where the rings and buffers are: the base of [`mem`].
+    base: usize,
     /// This guest's context ID, read from device configuration space.
     cid: u64,
     /// Next slot to use in the receive available ring.
@@ -321,6 +338,13 @@ impl Vsock {
     /// device that sees `DRIVER_OK` before its queues are configured has no
     /// way to tell that from a driver that configured them badly.
     pub fn init() -> Result<Self, InitError> {
+        Self::init_at(mem::DEFAULT_BASE)
+    }
+
+    /// [`Self::init`], with the rings and buffers at `base`: [`mem::SPAN`]
+    /// bytes of identity-mapped, writable guest RAM, page-aligned, that
+    /// nothing else uses for as long as the device does.
+    pub fn init_at(base: usize) -> Result<Self, InitError> {
         if reg_read(reg::MAGIC) != VIRTIO_MAGIC {
             return Err(InitError::NoDevice);
         }
@@ -355,8 +379,18 @@ impl Vsock {
             return Err(InitError::FeaturesRejected);
         }
 
-        setup_queue(RX_QUEUE, mem::RX_DESC, mem::RX_AVAIL, mem::RX_USED)?;
-        setup_queue(TX_QUEUE, mem::TX_DESC, mem::TX_AVAIL, mem::TX_USED)?;
+        setup_queue(
+            RX_QUEUE,
+            base + mem::RX_DESC,
+            base + mem::RX_AVAIL,
+            base + mem::RX_USED,
+        )?;
+        setup_queue(
+            TX_QUEUE,
+            base + mem::TX_DESC,
+            base + mem::TX_AVAIL,
+            base + mem::TX_USED,
+        )?;
 
         reg_write(
             reg::STATUS,
@@ -370,6 +404,7 @@ impl Vsock {
         .u64();
 
         let mut driver = Self {
+            base,
             cid,
             rx_avail: 0,
             rx_used_seen: 0,
@@ -396,14 +431,14 @@ impl Vsock {
 
     /// Hand receive buffer `slot` to the device.
     fn post_rx(&mut self, slot: u16) {
-        let desc = mem::RX_DESC + usize::from(slot) * 16;
+        let desc = self.base + mem::RX_DESC + usize::from(slot) * 16;
         let mut w = Writer { at: desc };
-        w.u64((mem::RX_BUFS + usize::from(slot) * BUF_SIZE) as u64);
+        w.u64((self.base + mem::RX_BUFS + usize::from(slot) * BUF_SIZE) as u64);
         w.u32(BUF_SIZE as u32);
         w.u16(DESC_F_WRITE);
         w.u16(0); // no chaining: one descriptor is one packet
 
-        let ring = mem::RX_AVAIL + 4 + usize::from(self.rx_avail % QUEUE_SIZE) * 2;
+        let ring = self.base + mem::RX_AVAIL + 4 + usize::from(self.rx_avail % QUEUE_SIZE) * 2;
         Writer { at: ring }.u16(slot);
         self.rx_avail = self.rx_avail.wrapping_add(1);
         // The index is published after the ring entry it refers to. On x86
@@ -411,7 +446,7 @@ impl Vsock {
         // order of the two writes is still load-bearing and is why they are
         // not one function.
         Writer {
-            at: mem::RX_AVAIL + 2,
+            at: self.base + mem::RX_AVAIL + 2,
         }
         .u16(self.rx_avail);
     }
@@ -423,20 +458,20 @@ impl Vsock {
     /// reading.
     pub fn recv(&mut self) -> Option<Packet> {
         let used_idx = Reader {
-            at: mem::RX_USED + 2,
+            at: self.base + mem::RX_USED + 2,
         }
         .u16();
         if used_idx == self.rx_used_seen {
             return None;
         }
 
-        let entry = mem::RX_USED + 4 + usize::from(self.rx_used_seen % QUEUE_SIZE) * 8;
+        let entry = self.base + mem::RX_USED + 4 + usize::from(self.rx_used_seen % QUEUE_SIZE) * 8;
         let mut r = Reader { at: entry };
         let slot = r.u32() as u16;
         let written = r.u32();
         self.rx_used_seen = self.rx_used_seen.wrapping_add(1);
 
-        let buf = mem::RX_BUFS + usize::from(slot) * BUF_SIZE;
+        let buf = self.base + mem::RX_BUFS + usize::from(slot) * BUF_SIZE;
         if written < HEADER_SIZE as u32 {
             // Not a packet. Give the buffer straight back rather than reading
             // a header that was never written.
@@ -458,7 +493,7 @@ impl Vsock {
 
     /// Return a consumed receive buffer to the device.
     pub fn release(&mut self, packet: &Packet) {
-        let slot = ((packet.payload_at - HEADER_SIZE - mem::RX_BUFS) / BUF_SIZE) as u16;
+        let slot = ((packet.payload_at - HEADER_SIZE - self.base - mem::RX_BUFS) / BUF_SIZE) as u16;
         self.post_rx(slot);
         notify(RX_QUEUE);
     }
@@ -496,7 +531,7 @@ impl Vsock {
         // belongs to it. Chosen before the header is written, because the
         // header goes into that buffer and not into a shared one.
         let slot = self.tx_avail % QUEUE_SIZE;
-        let buf = mem::TX_BUFS + usize::from(slot) * BUF_SIZE;
+        let buf = self.base + mem::TX_BUFS + usize::from(slot) * BUF_SIZE;
         header.write_to(buf);
 
         let base = buf + HEADER_SIZE;
@@ -507,18 +542,18 @@ impl Vsock {
             unsafe { write_volatile((base + i) as *mut u8, *byte) };
         }
 
-        let desc = mem::TX_DESC + usize::from(slot) * 16;
+        let desc = self.base + mem::TX_DESC + usize::from(slot) * 16;
         let mut w = Writer { at: desc };
         w.u64(buf as u64);
         w.u32((HEADER_SIZE + payload.len()) as u32);
         w.u16(0); // device-readable
         w.u16(0);
 
-        let ring = mem::TX_AVAIL + 4 + usize::from(slot) * 2;
+        let ring = self.base + mem::TX_AVAIL + 4 + usize::from(slot) * 2;
         Writer { at: ring }.u16(slot);
         self.tx_avail = self.tx_avail.wrapping_add(1);
         Writer {
-            at: mem::TX_AVAIL + 2,
+            at: self.base + mem::TX_AVAIL + 2,
         }
         .u16(self.tx_avail);
 
