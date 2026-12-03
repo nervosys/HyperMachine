@@ -776,10 +776,20 @@ jobs:
             # inference unikernel links, so it has to keep building for bare
             # metal: a `std::` path, a `HashMap` or an `f32::sqrt` added
             # anywhere in its core would break the guest and nothing else.
+            #
+            # Checked for the guest's own target, not `x86_64-unknown-none`.
+            # That target's ABI is soft-float, and Rust 1.100 refuses the SSE
+            # its kernels enable there (a future-incompatibility warning, an
+            # error under `-D warnings`); the guest is never built for it.
+            # `env -u RUSTFLAGS` so the workflow's `-D warnings` is not also
+            # applied to `core` and `alloc`, which `-Z build-std` compiles.
             - name: Run clippy on hv2-infer with no standard library
+              env:
+                  RUSTC_BOOTSTRAP: "1"
               run: >
-                  cargo clippy -p hv2-infer --no-default-features
-                  --target x86_64-unknown-none -- -D warnings
+                  env -u RUSTFLAGS cargo clippy -p hv2-infer --no-default-features
+                  --target crates/hv2-unikernel/x86_64-hv2-infer.json -Zjson-target-spec
+                  -Zbuild-std=core,alloc -- -D warnings
 
             # The inference unikernel is built for its own target
             # (`x86_64-hv2-infer.json`: bare metal with the SSE float ABI), so
