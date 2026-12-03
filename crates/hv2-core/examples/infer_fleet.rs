@@ -13,8 +13,16 @@
 //! ```text
 //! cargo run --release -p hv2-core --example infer_fleet -- \
 //!     <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-//!     [--clones N] [--timeout S] [--vsock] [n=<tokens>]
+//!     [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [n=<tokens>]
 //! ```
+//!
+//! With `--prefault`, a scout is restored first and asked the first question;
+//! the guest pages it touched (`VM::touched_ranges`) are the snapshot's
+//! working set, and every clone is restored with them already in its page
+//! tables (`VM::launch_from_snapshot_prefaulted`), so its first answer takes
+//! no fault for them. `--twice` asks every clone its question a second time
+//! over COM1: the second answer runs on memory the first already faulted in,
+//! so the difference between the two prefill times is what faulting cost.
 //!
 //! With `--vsock`, every VM gets a vsock device (the same guest CID: each
 //! VM's device is its own) and each clone is asked over it, the way an agent
@@ -128,7 +136,7 @@ async fn main() -> std::process::ExitCode {
     if args.len() < 3 {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-             [--clones N] [--timeout S] [--vsock] [guest cmdline...]"
+             [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
     }
@@ -136,10 +144,18 @@ async fn main() -> std::process::ExitCode {
     let model = PathBuf::from(&args[1]);
     let dir = PathBuf::from(&args[2]);
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
-    let mut use_vsock = false;
+    let (mut use_vsock, mut prefault, mut twice) = (false, false, false);
     let mut rest = &args[3..];
     loop {
         match rest {
+            [flag, tail @ ..] if flag == "--prefault" => {
+                prefault = true;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--twice" => {
+                twice = true;
+                rest = tail;
+            }
             [flag, tail @ ..] if flag == "--vsock" => {
                 use_vsock = true;
                 rest = tail;
@@ -162,6 +178,10 @@ async fn main() -> std::process::ExitCode {
             }
             _ => break,
         }
+    }
+    if twice && use_vsock {
+        eprintln!("--twice asks over COM1, so it cannot be combined with --vsock");
+        return std::process::ExitCode::from(2);
     }
     let cmdline = format!("serve=1 cpus={vcpus} {}", rest.join(" "));
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -226,6 +246,72 @@ async fn main() -> std::process::ExitCode {
     );
     println!("snapshot      : {} to {}", ms(snapped), snapshot.display());
 
+    // ── The scout: what a restored guest touches answering a question ────
+    let mut working_set = Vec::new();
+    if prefault {
+        let scouted = Instant::now();
+        let scout = match VM::new(config(
+            "infer-scout".into(),
+            &guest,
+            &model,
+            vcpus,
+            mib_ram,
+            &cmdline,
+        )) {
+            Ok(vm) => Arc::new(vm),
+            Err(e) => {
+                eprintln!("scout: VM::new failed — {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        if use_vsock {
+            if let Err(e) = scout.attach_vsock(GUEST_CID).await {
+                eprintln!("scout: attaching vsock failed — {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        let launched = scout
+            .launch_from_snapshot(&snapshot, ClockOnRestore::Continue)
+            .await;
+        let asked = match launched {
+            Ok(()) => {
+                scout
+                    .send_serial(format!("{}\n", QUESTIONS[0]).as_bytes())
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = asked {
+            eprintln!("scout: {e}");
+            let _ = scout.stop().await;
+            return std::process::ExitCode::FAILURE;
+        }
+        let deadline = Instant::now() + Duration::from_secs(timeout);
+        if wait_for(&scout, "\ndone\n", 1, deadline).await.is_none() {
+            eprintln!("scout: no answer:\n{}", scout.console_output().await);
+            let _ = scout.stop().await;
+            return std::process::ExitCode::FAILURE;
+        }
+        let _ = scout.pause().await;
+        working_set = match scout.touched_ranges() {
+            Ok(ranges) => ranges,
+            Err(e) => {
+                eprintln!("scout: touched_ranges — {e}");
+                let _ = scout.stop().await;
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let _ = scout.stop().await;
+        let bytes: u64 = working_set.iter().map(|(_, len)| len).sum();
+        println!(
+            "working set   : {:.1} MiB in {} range(s), found by a scout in {}",
+            mib(bytes),
+            working_set.len(),
+            ms(scouted.elapsed())
+        );
+    }
+    let working_set = Arc::new(working_set);
+
     // ── The fleet: restore copies at once, each asked its own question ───
     let before = anonymous_bytes().unwrap_or(0);
     let fleet_started = Instant::now();
@@ -241,6 +327,7 @@ async fn main() -> std::process::ExitCode {
         );
         let snapshot = snapshot.clone();
         let question = QUESTIONS[i % QUESTIONS.len()];
+        let working_set = working_set.clone();
         tasks.push(tokio::spawn(async move {
             let mut clone = Clone::default();
             let t0 = Instant::now();
@@ -264,8 +351,9 @@ async fn main() -> std::process::ExitCode {
             } else {
                 None
             };
+            // An empty working set is the plain restore.
             if let Err(e) = vm
-                .launch_from_snapshot(&snapshot, ClockOnRestore::Continue)
+                .launch_from_snapshot_prefaulted(&snapshot, ClockOnRestore::Continue, &working_set)
                 .await
             {
                 clone.error = Some(format!("restore: {e}"));
@@ -372,6 +460,24 @@ async fn main() -> std::process::ExitCode {
             if clone.answered.is_none() && clone.error.is_none() {
                 clone.error = Some("no answer before the timeout".into());
             }
+            if twice && clone.error.is_none() {
+                // The same question on memory the first answer faulted in.
+                let again = vm.send_serial(format!("{question}\n").as_bytes()).await;
+                match again {
+                    Ok(()) => match wait_for(&vm, "\ndone\n", 2, deadline).await {
+                        Some(console) => {
+                            clone.guest_times = console
+                                .lines()
+                                .filter_map(|l| l.strip_prefix("prefill  : "))
+                                .map(|t| format!("prefill {t}"))
+                                .collect::<Vec<_>>()
+                                .join(" | then | ");
+                        }
+                        None => clone.error = Some("no second answer before the timeout".into()),
+                    },
+                    Err(e) => clone.error = Some(format!("second send: {e}")),
+                }
+            }
             (clone, Some(vm))
         }));
     }
@@ -383,8 +489,9 @@ async fn main() -> std::process::ExitCode {
     let after = anonymous_bytes().unwrap_or(0);
     let mut vms = Vec::new();
     println!(
-        "--- fleet: {clones} clone(s) of {vcpus} vCPU(s), {mib_ram} MiB each, asked over {} ---",
-        if use_vsock { "vsock" } else { "COM1" }
+        "--- fleet: {clones} clone(s) of {vcpus} vCPU(s), {mib_ram} MiB each, asked over {}{} ---",
+        if use_vsock { "vsock" } else { "COM1" },
+        if prefault { ", prefaulted" } else { "" }
     );
     let mut failed = false;
     for (i, (clone, vm)) in results.into_iter().enumerate() {
