@@ -199,6 +199,9 @@ pdpt:
     .skip 4096
 pd:
     .skip 16384
+    // Global so that a guest which builds its own page tables can unmap it,
+    // which is what makes it a guard rather than a page nobody uses.
+    .global stack_guard
 stack_guard:
     .skip 4096
 boot_stack_bottom:

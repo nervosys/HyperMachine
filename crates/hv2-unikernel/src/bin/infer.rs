@@ -12,8 +12,11 @@
 //! `n=<tokens> raw=1 prompt=<the rest of the line>`. Without `raw=1` the
 //! prompt is wrapped in the model's chat template. `int8=1` turns on the
 //! integer products (activations quantised to eight bits, as llm.asm does).
-//! `cpus=<n>` caps the processors used; by default every one the VM has is
-//! started (see `smp.rs`) and the matrix products are spread across them.
+//! `cpus=<n>` says how many processors to start (each gets up to a second to
+//! answer); without it the guest probes, giving each 20 ms, and uses every
+//! one that answers (see `smp.rs`). The matrix products are spread across
+//! them. `selftest=<null|text|rodata|model|guard|heap-exec>` tries one access
+//! the page tables forbid (see `paging.rs`); passing is a page fault.
 //!
 //! # What it reports
 //!
@@ -33,6 +36,8 @@ extern crate alloc;
 // byte-at-a-time `mem.rs`, since this guest moves real amounts of memory.
 #[path = "../boot.rs"]
 mod boot;
+#[path = "../paging.rs"]
+mod paging;
 #[path = "../smp.rs"]
 mod smp;
 
@@ -54,8 +59,128 @@ const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2BAD_B002;
 const HEAP_CEILING: u64 = 0xC000_0000;
 
 extern "C" {
-    /// The end of the image in memory, from the linker script.
+    /// The image's layout, from the linker script and `boot.rs`.
+    static __load_start: u8;
+    static __text_start: u8;
+    static __rodata_start: u8;
+    static __data_start: u8;
     static __bss_end: u8;
+    static stack_guard: u8;
+}
+
+/// A constant in `.rodata`, for the self-test that writes to one.
+static READ_ONLY: u8 = 0x5A;
+
+/// Replace the boot map with one that says what each page is for (see
+/// `paging.rs`), on every processor.
+///
+/// # Safety
+///
+/// Once, from the first processor, after every other processor has started
+/// and while no job runs.
+unsafe fn protect(boot: &Boot, heap: (u64, u64), online: u32) -> u64 {
+    use paging::{Access, Span};
+    let page_up = |a: u64| a.div_ceil(4096) * 4096;
+    let at = |symbol: *const u8| symbol as u64;
+    let mut spans = alloc::vec![
+        // Low memory (the loader's information, the trampoline), but not
+        // page zero: a null pointer faults.
+        Span {
+            start: 4096,
+            end: 0x10_0000,
+            access: Access::Read
+        },
+        // The Multiboot header and the 32-bit boot code, never run again.
+        Span {
+            start: at(core::ptr::addr_of!(__load_start)),
+            end: at(core::ptr::addr_of!(__text_start)),
+            access: Access::Read
+        },
+        Span {
+            start: at(core::ptr::addr_of!(__text_start)),
+            end: at(core::ptr::addr_of!(__rodata_start)),
+            access: Access::ReadExecute
+        },
+        Span {
+            start: at(core::ptr::addr_of!(__rodata_start)),
+            end: at(core::ptr::addr_of!(__data_start)),
+            access: Access::Read
+        },
+        Span {
+            start: at(core::ptr::addr_of!(__data_start)),
+            end: page_up(at(core::ptr::addr_of!(__bss_end))),
+            access: Access::ReadWrite
+        },
+        Span {
+            start: at(core::ptr::addr_of!(stack_guard)),
+            end: at(core::ptr::addr_of!(stack_guard)) + 4096,
+            access: Access::None
+        },
+        Span {
+            start: heap.0,
+            end: heap.1,
+            access: Access::ReadWrite
+        },
+        // The local APIC.
+        Span {
+            start: 0xFEE0_0000,
+            end: 0xFEE0_1000,
+            access: Access::ReadWrite
+        },
+    ];
+    if let Some(model) = boot.model {
+        spans.push(Span {
+            start: model.as_ptr() as u64 & !4095,
+            end: page_up(boot.modules_end),
+            access: Access::Read,
+        });
+    }
+    for guard in smp::stack_guards() {
+        spans.push(Span {
+            start: guard,
+            end: guard + 4096,
+            access: Access::None,
+        });
+    }
+    let cr3 = paging::build(&spans);
+    smp::switch_all(cr3, online);
+    spans.len() as u64
+}
+
+/// `selftest=<what>`: try one access the page tables forbid. Passing is a
+/// page fault (vector 14) reported by the fault handler; this line printing
+/// is the failure.
+fn self_test(what: &str, model: Option<&'static [u8]>) {
+    // SAFETY: every access below is one the page tables must refuse; a
+    // fault never returns here.
+    unsafe {
+        match what {
+            "null" => {
+                core::ptr::read_volatile(core::ptr::null::<u8>());
+            }
+            "text" => core::ptr::write_volatile(kernel_main as *const () as *mut u8, 0xCC),
+            "rodata" => core::ptr::write_volatile(core::ptr::addr_of!(READ_ONLY) as *mut u8, 0),
+            "model" => {
+                if let Some(model) = model {
+                    core::ptr::write_volatile(model.as_ptr() as *mut u8, 0);
+                }
+            }
+            "guard" => core::ptr::write_volatile(core::ptr::addr_of!(stack_guard) as *mut u8, 0),
+            "heap-exec" => {
+                let code = alloc::boxed::Box::leak(alloc::boxed::Box::new([0xC3u8; 16]));
+                let run: extern "C" fn() = core::mem::transmute(code.as_ptr());
+                run();
+            }
+            _ => {
+                print("selftest : unknown test\n");
+                halt();
+            }
+        }
+    }
+    print("SELFTEST FAILED: ");
+    print(what);
+    print(" did not fault\n");
+    halt();
 }
 
 // ── Serial ─────────────────────────────────────────────────────────────
@@ -483,13 +608,16 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     print("\n");
 
     let hz = tsc_hz();
-    let limit = arg(boot.cmdline, "cpus")
-        .and_then(|n| n.parse::<u32>().ok())
-        .unwrap_or(64)
-        .max(1);
-    // 20 ms for a processor to answer, from the TSC's real rate if KVM says
-    // it, otherwise from a rate no current processor is far above.
-    let patience = hz.unwrap_or(5_000_000_000) / 50;
+    let told = arg(boot.cmdline, "cpus").and_then(|n| n.parse::<u32>().ok());
+    let limit = told.unwrap_or(64).max(1);
+    // How long a processor has to answer, from the TSC's real rate if KVM
+    // says it, otherwise from a rate no current processor is far above. Told
+    // how many there are, a second each: a vCPU on a busy host can take tens
+    // of milliseconds to be scheduled, and the wait ends when it answers.
+    // Probing, 20 ms, because the first number that does not answer is paid
+    // in full on every boot.
+    let rate = hz.unwrap_or(5_000_000_000);
+    let patience = if told.is_some() { rate } else { rate / 50 };
     // SAFETY: once, from the first processor, interrupts off, heap up.
     let online = unsafe { smp::start_others(limit, patience, other_processor) };
     if online > 1 {
@@ -498,6 +626,21 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     print("cpus     : ");
     print_u64(u64::from(online));
     print("\n");
+
+    // SAFETY: every processor has started and no job runs yet.
+    let spans = unsafe { protect(&boot, (heap_lo, heap_hi), online) };
+    print("paging   : ");
+    print(if paging::has_nx() {
+        "W^X with no-execute"
+    } else {
+        "W^X without no-execute (no NX)"
+    });
+    print(", null and stack guards unmapped, ");
+    print_u64(spans);
+    print(" spans\n");
+    if let Some(what) = arg(boot.cmdline, "selftest") {
+        self_test(what, boot.model);
+    }
 
     let Some(bytes) = boot.model else {
         print("no model: pass the GGUF as the first Multiboot module\n");

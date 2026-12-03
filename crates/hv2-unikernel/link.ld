@@ -41,18 +41,25 @@ SECTIONS
         KEEP(*(.boot))
     }
 
+    /* The page boundaries between code, constants and data, for a guest that
+     * builds its own page tables and gives each its own permissions: code
+     * executable and read-only, constants read-only, data writable and never
+     * executable. Each section starts on a page for the same reason. */
     .text : ALIGN(4K)
     {
+        __text_start = .;
         *(.text .text.*)
     }
 
     .rodata : ALIGN(4K)
     {
+        __rodata_start = .;
         *(.rodata .rodata.*)
     }
 
     .data : ALIGN(4K)
     {
+        __data_start = .;
         *(.data .data.*)
         *(.got .got.plt)
     }

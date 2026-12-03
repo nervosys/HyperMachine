@@ -57,7 +57,12 @@ async fn main() -> std::process::ExitCode {
             _ => break,
         }
     }
-    let cmdline = rest.join(" ");
+    // The guest is told how many processors it has, so it can wait for a
+    // slow one rather than probe and give up after 20 ms.
+    let mut cmdline = rest.join(" ");
+    if !rest.iter().any(|a| a.starts_with("cpus=")) {
+        cmdline = format!("cpus={vcpus} {cmdline}");
+    }
 
     let started = Instant::now();
     let config = VMConfig {
@@ -106,7 +111,14 @@ async fn main() -> std::process::ExitCode {
             print!("{}", &console[printed..]);
             printed = console.len();
         }
-        if console.contains("\ndone\n") || console.contains("FAULT") || console.contains("PANIC") {
+        // A fault or panic report is a line; wait for its end so the
+        // address it gives is whole.
+        let reported = ["FAULT", "PANIC"].iter().any(|word| {
+            console
+                .find(word)
+                .is_some_and(|at| console[at..].contains('\n'))
+        });
+        if console.contains("\ndone\n") || reported {
             finished = console.contains("\ndone\n");
             break;
         }

@@ -167,6 +167,44 @@ fn rdtsc() -> u64 {
 /// Processors that have reached Rust, the first included.
 static ONLINE: AtomicU32 = AtomicU32::new(1);
 
+/// The most processors this starts, the first included.
+pub const MAX_CPUS: usize = 64;
+
+/// The page under each started processor's stack, by APIC ID (0: none). An
+/// overflow runs into it, and once [`switch_all`] has unmapped it that is a
+/// page fault with its address rather than a write into the next allocation.
+static GUARDS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Page tables every processor should be on (0: the boot map), and how many
+/// started processors have moved to them.
+static TABLES: AtomicU64 = AtomicU64::new(0);
+static ADOPTED: AtomicU32 = AtomicU32::new(0);
+
+/// The guard pages of the processors started so far.
+pub fn stack_guards() -> impl Iterator<Item = u64> {
+    GUARDS
+        .iter()
+        .map(|guard| guard.load(Ordering::Acquire))
+        .filter(|&guard| guard != 0)
+}
+
+/// Move this processor, then every started one, to the tables at `cr3`, and
+/// return once all `online` are on them.
+///
+/// Started processors move from their idle loop, between jobs, so this must
+/// not be called while a job runs.
+///
+/// # Safety
+///
+/// As for [`crate::paging::load`], for every processor.
+pub unsafe fn switch_all(cr3: u64, online: u32) {
+    crate::paging::load(cr3);
+    TABLES.store(cr3, Ordering::Release);
+    while ADOPTED.load(Ordering::Acquire) + 1 < online {
+        core::hint::spin_loop();
+    }
+}
+
 /// Start the other processors, one at a time, until one does not answer
 /// within `patience` TSC cycles or `limit` are online. Each runs `entry`,
 /// which must not return, on its own stack of [`STACK_BYTES`]. Returns how
@@ -189,9 +227,14 @@ pub unsafe fn start_others(limit: u32, patience: u64, entry: extern "C" fn() -> 
     apic_write(APIC_SPURIOUS, 0x1FF);
 
     let mut online = 1;
-    for apic_id in 1..limit {
-        let stack = alloc::vec![0u8; STACK_BYTES].leak();
-        let top = (stack.as_mut_ptr() as u64 + STACK_BYTES as u64) & !0xF;
+    for apic_id in 1..limit.min(MAX_CPUS as u32) {
+        // A page more than the stack, page-aligned: the lowest is its guard.
+        let layout = alloc::alloc::Layout::from_size_align(STACK_BYTES + 4096, 4096)
+            .expect("a stack layout");
+        let base = alloc::alloc::alloc_zeroed(layout) as u64;
+        assert!(base != 0, "no memory for a stack");
+        GUARDS[apic_id as usize].store(base, Ordering::Release);
+        let top = base + 4096 + STACK_BYTES as u64;
         relocated(core::ptr::addr_of!(hv2_trampoline_stack)).write_volatile(top);
         let before = ONLINE.load(Ordering::Acquire);
 
@@ -283,11 +326,19 @@ impl Pool {
     /// What every started processor runs, forever.
     pub fn worker(&self) -> ! {
         let mut seen = 0u32;
+        let mut tables = 0u64;
         loop {
             let generation = (self.claim.load(Ordering::Acquire) >> 32) as u32;
             if generation != seen {
                 self.help(generation);
                 seen = generation;
+            }
+            let wanted = TABLES.load(Ordering::Acquire);
+            if wanted != tables {
+                // SAFETY: `switch_all`'s caller vouched for these tables.
+                unsafe { crate::paging::load(wanted) };
+                tables = wanted;
+                ADOPTED.fetch_add(1, Ordering::AcqRel);
             }
             core::hint::spin_loop();
         }
