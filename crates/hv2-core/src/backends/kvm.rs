@@ -1050,8 +1050,29 @@ impl HypervisorBackend for KvmBackend {
         // here is a fresh anonymous mapping made in `create_vm` and nothing has
         // touched it since, so it already reads as zero and writing zeros over
         // it would achieve nothing except making every page of it resident.
-        for (addr, data) in boot.data_regions_borrowed()? {
-            kvm_vm.write_guest_memory(addr, &data)?;
+        //
+        // A Multiboot module that is a mapping of its file is mapped into
+        // guest RAM instead of copied (see `KvmVm::map_file_into_guest`): a
+        // model of hundreds of megabytes then costs nothing to provision.
+        // The regions are built (and checked for overlaps) first.
+        let regions = boot.data_regions_borrowed()?;
+        let mut mapped = Vec::new();
+        if let LoadedBoot::Multiboot(info) = boot {
+            let layout = crate::boot::multiboot::MultibootLayout::default();
+            let starts = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout);
+            for (module, start) in info.modules.iter().zip(starts) {
+                if let Some(file) = module.data.file() {
+                    if kvm_vm.map_file_into_guest(start, module.data.len() as u64, file)? {
+                        mapped.push((start, module.data.len()));
+                    }
+                }
+            }
+        }
+        for (addr, data) in &regions {
+            if mapped.contains(&(*addr, data.len())) {
+                continue;
+            }
+            kvm_vm.write_guest_memory(*addr, data)?;
         }
         if !self.guest_memory_starts_zeroed() {
             for (addr, len) in boot.zero_ranges()? {
@@ -1395,6 +1416,12 @@ pub struct KvmVm {
     /// A linear framebuffer mapped outside RAM: host address and size.
     /// `munmap`ed in Drop; the slot is dropped with the VM fd.
     framebuffer: std::sync::Mutex<Option<(usize, u64)>>,
+    /// Ranges of guest RAM (offset into `guest_memory`, length) that are a
+    /// private mapping of a boot module's file rather than anonymous memory.
+    /// See [`Self::map_file_into_guest`]; [`Self::discard_guest_memory`]
+    /// puts anonymous memory back over them, since discarding a file page
+    /// brings back the file, not zeros.
+    file_backed: std::sync::Mutex<Vec<(usize, usize)>>,
 }
 
 /// Transparent huge page size on x86-64.
@@ -1582,6 +1609,7 @@ impl KvmVm {
                 run_mmap_size,
                 irqchip_in_kernel,
                 framebuffer: std::sync::Mutex::new(None),
+                file_backed: std::sync::Mutex::new(Vec::new()),
             })
         }
     }
@@ -1657,6 +1685,34 @@ impl KvmVm {
             return Ok(());
         }
 
+        // A module mapped from its file reads back as the file once
+        // discarded, not as zeros, so those ranges become anonymous memory
+        // again first -- `MAP_FIXED`, in place, as they were made.
+        let mut file_backed = self.file_backed.lock().unwrap_or_else(|e| e.into_inner());
+        for &(offset, len) in file_backed.iter() {
+            // SAFETY: `offset..offset + len` lies inside the guest memory
+            // mapping (checked when it was recorded), which `MAP_FIXED`
+            // replaces in place with fresh anonymous pages.
+            let mapped = unsafe {
+                libc::mmap(
+                    ptr.as_ptr().add(offset) as *mut libc::c_void,
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
+            if mapped != unsafe { ptr.as_ptr().add(offset) } as *mut libc::c_void {
+                return Err(Error::Memory(format!(
+                    "returning a module's {len} bytes of guest RAM to anonymous memory: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        file_backed.clear();
+        drop(file_backed);
+
         // SAFETY: `ptr` is the base of the `mmap` made in `KvmVm::new` with
         // `MAP_PRIVATE | MAP_ANONYMOUS`, and `memory_size` is the length that
         // call was given. `MADV_DONTNEED` neither unmaps nor resizes, so the
@@ -1723,7 +1779,85 @@ impl KvmVm {
                 std::io::Error::last_os_error()
             )));
         }
+        // The image replaced all of RAM, module mappings included.
+        self.file_backed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         Ok(())
+    }
+
+    /// Map the first `len` bytes of `file` at guest physical `gpa`, privately
+    /// and copy-on-write, instead of copying them there.
+    ///
+    /// For a boot module (a model, for an inference guest): nothing is read
+    /// or copied when the VM is provisioned, a page arrives from the page
+    /// cache the first time the guest touches it, and every VM booting the
+    /// same file shares those pages until one writes to one. What the guest
+    /// sees is what a copy would have given it -- the file's bytes, then
+    /// zeros to the end of the last page -- and its writes are its own.
+    ///
+    /// Returns `Ok(false)`, having changed nothing, when the range cannot be
+    /// mapped this way: not page-aligned, or not inside one contiguous run of
+    /// guest RAM. The caller then copies.
+    ///
+    /// # Errors
+    ///
+    /// If the file is shorter than `len`, or `mmap` fails; after a failed
+    /// `MAP_FIXED` the range may be unmapped, so the VM should not run.
+    pub fn map_file_into_guest(&self, gpa: u64, len: u64, file: &std::fs::File) -> Result<bool> {
+        use std::os::unix::io::AsRawFd;
+        let Some(ptr) = self.guest_memory else {
+            return Err(Error::Memory("Guest memory not allocated".into()));
+        };
+        const PAGE: u64 = 4096;
+        if len == 0 || !gpa.is_multiple_of(PAGE) {
+            return Ok(false);
+        }
+        let map_len = len.div_ceil(PAGE) * PAGE;
+        let Some(offset) = crate::memory::host_offset(self.memory_size, gpa) else {
+            return Ok(false);
+        };
+        let last = crate::memory::host_offset(self.memory_size, gpa + map_len - 1);
+        if last != Some(offset + map_len - 1) {
+            return Ok(false);
+        }
+        let file_len = file
+            .metadata()
+            .map_err(|e| Error::Memory(format!("reading a boot module's size: {e}")))?
+            .len();
+        if file_len < len {
+            return Err(Error::Memory(format!(
+                "a boot module of {len} bytes was to be mapped from a file of {file_len}"
+            )));
+        }
+        // SAFETY: `offset..offset + map_len` is inside the guest memory
+        // mapping, checked above, and `MAP_FIXED` replaces exactly that range
+        // in place, so every address KVM and the device model hold stays
+        // valid. The file covers every page mapped but possibly the last,
+        // which the kernel completes with zeros.
+        let at = unsafe { ptr.as_ptr().add(offset as usize) } as *mut libc::c_void;
+        let mapped = unsafe {
+            libc::mmap(
+                at,
+                map_len as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_FIXED | libc::MAP_NORESERVE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if mapped != at {
+            return Err(Error::Memory(format!(
+                "mapping a boot module into guest RAM at {gpa:#x}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        self.file_backed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((offset as usize, map_len as usize));
+        Ok(true)
     }
 
     /// Write `data` into guest physical memory at `addr`.
@@ -3885,6 +4019,72 @@ mod tests {
         assert!(
             after.iter().all(|b| *b == 0),
             "every byte must read zero after a reset that claimed success"
+        );
+    }
+
+    /// A module mapped into guest RAM reads as its file, then zeros to the end
+    /// of its last page; the guest's writes stay out of the file; and
+    /// resetting the memory gives zeros back there too, not the file again.
+    #[tokio::test]
+    async fn a_file_mapped_into_guest_ram_reads_as_the_file_and_resets_to_zero() {
+        use std::io::{Read, Seek, Write};
+        let Ok(backend) = KvmBackend::new() else {
+            eprintln!("KVM not available — skipping");
+            return;
+        };
+        let size = 8 * 1024 * 1024u64;
+        if backend.create_vm(1, size).await.is_err() {
+            eprintln!("KVM VM creation unavailable (check /dev/kvm permissions) — skipping");
+            return;
+        }
+        let vm = backend
+            .vm
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .expect("the VM was just created");
+
+        let bytes: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8 + 1).collect();
+        let mut file = tempfile::tempfile().expect("a temporary file");
+        file.write_all(&bytes).expect("write it");
+
+        assert!(
+            !vm.map_file_into_guest(0x20_0001, 5000, &file).unwrap(),
+            "not page-aligned: refused, so the caller copies"
+        );
+        assert!(
+            !vm.map_file_into_guest(size, 5000, &file).unwrap(),
+            "outside RAM: refused"
+        );
+        assert!(
+            vm.map_file_into_guest(0x40_0000, 10_000, &file).is_err(),
+            "a file shorter than the module is an error, not a short read"
+        );
+        assert!(vm.map_file_into_guest(0x20_0000, 5000, &file).unwrap());
+
+        let host = backend.guest_memory_host_addr().expect("KVM owns this RAM") as *const u8;
+        // SAFETY: the base of this VM's guest mapping, `size` bytes, which
+        // outlives the borrow; `MAP_FIXED` replaced part of it in place.
+        let ram = unsafe { std::slice::from_raw_parts(host, size as usize) };
+        assert_eq!(&ram[0x20_0000..0x20_0000 + 5000], &bytes[..]);
+        assert!(
+            ram[0x20_0000 + 5000..0x20_2000].iter().all(|b| *b == 0),
+            "zeros to the end of the last page, as a copy would leave"
+        );
+
+        vm.write_guest_memory(0x20_0000, &[0xEE; 16]).unwrap();
+        assert_eq!(ram[0x20_0000], 0xEE, "the guest sees its own write");
+        let mut on_disk = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut on_disk).unwrap();
+        assert_eq!(on_disk, bytes, "and the file does not");
+
+        assert!(backend.reset_guest_memory_to_zero().unwrap());
+        // SAFETY: as above; the reset remaps in place and unmaps nothing.
+        let ram = unsafe { std::slice::from_raw_parts(host, size as usize) };
+        assert!(
+            ram[0x20_0000..0x20_2000].iter().all(|b| *b == 0),
+            "a reset gives zeros, not the file back"
         );
     }
 

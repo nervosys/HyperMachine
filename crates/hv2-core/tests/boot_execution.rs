@@ -155,12 +155,12 @@ async fn test_multiboot_boot_complete() {
     let kernel = create_test_multiboot(16384); // 16KB kernel
 
     let module1 = MultibootModule {
-        data: vec![0xAAu8; 4096],
+        data: vec![0xAAu8; 4096].into(),
         cmdline: "test_module_1".to_string(),
     };
 
     let module2 = MultibootModule {
-        data: vec![0xBBu8; 8192],
+        data: vec![0xBBu8; 8192].into(),
         cmdline: "test_module_2".to_string(),
     };
 
@@ -341,7 +341,7 @@ async fn test_memory_layout_validation() {
                 // Test Multiboot with modules
                 let kernel = create_test_multiboot(8192);
                 let module = MultibootModule {
-                    data: vec![0xAAu8; 2048],
+                    data: vec![0xAAu8; 2048].into(),
                     cmdline: "test".to_string(),
                 };
 

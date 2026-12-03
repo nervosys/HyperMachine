@@ -33,7 +33,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::boot::linux::{BorrowedBootRegion, LinuxBootParams, LinuxBootProtocol};
-use crate::boot::multiboot::{MultibootInfo, MultibootLayout, MultibootModule, MultibootProtocol};
+use crate::boot::multiboot::{
+    ModuleData, MultibootInfo, MultibootLayout, MultibootModule, MultibootProtocol,
+};
 use crate::boot::pvh::PvhBoot;
 use crate::{Error, Result};
 
@@ -314,7 +316,7 @@ impl BootSource {
                 let mut loaded_modules = Vec::with_capacity(modules.len());
                 for path in modules {
                     loaded_modules.push(MultibootModule {
-                        data: read_image(path)?,
+                        data: read_module(path)?,
                         cmdline: path.display().to_string(),
                     });
                 }
@@ -348,6 +350,27 @@ impl BootSource {
 }
 
 /// Read an image file, rejecting an empty one.
+/// A Multiboot module, mapped rather than read (see [`ModuleData`]), or read
+/// if the file cannot be mapped.
+fn read_module(path: &Path) -> Result<ModuleData> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| Error::VM(format!("failed to open {}: {e}", path.display())))?;
+    let len = file
+        .metadata()
+        .map_err(|e| Error::VM(format!("failed to stat {}: {e}", path.display())))?
+        .len();
+    if len == 0 {
+        return Err(Error::VM(format!("boot image {} is empty", path.display())));
+    }
+    match ModuleData::map(file) {
+        Ok(data) => Ok(data),
+        Err(e) => {
+            tracing::debug!("{} is read, not mapped: {e}", path.display());
+            read_image(path).map(ModuleData::from)
+        }
+    }
+}
+
 fn read_image(path: &Path) -> Result<Vec<u8>> {
     let data = std::fs::read(path)
         .map_err(|e| Error::VM(format!("failed to read {}: {e}", path.display())))?;
@@ -847,6 +870,33 @@ mod tests {
         assert_eq!(loaded.highest_address().unwrap(), 0x7C03);
 
         let _ = std::fs::remove_file(image);
+    }
+
+    #[test]
+    fn a_multiboot_module_is_a_mapping_of_its_file_with_its_bytes() {
+        let bytes: Vec<u8> = (0..10_000u32).map(|i| (i % 253) as u8).collect();
+        let kernel = temp_file("mapped-module-kernel.bin", &[1, 2, 3, 4]);
+        let module = temp_file("mapped-module.bin", &bytes);
+        let loaded = BootSource::multiboot(&kernel)
+            .with_module(&module)
+            .load()
+            .expect("load");
+        let LoadedBoot::Multiboot(info) = &loaded else {
+            panic!("expected Multiboot");
+        };
+        let data = &info.modules[0].data;
+        assert!(data.file().is_some(), "mapped, not read: {data:?}");
+        assert_eq!(&data[..], &bytes[..]);
+        assert_eq!(loaded.image_bytes(), 4 + bytes.len());
+
+        let empty = temp_file("mapped-module-empty.bin", &[]);
+        assert!(
+            BootSource::multiboot(&kernel)
+                .with_module(&empty)
+                .load()
+                .is_err(),
+            "an empty module is refused, as an empty image always was"
+        );
     }
 
     #[test]

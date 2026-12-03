@@ -65,11 +65,11 @@ fn multiboot_unikernel_config() {
         kernel_image: create_stub_multiboot_kernel(),
         modules: vec![
             MultibootModule {
-                data: b"model=resnet50".to_vec(),
+                data: b"model=resnet50".to_vec().into(),
                 cmdline: "ai-model-config".to_string(),
             },
             MultibootModule {
-                data: vec![0u8; 1024], // stub model weights
+                data: vec![0u8; 1024].into(), // stub model weights
                 cmdline: "model-weights".to_string(),
             },
         ],

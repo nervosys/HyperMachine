@@ -183,11 +183,11 @@ fn multiboot_with_model_weight_modules() {
         kernel_image: create_valid_multiboot_kernel(),
         modules: vec![
             MultibootModule {
-                data: vec![0xAB; 1024 * 1024], // 1 MB fake model weights
+                data: vec![0xAB; 1024 * 1024].into(), // 1 MB fake model weights
                 cmdline: "model-weights-shard-0".to_string(),
             },
             MultibootModule {
-                data: b"batch_size=32\nmax_seq_len=2048".to_vec(),
+                data: b"batch_size=32\nmax_seq_len=2048".to_vec().into(),
                 cmdline: "inference-config".to_string(),
             },
         ],
@@ -465,7 +465,9 @@ fn multiboot_unikernel_with_gpu_config() {
     let info = MultibootInfo {
         kernel_image: create_valid_multiboot_kernel(),
         modules: vec![MultibootModule {
-            data: format!("gpu_device={}\nbatch_size=16", placement.gpu_ids[0]).into_bytes(),
+            data: format!("gpu_device={}\nbatch_size=16", placement.gpu_ids[0])
+                .into_bytes()
+                .into(),
             cmdline: "inference-config".to_string(),
         }],
         cmdline: format!("gpu=passthrough device={}", placement.gpu_ids[0]),

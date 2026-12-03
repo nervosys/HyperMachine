@@ -139,11 +139,102 @@ impl Default for MultibootInfo {
 /// Multiboot module information
 #[derive(Debug, Clone)]
 pub struct MultibootModule {
-    /// Module data
-    pub data: Vec<u8>,
+    /// Module data: bytes in memory, or a mapping of the file they came from.
+    pub data: ModuleData,
 
     /// Module command line/name
     pub cmdline: String,
+}
+
+/// A module's bytes: owned, or a private read-only mapping of its file.
+///
+/// A module is where the large thing goes. An inference guest's model is
+/// hundreds of megabytes, and reading it into a `Vec` makes every byte fresh
+/// anonymous memory, faulted in a page at a time, before a single byte reaches
+/// the guest. A mapping costs nothing until it is read, its pages are the
+/// page cache's (shared by every VM booting the same file), and a backend
+/// that can map memory into a guest (KVM) maps the same file there and copies
+/// nothing at all. See `KvmVm::map_file_into_guest`.
+///
+/// Mapped, the file must not be truncated or rewritten while the VM is
+/// alive: a page past a new end of file is `SIGBUS` on the host, and a
+/// rewritten page that the guest has not yet read is what it reads. That is
+/// the contract `BootSource` paths already had for snapshot memory images,
+/// and the reason a model file belongs to the host and not to a tenant.
+#[derive(Clone)]
+pub struct ModuleData(ModuleBytes);
+
+#[derive(Clone)]
+enum ModuleBytes {
+    Owned(Vec<u8>),
+    Mapped {
+        map: std::sync::Arc<memmap2::Mmap>,
+        file: std::sync::Arc<std::fs::File>,
+    },
+}
+
+impl ModuleData {
+    /// Map `file` read-only. Fails for an empty file, which has no mapping.
+    ///
+    /// # Errors
+    ///
+    /// The operating system's, from `mmap` or reading the file's size.
+    pub fn map(file: std::fs::File) -> std::io::Result<Self> {
+        if file.metadata()?.len() == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an empty file cannot be mapped",
+            ));
+        }
+        // SAFETY: a read-only private mapping. Its contents change only if
+        // the file does, which the type's contract forbids for as long as a
+        // VM uses it, as for a snapshot memory image.
+        let map = unsafe { memmap2::Mmap::map(&file)? };
+        Ok(Self(ModuleBytes::Mapped {
+            map: std::sync::Arc::new(map),
+            file: std::sync::Arc::new(file),
+        }))
+    }
+
+    /// The file these bytes are a mapping of, if they are one.
+    pub fn file(&self) -> Option<&std::fs::File> {
+        match &self.0 {
+            ModuleBytes::Owned(_) => None,
+            ModuleBytes::Mapped { file, .. } => Some(file),
+        }
+    }
+
+    /// The bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        match &self.0 {
+            ModuleBytes::Owned(bytes) => bytes,
+            ModuleBytes::Mapped { map, .. } => map,
+        }
+    }
+}
+
+impl std::ops::Deref for ModuleData {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for ModuleData {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(ModuleBytes::Owned(bytes))
+    }
+}
+
+impl std::fmt::Debug for ModuleData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = if self.file().is_some() {
+            "mapped"
+        } else {
+            "owned"
+        };
+        write!(f, "ModuleData({} bytes, {kind})", self.len())
+    }
 }
 
 /// Multiboot protocol implementation
@@ -696,6 +787,21 @@ impl MultibootProtocol {
         Self::prepare(info, layout, false)
     }
 
+    /// The guest physical address each of `info`'s modules is loaded at, in
+    /// order: from `layout.first_module_addr`, each on a 4 KiB boundary after
+    /// the last.
+    pub fn module_starts(info: &MultibootInfo, layout: &MultibootLayout) -> Vec<u64> {
+        let mut next = layout.first_module_addr;
+        info.modules
+            .iter()
+            .map(|module| {
+                let start = next;
+                next = (start + module.data.len() as u64).div_ceil(4096) * 4096;
+                start
+            })
+            .collect()
+    }
+
     fn prepare<'a>(
         info: &'a MultibootInfo,
         layout: &MultibootLayout,
@@ -726,12 +832,10 @@ impl MultibootProtocol {
 
         // Module data, each 4 KB aligned, plus the descriptor for each.
         let mut placements = Vec::with_capacity(info.modules.len());
-        let mut module_addr = layout.first_module_addr;
         // Module command-line strings are packed together in their own region.
         let mut strings = Vec::new();
 
-        for module in &info.modules {
-            let start = module_addr;
+        for (module, start) in info.modules.iter().zip(Self::module_starts(info, layout)) {
             let end = start + module.data.len() as u64;
             regions.push((start, Cow::Borrowed(module.data.as_slice())));
 
@@ -749,9 +853,6 @@ impl MultibootProtocol {
                 end,
                 cmdline_addr,
             });
-
-            // Align the next module to a 4 KB boundary.
-            module_addr = end.div_ceil(4096) * 4096;
         }
 
         let module_list = Self::create_module_list(&placements);
@@ -1217,7 +1318,7 @@ mod tests {
         let info = MultibootInfo {
             kernel_image: kernel_with_bss(0x0010_0100),
             modules: vec![MultibootModule {
-                data: (0..8192u32).map(|i| i as u8).collect(),
+                data: (0..8192u32).map(|i| i as u8).collect::<Vec<u8>>().into(),
                 cmdline: "model".to_string(),
             }],
             cmdline: "n=1".to_string(),
@@ -1261,7 +1362,7 @@ mod tests {
         let info = MultibootInfo {
             kernel_image: kernel_with_bss(layout.first_module_addr as u32 + 0x1000),
             modules: vec![MultibootModule {
-                data: vec![1; 4096],
+                data: vec![1; 4096].into(),
                 cmdline: String::new(),
             }],
             ..MultibootInfo::default()
@@ -1358,7 +1459,7 @@ mod tests {
         // contents as if they were addresses, and it silently finds no initrd.
         let layout = MultibootLayout::default();
         let info = info_with_modules(vec![MultibootModule {
-            data: vec![0xAA; 4096],
+            data: vec![0xAA; 4096].into(),
             cmdline: "initrd".to_string(),
         }]);
 
@@ -1389,7 +1490,7 @@ mod tests {
     fn a_module_command_line_is_reachable_from_its_descriptor() {
         let layout = MultibootLayout::default();
         let info = info_with_modules(vec![MultibootModule {
-            data: vec![1, 2, 3],
+            data: vec![1, 2, 3].into(),
             cmdline: "initrd.img".to_string(),
         }]);
 
@@ -1417,11 +1518,11 @@ mod tests {
         // next one page-aligned.
         let info = info_with_modules(vec![
             MultibootModule {
-                data: vec![0xAA; 5000],
+                data: vec![0xAA; 5000].into(),
                 cmdline: String::new(),
             },
             MultibootModule {
-                data: vec![0xBB; 100],
+                data: vec![0xBB; 100].into(),
                 cmdline: String::new(),
             },
         ]);
@@ -1491,7 +1592,7 @@ mod tests {
         let layout = MultibootLayout::default();
         let modules = (0..65)
             .map(|_| MultibootModule {
-                data: vec![0u8; 16],
+                data: vec![0u8; 16].into(),
                 cmdline: String::new(),
             })
             .collect();

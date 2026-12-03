@@ -6742,11 +6742,11 @@ mod tests {
 
         // Create test modules
         let module1 = MultibootModule {
-            data: vec![0xAAu8; 512],
+            data: vec![0xAAu8; 512].into(),
             cmdline: "module1".to_string(),
         };
         let module2 = MultibootModule {
-            data: vec![0xBBu8; 1024],
+            data: vec![0xBBu8; 1024].into(),
             cmdline: "module2".to_string(),
         };
 
