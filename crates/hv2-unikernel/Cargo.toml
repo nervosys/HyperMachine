@@ -22,9 +22,23 @@ linked_list_allocator = "0.10"
 # with two definitions, which is a wire format waiting to drift.
 hv2-agent-proto = { path = "../hv2-agent-proto" }
 
+# The inference engine with no standard library, for the inference unikernel
+# only: the agent guest's case is its size, and it does not carry a model.
+hv2-infer = { path = "../hv2-infer", default-features = false, optional = true }
+
+[features]
+# Build `hv2-infer-unikernel`: one bootable image that holds a model and runs
+# it, with no kernel under it.
+infer = ["dep:hv2-infer"]
+
 [[bin]]
 name = "hv2-unikernel"
 path = "src/main.rs"
+
+[[bin]]
+name = "hv2-infer-unikernel"
+path = "src/bin/infer.rs"
+required-features = ["infer"]
 
 # No unwinder exists in a guest with no kernel under it, so a panic that tried
 # to unwind would fail to link rather than fail at runtime.

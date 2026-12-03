@@ -50,3 +50,22 @@ rustflags = [
     "-C", "link-arg=-Tlink.ld",
     "-C", "link-arg=--build-id=none",
 ]
+
+# The inference unikernel's target: `x86_64-hv2-infer.json`, which is
+# `x86_64-unknown-none` with the SSE float ABI instead of soft-float. The agent
+# guest above turns SSE on over a soft-float `core`, which works with the
+# prebuilt `core` and breaks LLVM ("Unknown mismatch in getCopyFromParts")
+# the moment `core` is built with the same flags; a guest whose whole job is
+# float arithmetic should not mix two ABIs at all. Built with `-Z build-std`:
+#
+#     cargo build --release --features infer --bin hv2-infer-unikernel \
+#         --target x86_64-hv2-infer.json -Zjson-target-spec \
+#         -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
+[target.x86_64-hv2-infer]
+linker = "rust-lld"
+rustflags = [
+    "-C", "linker-flavor=ld.lld",
+    "-C", "relocation-model=static",
+    "-C", "link-arg=-Tlink.ld",
+    "-C", "link-arg=--build-id=none",
+]

@@ -1,0 +1,591 @@
+//! An inference unikernel: one bootable image that holds a model and runs it.
+//!
+//! The agent unikernel (`src/main.rs`) carries no model, because its case is
+//! its size. This is the other half: a guest whose whole program is the
+//! forward pass, with no kernel under it — no scheduler, no syscalls, no
+//! filesystem, no network stack. The model arrives as a Multiboot module (or,
+//! in a fleet, a region the host shares read-only into every guest), the
+//! prompt on the command line, and the answer leaves on the serial port.
+//!
+//! # The command line
+//!
+//! `n=<tokens> raw=1 prompt=<the rest of the line>`. Without `raw=1` the
+//! prompt is wrapped in the model's chat template. `int8=1` turns on the
+//! integer products (activations quantised to eight bits, as llm.asm does).
+//!
+//! # What it reports
+//!
+//! The model's shape, the prompt and its answer, and the time the prompt and
+//! the answer took, from the TSC: its rate comes from KVM's clock page, which
+//! names it exactly, rather than from a calibration loop that would cost boot
+//! time and be wrong by the loop's jitter.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+// The boot path is the agent guest's: Multiboot entry, 4 GiB identity map,
+// long mode. `memcpy` and its relatives come from `compiler_builtins`
+// (`-Zbuild-std-features=compiler-builtins-mem`) rather than the agent guest's
+// byte-at-a-time `mem.rs`, since this guest moves real amounts of memory.
+#[path = "../boot.rs"]
+mod boot;
+
+use alloc::vec::Vec;
+use core::arch::{asm, global_asm, x86_64};
+use core::panic::PanicInfo;
+
+use hv2_infer::{argmax, chat_prompt, Gguf, Model, Runner, Session};
+use linked_list_allocator::LockedHeap;
+
+#[global_allocator]
+static HEAP: LockedHeap = LockedHeap::empty();
+
+const COM1: u16 = 0x3F8;
+const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2BAD_B002;
+
+/// Nothing above this is heap: the vsock window is at 3.25 GiB and the boot
+/// page tables reach 4 GiB.
+const HEAP_CEILING: u64 = 0xC000_0000;
+
+extern "C" {
+    /// The end of the image in memory, from the linker script.
+    static __bss_end: u8;
+}
+
+// ── Serial ─────────────────────────────────────────────────────────────
+
+fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
+        // SAFETY: COM1's data port, an emulated 16550 that records what it
+        // is given.
+        unsafe {
+            asm!("out dx, al", in("dx") COM1, in("al") byte,
+                 options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+fn print(text: &str) {
+    write_bytes(text.as_bytes());
+}
+
+fn print_u64(mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    write_bytes(&digits[at..]);
+}
+
+/// `value` with two decimals, from hundredths.
+fn print_centi(hundredths: u64) {
+    print_u64(hundredths / 100);
+    print(".");
+    let frac = hundredths % 100;
+    if frac < 10 {
+        print("0");
+    }
+    print_u64(frac);
+}
+
+fn print_hex(value: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    print("0x");
+    for shift in (0..16).rev() {
+        write_bytes(&[DIGITS[((value >> (shift * 4)) & 0xF) as usize]]);
+    }
+}
+
+// ── Faults ─────────────────────────────────────────────────────────────
+//
+// Every exception vector goes to one report and a halt, so a fault in the
+// forward pass is a line on the console rather than a console that stops.
+// Vectors that push no error code push a zero, so every frame has one shape.
+
+global_asm!(
+    r#"
+    .section .text
+    .irp n, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31
+    infer_fault_\n:
+        push 0
+        push \n
+        jmp infer_fault_common
+    .endr
+    .irp n, 8,10,11,12,13,14,17,21,29,30
+    infer_fault_\n:
+        push \n
+        jmp infer_fault_common
+    .endr
+    infer_fault_common:
+        mov rdi, [rsp]
+        mov rsi, [rsp + 8]
+        mov rdx, [rsp + 16]
+        and rsp, -16
+        call infer_fault_report
+    2:
+        hlt
+        jmp 2b
+
+    .section .rodata
+    .align 8
+    .global infer_fault_table
+    infer_fault_table:
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+        .quad infer_fault_\n
+    .endr
+    "#
+);
+
+extern "C" {
+    static infer_fault_table: [u64; 32];
+}
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct Gate {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    attributes: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    reserved: u32,
+}
+
+static mut IDT: [Gate; 32] = [Gate {
+    offset_low: 0,
+    selector: 0,
+    ist: 0,
+    attributes: 0,
+    offset_mid: 0,
+    offset_high: 0,
+    reserved: 0,
+}; 32];
+
+#[no_mangle]
+extern "C" fn infer_fault_report(vector: u64, error: u64, rip: u64) -> ! {
+    let cr2: u64;
+    // SAFETY: reading CR2 has no effect.
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    print("\nFAULT vector ");
+    print_u64(vector);
+    print(" error ");
+    print_hex(error);
+    print(" rip ");
+    print_hex(rip);
+    print(" cr2 ");
+    print_hex(cr2);
+    print("\n");
+    halt()
+}
+
+/// # Safety
+///
+/// Once, first, before anything can fault.
+unsafe fn install_fault_handlers() {
+    let idt = core::ptr::addr_of_mut!(IDT);
+    let table = core::ptr::addr_of!(infer_fault_table);
+    for vector in 0..32 {
+        let handler = (*table)[vector];
+        (*idt)[vector] = Gate {
+            offset_low: handler as u16,
+            selector: 0x08,
+            ist: 0,
+            attributes: 0x8E, // present, ring 0, interrupt gate
+            offset_mid: (handler >> 16) as u16,
+            offset_high: (handler >> 32) as u32,
+            reserved: 0,
+        };
+    }
+    #[repr(C, packed)]
+    struct Pointer {
+        limit: u16,
+        base: u64,
+    }
+    let pointer = Pointer {
+        limit: (core::mem::size_of::<[Gate; 32]>() - 1) as u16,
+        base: idt as u64,
+    };
+    asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
+}
+
+// ── The wide registers ─────────────────────────────────────────────────
+
+/// Turn on SSE, then the AVX and AVX-512 register state the processor
+/// offers, so the engine's widest kernels may run.
+///
+/// Nothing is on out of reset. Without `CR4.OSXSAVE` and `XCR0` the engine's
+/// own check (`xgetbv`) says no and it falls back to narrower kernels, which
+/// is safe and slow; with them, AVX-512 is one instruction away.
+///
+/// # Safety
+///
+/// Once, before any vector instruction.
+unsafe fn enable_wide_registers() {
+    const CR0_MP: u64 = 1 << 1;
+    const CR0_EM: u64 = 1 << 2;
+    const CR4_OSFXSR: u64 = 1 << 9;
+    const CR4_OSXMMEXCPT: u64 = 1 << 10;
+    const CR4_OSXSAVE: u64 = 1 << 18;
+
+    let mut cr0: u64;
+    asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+    cr0 = (cr0 & !CR0_EM) | CR0_MP;
+    asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+    let mut cr4: u64;
+    asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
+
+    let xsave = x86_64::__cpuid(1).ecx & (1 << 26) != 0;
+    if xsave {
+        cr4 |= CR4_OSXSAVE;
+    }
+    asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+    if !xsave {
+        return;
+    }
+
+    // x87 and SSE (required), AVX, then the AVX-512 mask and both halves of
+    // the upper registers — whichever of those the processor can save.
+    let leaf = x86_64::__cpuid_count(0xD, 0);
+    let supported = (u64::from(leaf.edx) << 32) | u64::from(leaf.eax);
+    let mut xcr0 = 0b11 | (supported & 0b100);
+    if xcr0 & 0b100 != 0 && supported & 0b1110_0000 == 0b1110_0000 {
+        xcr0 |= 0b1110_0000;
+    }
+    asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0 as u32, in("edx") (xcr0 >> 32) as u32,
+         options(nomem, nostack, preserves_flags));
+}
+
+// ── Time ───────────────────────────────────────────────────────────────
+
+fn rdtsc() -> u64 {
+    // SAFETY: `rdtsc` only reads the counter.
+    unsafe { x86_64::_rdtsc() }
+}
+
+/// KVM's clock page, which says exactly how fast the TSC runs.
+#[repr(C, align(64))]
+struct ClockPage([u32; 16]);
+static mut CLOCK: ClockPage = ClockPage([0; 16]);
+
+/// The TSC's rate in hertz, if the hypervisor is KVM and says it.
+fn tsc_hz() -> Option<u64> {
+    const MSR_KVM_SYSTEM_TIME_NEW: u32 = 0x4b56_4d01;
+    let signature = x86_64::__cpuid(0x4000_0000);
+    if (signature.ebx, signature.ecx, signature.edx) != (0x4b4d_564b, 0x564b_4d56, 0x0000_004d) {
+        return None;
+    }
+    if x86_64::__cpuid(0x4000_0001).eax & (1 << 3) == 0 {
+        return None;
+    }
+    let page = core::ptr::addr_of_mut!(CLOCK) as u64;
+    // SAFETY: the page is ours, identity-mapped and aligned; KVM writes the
+    // clock parameters into it and nothing else reads or writes it.
+    let (mul, shift) = unsafe {
+        asm!("wrmsr", in("ecx") MSR_KVM_SYSTEM_TIME_NEW, in("eax") (page | 1) as u32,
+             in("edx") (page >> 32) as u32, options(nostack, preserves_flags));
+        let words = core::ptr::read_volatile(core::ptr::addr_of!(CLOCK.0));
+        asm!("wrmsr", in("ecx") MSR_KVM_SYSTEM_TIME_NEW, in("eax") 0u32, in("edx") 0u32,
+             options(nostack, preserves_flags));
+        (words[6], words[7] as u8 as i8)
+    };
+    if mul == 0 {
+        return None;
+    }
+    // Nanoseconds are `(tsc scaled by 2^shift) * mul >> 32`.
+    let hz = (1_000_000_000u64 << 32) / u64::from(mul);
+    Some(if shift >= 0 {
+        hz >> shift
+    } else {
+        hz << -shift
+    })
+}
+
+// ── Multiboot ──────────────────────────────────────────────────────────
+
+/// What the loader handed over, read out of its info structure.
+struct Boot {
+    cmdline: &'static str,
+    /// The first module: the model.
+    model: Option<&'static [u8]>,
+    /// The highest address any module reaches.
+    modules_end: u64,
+    /// The largest usable RAM range above the image and the modules, below
+    /// [`HEAP_CEILING`].
+    heap: Option<(u64, u64)>,
+}
+
+/// # Safety
+///
+/// `info` must be the Multiboot info address the loader left in `EBX`.
+unsafe fn read_boot(info: u64) -> Boot {
+    let word = |offset: u64| core::ptr::read_unaligned((info + offset) as *const u32);
+    let flags = word(0);
+
+    let mut cmdline = "";
+    if flags & (1 << 2) != 0 {
+        let start = word(16) as usize as *const u8;
+        let mut len = 0;
+        while *start.add(len) != 0 && len < 4096 {
+            len += 1;
+        }
+        cmdline = core::str::from_utf8(core::slice::from_raw_parts(start, len)).unwrap_or("");
+    }
+
+    let mut model = None;
+    let mut modules_end = 0u64;
+    if flags & (1 << 3) != 0 {
+        let count = word(20) as u64;
+        let list = word(24) as u64;
+        for i in 0..count {
+            let entry = list + i * 16;
+            let start = core::ptr::read_unaligned(entry as *const u32) as u64;
+            let end = core::ptr::read_unaligned((entry + 4) as *const u32) as u64;
+            modules_end = modules_end.max(end);
+            if i == 0 && end > start {
+                model = Some(core::slice::from_raw_parts(
+                    start as *const u8,
+                    (end - start) as usize,
+                ));
+            }
+        }
+    }
+
+    let image_end = core::ptr::addr_of!(__bss_end) as u64;
+    let floor = image_end.max(modules_end).div_ceil(1 << 21) << 21;
+    let mut heap = None;
+    if flags & (1 << 6) != 0 {
+        let length = word(44) as u64;
+        let mut entry = word(48) as u64;
+        let end = entry + length;
+        while entry < end {
+            let size = core::ptr::read_unaligned(entry as *const u32) as u64;
+            let base = core::ptr::read_unaligned((entry + 4) as *const u64);
+            let len = core::ptr::read_unaligned((entry + 12) as *const u64);
+            let kind = core::ptr::read_unaligned((entry + 20) as *const u32);
+            if kind == 1 {
+                let lo = base.max(floor);
+                let hi = (base + len).min(HEAP_CEILING);
+                if hi > lo && heap.is_none_or(|(a, b): (u64, u64)| hi - lo > b - a) {
+                    heap = Some((lo, hi));
+                }
+            }
+            entry += size + 4;
+        }
+    }
+    Boot {
+        cmdline,
+        model,
+        modules_end,
+        heap,
+    }
+}
+
+/// The value of `key=` on the command line: to the next space, or for
+/// `prompt` to the end of the line.
+fn arg<'a>(cmdline: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = cmdline;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if let Some(value) = rest.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
+            return Some(if key == "prompt" {
+                value
+            } else {
+                value.split(' ').next().unwrap_or("")
+            });
+        }
+        rest = rest.split_once(' ').map_or("", |(_, r)| r);
+    }
+    None
+}
+
+// ── The program ────────────────────────────────────────────────────────
+
+#[no_mangle]
+pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
+    let started = rdtsc();
+    // SAFETY: once, first.
+    unsafe {
+        install_fault_handlers();
+        enable_wide_registers();
+    }
+    print("hv2-infer-unikernel\n");
+    if magic as u32 != MULTIBOOT_BOOTLOADER_MAGIC {
+        print("not booted by Multiboot\n");
+        halt();
+    }
+    // SAFETY: `info` is what the loader left in EBX, checked by the magic.
+    let boot = unsafe { read_boot(info) };
+    let Some((heap_lo, heap_hi)) = boot.heap else {
+        print("no RAM for a heap\n");
+        halt();
+    };
+    // SAFETY: the range is usable RAM above the image and every module, and
+    // nothing else uses it.
+    unsafe {
+        HEAP.lock()
+            .init(heap_lo as *mut u8, (heap_hi - heap_lo) as usize)
+    };
+
+    let features = hv2_infer::cpu::features();
+    print("cpu      : ");
+    print(if features.vnni {
+        "avx-512 vnni"
+    } else if features.avx512 {
+        "avx-512"
+    } else if features.avx2 {
+        "avx2"
+    } else {
+        "scalar"
+    });
+    print("\nheap     : ");
+    print_u64((heap_hi - heap_lo) >> 20);
+    print(" MiB at ");
+    print_hex(heap_lo);
+    print("\n");
+
+    let Some(bytes) = boot.model else {
+        print("no model: pass the GGUF as the first Multiboot module\n");
+        halt();
+    };
+    print("model    : ");
+    print_u64(bytes.len() as u64 >> 20);
+    print(" MiB module, ending at ");
+    print_hex(boot.modules_end);
+    print("\n");
+
+    if arg(boot.cmdline, "int8") == Some("1") {
+        hv2_infer::tensor::set_quantised_activations(true);
+    }
+    let model = match Gguf::from_static(bytes).and_then(Model::from_gguf) {
+        Ok(model) => model,
+        Err(e) => {
+            print("model refused: ");
+            let mut text = alloc::string::String::new();
+            let _ = core::fmt::write(&mut text, format_args!("{e}"));
+            print(&text);
+            print("\n");
+            halt();
+        }
+    };
+    let loaded = rdtsc();
+    let hz = tsc_hz();
+
+    let s = &model.shape;
+    print("shape    : ");
+    print(&model.architecture);
+    print(", ");
+    print_u64(s.layers as u64);
+    print(" layers, width ");
+    print_u64(s.width as u64);
+    print(", vocab ");
+    print_u64(s.vocab as u64);
+    print("\n");
+
+    let question = arg(boot.cmdline, "prompt").unwrap_or("What is the capital of France?");
+    let limit = arg(boot.cmdline, "n")
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(64);
+    let prompt: Vec<u32> = if arg(boot.cmdline, "raw") == Some("1") {
+        model.tokenizer.encode(question)
+    } else {
+        chat_prompt(&model, question)
+    };
+    print("prompt   : ");
+    print(question);
+    print("\nanswer   : ");
+
+    let mut runner = Runner::new(&model, 1);
+    let mut session = Session::new(&model);
+    let prefill_started = rdtsc();
+    let mut next = 0;
+    for (position, token) in prompt.iter().enumerate() {
+        match runner.forward(&mut session, *token, position) {
+            Ok(logits) => next = argmax(logits),
+            Err(_) => {
+                print("forward pass failed\n");
+                halt();
+            }
+        }
+    }
+    let decode_started = rdtsc();
+    let mut produced = 0u64;
+    let mut position = prompt.len();
+    while (produced as usize) < limit && !model.stops.contains(&next) {
+        write_bytes(&model.tokenizer.decode_bytes(&[next]));
+        produced += 1;
+        match runner.forward(&mut session, next, position) {
+            Ok(logits) => next = argmax(logits),
+            Err(_) => break,
+        }
+        position += 1;
+    }
+    let finished = rdtsc();
+    print("\n");
+
+    let report = |what: &str, cycles: u64, tokens: u64| {
+        print(what);
+        print_u64(tokens);
+        print(" tokens");
+        if let Some(hz) = hz {
+            let micros = cycles as u128 * 1_000_000 / hz as u128;
+            print(" in ");
+            print_centi((micros / 10) as u64);
+            print(" ms");
+            if let Some(rate) = (tokens as u128 * 100_000_000).checked_div(micros) {
+                print(" (");
+                print_centi(rate as u64);
+                print(" tok/s)");
+            }
+        } else {
+            print(" in ");
+            print_u64(cycles);
+            print(" cycles");
+        }
+        print("\n");
+    };
+    report(
+        "prefill  : ",
+        decode_started - prefill_started,
+        prompt.len() as u64,
+    );
+    report("decode   : ", finished - decode_started, produced);
+    if let Some(hz) = hz {
+        print("boot→ready: ");
+        let micros = (loaded - started) as u128 * 1_000_000 / hz as u128;
+        print_centi((micros / 10) as u64);
+        print(" ms (entry to model loaded, guest clock)\n");
+    }
+    print("done\n");
+    halt()
+}
+
+fn halt() -> ! {
+    loop {
+        // SAFETY: halting with interrupts off parks this CPU.
+        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    print("\nPANIC");
+    if let Some(location) = info.location() {
+        print(" at ");
+        print(location.file());
+        print(":");
+        print_u64(u64::from(location.line()));
+    }
+    print("\n");
+    halt()
+}

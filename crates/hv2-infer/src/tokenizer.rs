@@ -197,6 +197,15 @@ impl Tokenizer {
     /// multi-byte character, so the bytes are gathered first and decoded once
     /// at the end rather than per token.
     pub fn decode(&self, ids: &[u32]) -> String {
+        String::from_utf8_lossy(&self.decode_bytes(ids)).into_owned()
+    }
+
+    /// The bytes `ids` stand for, before they are read as UTF-8.
+    ///
+    /// What a stream wants: one byte-level token can end partway through a
+    /// character, and decoding it alone as text would print a replacement
+    /// character where the next token completes a real one.
+    pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
         let mut bytes = Vec::new();
         for id in ids {
             let Some(token) = self.tokens.get(*id as usize) else {
@@ -212,7 +221,7 @@ impl Tokenizer {
                 }
             }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+        bytes
     }
 }
 

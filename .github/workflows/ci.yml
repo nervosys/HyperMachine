@@ -731,7 +731,7 @@ jobs:
               uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
               with:
                   targets: x86_64-unknown-none
-                  components: clippy
+                  components: clippy, rust-src
 
             - name: Cache cargo registry
               uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -765,6 +765,25 @@ jobs:
               run: >
                   cargo clippy -p hv2-infer --no-default-features
                   --target x86_64-unknown-none -- -D warnings
+
+            # The inference unikernel is built for its own target
+            # (`x86_64-hv2-infer.json`: bare metal with the SSE float ABI), so
+            # `core` and `alloc` are built from source. `-Z build-std` is
+            # unstable, hence RUSTC_BOOTSTRAP on the stable toolchain rather
+            # than a second, floating nightly; `env -u RUSTFLAGS` for the same
+            # reason as the agent guest's build below.
+            - name: Build and check the inference unikernel
+              working-directory: crates/hv2-unikernel
+              env:
+                  RUSTC_BOOTSTRAP: "1"
+              run: |
+                  set -euo pipefail
+                  args="--release --features infer --bin hv2-infer-unikernel --target x86_64-hv2-infer.json -Zjson-target-spec -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem"
+                  env -u RUSTFLAGS cargo clippy $args -- -D warnings
+                  env -u RUSTFLAGS cargo build $args
+                  elf=target/x86_64-hv2-infer/release/hv2-infer-unikernel
+                  od -A d -t x4 -N 8192 "$elf" | grep -q 1badb002
+                  ls -l "$elf"
 
             - name: Build the unikernel guest
               working-directory: crates/hv2-unikernel
