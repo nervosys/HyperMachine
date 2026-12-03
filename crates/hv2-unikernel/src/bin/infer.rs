@@ -12,6 +12,10 @@
 //! `n=<tokens> raw=1 prompt=<the rest of the line>`. Without `raw=1` the
 //! prompt is wrapped in the model's chat template. `int8=1` turns on the
 //! integer products (activations quantised to eight bits, as llm.asm does).
+//! `serve=1` makes it a server: once the model is loaded it prints `ready`,
+//! then answers each line it reads from COM1 as a prompt, ending each answer
+//! with `done`. That is the point to snapshot it: every VM restored from
+//! there starts with the model loaded and its processors up.
 //! `cpus=<n>` says how many processors to start (each gets up to a second to
 //! answer); without it the guest probes, giving each 20 ms, and uses every
 //! one that answers (see `smp.rs`). The matrix products are spread across
@@ -679,21 +683,95 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     print_u64(s.vocab as u64);
     print("\n");
 
-    let question = arg(boot.cmdline, "prompt").unwrap_or("What is the capital of France?");
     let limit = arg(boot.cmdline, "n")
         .and_then(|n| n.parse::<usize>().ok())
         .unwrap_or(64);
-    let prompt: Vec<u32> = if arg(boot.cmdline, "raw") == Some("1") {
+    let raw = arg(boot.cmdline, "raw") == Some("1");
+    let mut runner = Runner::new(&model, 1);
+    if let Some(hz) = hz {
+        print("boot→ready: ");
+        let micros = (loaded - started) as u128 * 1_000_000 / hz as u128;
+        print_centi((micros / 10) as u64);
+        print(" ms (entry to model loaded, guest clock)\n");
+    }
+
+    if arg(boot.cmdline, "serve") == Some("1") {
+        // A server: this is the point to snapshot. Every VM restored from
+        // here starts with the model loaded and the processors up, and is
+        // asked its own questions.
+        print("ready\n");
+        let mut line = Vec::new();
+        loop {
+            read_line(&mut line);
+            match core::str::from_utf8(&line) {
+                Ok(question) if !question.trim().is_empty() => {
+                    answer(&model, &mut runner, question.trim(), limit, raw, hz);
+                }
+                Ok(_) => {}
+                Err(_) => print("prompt is not UTF-8\n"),
+            }
+            print("done\n");
+        }
+    }
+
+    let question = arg(boot.cmdline, "prompt").unwrap_or("What is the capital of France?");
+    answer(&model, &mut runner, question, limit, raw, hz);
+    print("done\n");
+    halt()
+}
+
+/// One line from COM1, without its end: polled, since nothing here takes
+/// interrupts. A line longer than 16 KiB is cut there.
+fn read_line(line: &mut Vec<u8>) {
+    const LINE_STATUS: u16 = COM1 + 5;
+    line.clear();
+    loop {
+        let status: u8;
+        // SAFETY: COM1's line status register; reading it has no effect.
+        unsafe {
+            asm!("in al, dx", in("dx") LINE_STATUS, out("al") status,
+                 options(nomem, nostack, preserves_flags));
+        }
+        if status & 1 == 0 {
+            core::hint::spin_loop();
+            continue;
+        }
+        let byte: u8;
+        // SAFETY: COM1's receive buffer, which has a byte (data ready).
+        unsafe {
+            asm!("in al, dx", in("dx") COM1, out("al") byte,
+                 options(nomem, nostack, preserves_flags));
+        }
+        match byte {
+            b'\n' => return,
+            b'\r' => {}
+            _ if line.len() < 16 * 1024 => line.push(byte),
+            _ => {}
+        }
+    }
+}
+
+/// Answer `question` with up to `limit` tokens, streaming them to COM1, and
+/// report the time the prompt and the answer took. A fresh conversation each
+/// time: the runner's buffers are reused, the key/value cache is not.
+fn answer(
+    model: &Model,
+    runner: &mut Runner,
+    question: &str,
+    limit: usize,
+    raw: bool,
+    hz: Option<u64>,
+) {
+    let prompt: Vec<u32> = if raw {
         model.tokenizer.encode(question)
     } else {
-        chat_prompt(&model, question)
+        chat_prompt(model, question)
     };
     print("prompt   : ");
     print(question);
     print("\nanswer   : ");
 
-    let mut runner = Runner::new(&model, 1);
-    let mut session = Session::new(&model);
+    let mut session = Session::new(model);
     let prefill_started = rdtsc();
     let mut next = 0;
     for (position, token) in prompt.iter().enumerate() {
@@ -701,7 +779,7 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
             Ok(logits) => next = argmax(logits),
             Err(_) => {
                 print("forward pass failed\n");
-                halt();
+                return;
             }
         }
     }
@@ -747,14 +825,6 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
         prompt.len() as u64,
     );
     report("decode   : ", finished - decode_started, produced);
-    if let Some(hz) = hz {
-        print("boot→ready: ");
-        let micros = (loaded - started) as u128 * 1_000_000 / hz as u128;
-        print_centi((micros / 10) as u64);
-        print(" ms (entry to model loaded, guest clock)\n");
-    }
-    print("done\n");
-    halt()
 }
 
 fn halt() -> ! {
