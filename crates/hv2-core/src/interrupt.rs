@@ -314,8 +314,7 @@ impl Pic8259 {
         } else if irq < 16 {
             // Slave PIC
             self.slave.lock().raise_irq(irq - 8);
-            // Cascade to master IRQ 2
-            self.master.lock().raise_irq(2);
+            self.sync_cascade();
         } else {
             return Err(Error::Device(format!("Invalid IRQ number: {}", irq)));
         }
@@ -328,12 +327,7 @@ impl Pic8259 {
             self.master.lock().lower_irq(irq);
         } else if irq < 16 {
             self.slave.lock().lower_irq(irq - 8);
-            // Check if slave has any pending interrupts
-            let slave = self.slave.lock();
-            if slave.get_pending().is_none() {
-                drop(slave);
-                self.master.lock().lower_irq(2);
-            }
+            self.sync_cascade();
         } else {
             return Err(Error::Device(format!("Invalid IRQ number: {}", irq)));
         }
@@ -374,6 +368,7 @@ impl Pic8259 {
                 self.slave.lock().eoi(Some(irq));
                 // Also send EOI to master for cascade
                 self.master.lock().eoi(Some(2));
+                self.sync_cascade();
             } else {
                 return Err(Error::Device(format!(
                     "Invalid interrupt vector for EOI: {:#x}",
@@ -386,23 +381,28 @@ impl Pic8259 {
     }
 
     /// Get the highest priority pending interrupt and its vector
+    ///
+    /// The cascade can be up while the slave has nothing it may deliver yet
+    /// (its request waits behind a line in service), so it only counts when
+    /// the slave has something; otherwise it would stand in front of master
+    /// lines 3 to 7, the serial ports among them, and deliver nothing.
     pub fn get_pending_interrupt(&self) -> Option<u8> {
+        let slave_vector = {
+            let slave = self.slave.lock();
+            slave.get_pending().map(|irq| slave.base_vector + irq)
+        };
         let master = self.master.lock();
-
-        if let Some(irq) = master.get_pending() {
-            if irq == 2 {
-                // Check slave cascade
-                drop(master);
-                let slave = self.slave.lock();
-                if let Some(slave_irq) = slave.get_pending() {
-                    return Some(slave.base_vector + slave_irq);
-                }
-            } else {
-                return Some(master.base_vector + irq);
-            }
+        let mut pending = master.irr & !master.imr & !master.isr;
+        if slave_vector.is_none() {
+            pending &= !(1 << 2);
         }
-
-        None
+        if pending == 0 {
+            return None;
+        }
+        match pending.trailing_zeros() as u8 {
+            2 => slave_vector,
+            irq => Some(master.base_vector + irq),
+        }
     }
 
     /// Acknowledge an interrupt
@@ -422,8 +422,10 @@ impl Pic8259 {
                 let irq = vector - slave.base_vector;
                 drop(slave);
                 self.slave.lock().acknowledge(irq);
-                // Also acknowledge cascade on master
+                // Also acknowledge cascade on master, which clears its
+                // request; put it back if the slave holds another.
                 self.master.lock().acknowledge(2);
+                self.sync_cascade();
             } else {
                 return Err(Error::Device(format!(
                     "Invalid interrupt vector: {:#x}",
@@ -501,6 +503,10 @@ impl Pic8259 {
             slave.irr = 0;
             slave.isr = 0;
             slave.auto_eoi = false;
+            // Released before `sync_cascade`, which takes this lock itself:
+            // parking_lot's mutex is not reentrant, and holding it here
+            // deadlocked every guest that initialised the slave.
+            drop(slave);
         } else if value & OCW2_EOI != 0 {
             // OCW2 - End of Interrupt
             if value & OCW2_SPECIFIC != 0 {
@@ -517,7 +523,11 @@ impl Pic8259 {
             if value & 0x02 != 0 {
                 slave.read_isr = (value & 0x01) != 0;
             }
+            return;
+        } else {
+            return;
         }
+        self.sync_cascade();
     }
 
     /// Write to slave data port (0xA1)
@@ -540,7 +550,33 @@ impl Pic8259 {
             InitState::Ready => {
                 // OCW1 - Interrupt Mask Register
                 slave.imr = value;
+                drop(slave);
+                self.sync_cascade();
             }
+        }
+    }
+
+    /// Drive the master's cascade line (IRQ 2) from the slave's state: up
+    /// while the slave holds an unmasked request, including one waiting
+    /// behind a line in service.
+    ///
+    /// Each path used to adjust it on its own, and two got it wrong. Lowering
+    /// a slave line dropped the cascade when the slave had nothing
+    /// *deliverable*, which ignores a request waiting behind one in service:
+    /// an IRQ 12 raised again during its own handler was lost once the
+    /// handler's EOI made it deliverable. And acknowledging a slave
+    /// interrupt cleared the cascade outright, losing any second slave
+    /// request already waiting, such as IRQ 14 behind IRQ 12.
+    fn sync_cascade(&self) {
+        let requested = {
+            let slave = self.slave.lock();
+            slave.irr & !slave.imr != 0
+        };
+        let mut master = self.master.lock();
+        if requested {
+            master.irr |= 1 << 2;
+        } else {
+            master.irr &= !(1 << 2);
         }
     }
 
@@ -756,6 +792,75 @@ impl Device for Pic8259 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Linux-style initialisation: vectors 0x20 and 0x28, with IRQ 0, 1, 2
+    /// and 4 open on the master and 10, 12 and 14 on the slave.
+    fn initialised() -> Pic8259 {
+        let pic = Pic8259::new();
+        for (port, v) in [
+            (0x20, 0x11),
+            (0x21, 0x20),
+            (0x21, 0x04),
+            (0x21, 0x01),
+            (0xA0, 0x11),
+            (0xA1, 0x28),
+            (0xA1, 0x02),
+            (0xA1, 0x01),
+            (0x21, 0xE8),
+            (0xA1, 0xAB),
+        ] {
+            pic.write_port_sync(port, v);
+        }
+        pic
+    }
+
+    /// Take the pending interrupt as a vCPU would, and say which it was.
+    fn take(pic: &Pic8259) -> Option<u8> {
+        let vector = pic.get_pending_interrupt()?;
+        pic.acknowledge_interrupt(vector).unwrap();
+        Some(vector)
+    }
+
+    #[test]
+    fn a_slave_irq_raised_during_its_own_handler_survives_another_line_lowering() {
+        let pic = initialised();
+        pic.raise_irq(12).unwrap();
+        assert_eq!(take(&pic), Some(0x2C));
+        // In the handler: the mouse raises again, and an unrelated level
+        // line on the slave goes high and low.
+        pic.raise_irq(12).unwrap();
+        pic.raise_irq(10).unwrap();
+        assert_eq!(take(&pic), None, "IRQ 12 in service blocks the slave");
+        pic.lower_irq(10).unwrap();
+        pic.send_eoi(0x2C).unwrap();
+        assert_eq!(take(&pic), Some(0x2C), "the second IRQ 12 was lost");
+    }
+
+    #[test]
+    fn acknowledging_one_slave_irq_keeps_the_next_one() {
+        let pic = initialised();
+        pic.raise_irq(12).unwrap();
+        pic.raise_irq(14).unwrap();
+        assert_eq!(take(&pic), Some(0x2C));
+        pic.send_eoi(0x2C).unwrap();
+        assert_eq!(take(&pic), Some(0x2E), "IRQ 14 was lost behind IRQ 12");
+    }
+
+    #[test]
+    fn a_blocked_slave_request_does_not_starve_the_serial_port() {
+        let pic = initialised();
+        pic.raise_irq(12).unwrap();
+        assert_eq!(take(&pic), Some(0x2C));
+        pic.raise_irq(12).unwrap();
+        // The master's cascade is ended but the slave's IRQ 12 is not, so the
+        // slave's second request has to wait; COM1 does not.
+        pic.write_port_sync(0x20, 0x62);
+        pic.raise_irq(4).unwrap();
+        assert_eq!(take(&pic), Some(0x24));
+        pic.send_eoi(0x24).unwrap();
+        pic.write_port_sync(0xA0, 0x64);
+        assert_eq!(take(&pic), Some(0x2C));
+    }
 
     #[tokio::test]
     async fn a_pic_with_requests_in_flight_exports_and_imports_unchanged() {
