@@ -89,30 +89,32 @@ impl Shape {
     fn check(&self) -> Result<(), Error> {
         let zero = |what: &str| Error::Missing(format!("{what} must not be zero"));
         if self.layers == 0 {
-            return Err(zero("llama.block_count"));
+            return Err(zero("block_count"));
         }
         if self.width == 0 {
-            return Err(zero("llama.embedding_length"));
+            return Err(zero("embedding_length"));
         }
         if self.heads == 0 {
-            return Err(zero("llama.attention.head_count"));
+            return Err(zero("attention.head_count"));
         }
         if self.kv_heads == 0 {
-            return Err(zero("llama.attention.head_count_kv"));
+            return Err(zero("attention.head_count_kv"));
         }
         if self.ffn == 0 {
-            return Err(zero("llama.feed_forward_length"));
+            return Err(zero("feed_forward_length"));
         }
         if self.vocab == 0 {
-            return Err(zero("llama.vocab_size"));
+            return Err(zero("vocab_size"));
         }
         if self.context == 0 {
-            return Err(zero("llama.context_length"));
+            return Err(zero("context_length"));
         }
-        if !self.width.is_multiple_of(self.heads) {
+        // The rotation turns pairs of a head's components, so a head of odd
+        // size has one left over that it would silently skip.
+        if self.head_dim == 0 || !self.head_dim.is_multiple_of(2) {
             return Err(Error::Missing(format!(
-                "a width the heads divide — the file says {} across {} heads",
-                self.width, self.heads
+                "an even, non-zero head size — the file says {}",
+                self.head_dim
             )));
         }
         if !self.heads.is_multiple_of(self.kv_heads) {
@@ -130,6 +132,10 @@ impl Shape {
 struct Block<'a> {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
+    /// Qwen 3's per-head norms on the queries and keys, applied before the
+    /// rotation; `None` for a model without them.
+    q_norm: Option<Vec<f32>>,
+    k_norm: Option<Vec<f32>>,
     q: Tensor<'a>,
     k: Tensor<'a>,
     v: Tensor<'a>,
@@ -151,6 +157,11 @@ pub struct Model {
     /// model may stop with any of them and treating only the first as an
     /// ending produces a model that never stops talking.
     pub stops: Vec<u32>,
+    /// The token that closes a turn in the conversation's cache: Llama 3's
+    /// `<|eot_id|>` or ChatML's `<|im_end|>`.
+    pub turn_end: Option<u32>,
+    /// The family the file says it is (`general.architecture`).
+    pub architecture: String,
     /// How long deciding the rotation took.
     ///
     /// Reported separately because it is most of what loading costs and it is
@@ -171,36 +182,53 @@ impl Model {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if architecture != "llama" {
+        if architecture != "llama" && architecture != "qwen3" {
             return Err(Error::Missing(format!(
                 "an architecture this implements — the file says {architecture:?}, and only \
-                 \"llama\" is written here"
+                 \"llama\" and \"qwen3\" are written here"
             )));
         }
+        let key = |name: &str| format!("{architecture}.{name}");
 
-        let width = gguf.count("llama.embedding_length")?;
-        let heads = gguf.count("llama.attention.head_count")?;
+        let width = gguf.count(&key("embedding_length"))?;
+        let heads = gguf.count(&key("attention.head_count"))?;
         if heads == 0 {
-            return Err(Error::Missing(
-                "llama.attention.head_count must not be zero".into(),
-            ));
+            return Err(Error::Missing(format!(
+                "{} must not be zero",
+                key("attention.head_count")
+            )));
         }
+        // The file says how big a head is when it is not the width divided
+        // by the head count — Qwen 3's heads are 128 wide in a model 1,024
+        // wide with 16 of them — and a model read with the derived size would
+        // be mis-sliced at full speed.
+        let head_dim = match gguf.get(&key("attention.key_length")) {
+            Some(_) => gguf.count(&key("attention.key_length"))?,
+            None => {
+                if !width.is_multiple_of(heads) {
+                    return Err(Error::Missing(format!(
+                        "a width the heads divide — the file says {width} across {heads} heads"
+                    )));
+                }
+                width / heads
+            }
+        };
+        let vocab = match gguf.get(&key("vocab_size")) {
+            Some(_) => gguf.count(&key("vocab_size"))?,
+            // Qwen's files leave it out; the embedding table says it.
+            None => gguf.tensor("token_embd.weight")?.rows(),
+        };
         let shape = Shape {
-            layers: gguf.count("llama.block_count")?,
+            layers: gguf.count(&key("block_count"))?,
             width,
             heads,
-            kv_heads: gguf.count("llama.attention.head_count_kv")?,
-            // Not in the file, and derived rather than assumed to be 128: a
-            // model whose heads are not the width divided by their number is a
-            // model this would silently mis-slice. The divisor is checked just
-            // above, because this line used to be the division that a
-            // `head_count` of zero turned into a panic.
-            head_dim: width / heads,
-            ffn: gguf.count("llama.feed_forward_length")?,
-            vocab: gguf.count("llama.vocab_size")?,
-            rms_epsilon: gguf.real("llama.attention.layer_norm_rms_epsilon")?,
-            rope_base: gguf.real("llama.rope.freq_base")?,
-            context: gguf.count("llama.context_length")?,
+            kv_heads: gguf.count(&key("attention.head_count_kv"))?,
+            head_dim,
+            ffn: gguf.count(&key("feed_forward_length"))?,
+            vocab,
+            rms_epsilon: gguf.real(&key("attention.layer_norm_rms_epsilon"))?,
+            rope_base: gguf.real(&key("rope.freq_base"))?,
+            context: gguf.count(&key("context_length"))?,
         };
         shape.check()?;
 
@@ -214,15 +242,27 @@ impl Model {
             .and_then(Value::as_strings)
             .ok_or_else(|| Error::Missing("tokenizer.ggml.merges".into()))?
             .to_vec();
-        let tokenizer = Tokenizer::new(&tokens, &merges);
+        let pre = crate::tokenizer::Pre::from_name(
+            gguf.get("tokenizer.ggml.pre").and_then(Value::as_str),
+        );
+        let tokenizer = Tokenizer::with_pre(&tokens, &merges, pre);
 
         // By name, not by the id in the metadata. This file says its beginning
         // marker is token 1; token 1 is `"`.
         let bos = tokenizer.id_of("<|begin_of_text|>");
-        let stops = ["<|eot_id|>", "<|end_of_text|>", "<|eom_id|>"]
-            .iter()
-            .filter_map(|name| tokenizer.id_of(name))
-            .collect();
+        let stops = [
+            "<|eot_id|>",
+            "<|end_of_text|>",
+            "<|eom_id|>",
+            "<|im_end|>",
+            "<|endoftext|>",
+        ]
+        .iter()
+        .filter_map(|name| tokenizer.id_of(name))
+        .collect();
+        let turn_end = tokenizer
+            .id_of("<|eot_id|>")
+            .or_else(|| tokenizer.id_of("<|im_end|>"));
 
         let mut model = Self {
             gguf,
@@ -231,11 +271,21 @@ impl Model {
             rope: Rope::Interleaved,
             bos,
             stops,
+            turn_end,
+            architecture,
             detection: std::time::Duration::ZERO,
         };
-        let started = std::time::Instant::now();
-        model.rope = model.detect_rope()?;
-        model.detection = started.elapsed();
+        // Qwen 3's files are written for the half-split rotation and are not
+        // permuted at conversion, which `llama.cpp` knows by architecture; so
+        // does this, and it skips a dozen forward passes at load. A Llama file
+        // is measured, since its metadata does not say.
+        if model.architecture == "qwen3" {
+            model.rope = Rope::HalfSplit;
+        } else {
+            let started = std::time::Instant::now();
+            model.rope = model.detect_rope()?;
+            model.detection = started.elapsed();
+        }
         Ok(model)
     }
 
@@ -266,9 +316,30 @@ impl Model {
             dequant(t.quant, t.bytes, &mut out);
             Ok(out)
         };
+        let optional_norm = |name: &str| -> Result<Option<Vec<f32>>, Error> {
+            match self.gguf.tensor(name) {
+                Ok(_) => norm(name).map(Some),
+                Err(_) => Ok(None),
+            }
+        };
+        let q_norm = optional_norm(&format!("blk.{layer}.attn_q_norm.weight"))?;
+        let k_norm = optional_norm(&format!("blk.{layer}.attn_k_norm.weight"))?;
+        for (name, n) in [("attn_q_norm", &q_norm), ("attn_k_norm", &k_norm)] {
+            if let Some(n) = n {
+                if n.len() != self.shape.head_dim {
+                    return Err(Error::Missing(format!(
+                        "blk.{layer}.{name} one head long ({}) — the file's is {}",
+                        self.shape.head_dim,
+                        n.len()
+                    )));
+                }
+            }
+        }
         Ok(Block {
             attn_norm: norm(&format!("blk.{layer}.attn_norm.weight"))?,
             ffn_norm: norm(&format!("blk.{layer}.ffn_norm.weight"))?,
+            q_norm,
+            k_norm,
             q: Tensor::find(&self.gguf, &format!("blk.{layer}.attn_q.weight"))?,
             k: Tensor::find(&self.gguf, &format!("blk.{layer}.attn_k.weight"))?,
             v: Tensor::find(&self.gguf, &format!("blk.{layer}.attn_v.weight"))?,
@@ -400,6 +471,9 @@ pub struct Runner<'a> {
     blocks: Vec<Block<'a>>,
     output_norm: Vec<f32>,
     embeddings: Tensor<'a>,
+    /// The projection to the vocabulary: its own tensor when the file has
+    /// one, the embedding table again when the model ties the two.
+    head: Tensor<'a>,
     rope: Rope,
     /// The most conversations one pass may carry.
     lanes: usize,
@@ -437,6 +511,12 @@ impl<'a> Runner<'a> {
         dequant(t.quant, t.bytes, &mut output_norm);
         let embeddings =
             Tensor::find(&model.gguf, "token_embd.weight").expect("an embedding table");
+        let head = Tensor::find(&model.gguf, "output.weight").unwrap_or(Tensor {
+            bytes: embeddings.bytes,
+            quant: embeddings.quant,
+            row: embeddings.row,
+            rows: embeddings.rows,
+        });
 
         // The widest product is the output head, so the staging buffer is sized
         // for that and every other product fits inside it.
@@ -447,6 +527,7 @@ impl<'a> Runner<'a> {
             blocks,
             output_norm,
             embeddings,
+            head,
             rope: model.rope,
             lanes,
             x: vec![0.0; lanes * s.width],
@@ -562,6 +643,17 @@ impl<'a> Runner<'a> {
 
             for (b, (_, _, position)) in work.iter().enumerate() {
                 let q_at = b * s.heads * s.head_dim;
+                let kv_at = b * kv_width;
+                if let Some(norm) = &block.q_norm {
+                    for head in self.q[q_at..q_at + s.heads * s.head_dim].chunks_mut(s.head_dim) {
+                        rms_norm_in_place(head, norm, s.rms_epsilon);
+                    }
+                }
+                if let Some(norm) = &block.k_norm {
+                    for head in self.k[kv_at..kv_at + kv_width].chunks_mut(s.head_dim) {
+                        rms_norm_in_place(head, norm, s.rms_epsilon);
+                    }
+                }
                 for head in 0..s.heads {
                     rotate(
                         &mut self.q[q_at + head * s.head_dim..q_at + (head + 1) * s.head_dim],
@@ -570,7 +662,6 @@ impl<'a> Runner<'a> {
                         self.rope,
                     );
                 }
-                let kv_at = b * kv_width;
                 for head in 0..s.kv_heads {
                     rotate(
                         &mut self.k[kv_at + head * s.head_dim..kv_at + (head + 1) * s.head_dim],
@@ -683,10 +774,10 @@ impl<'a> Runner<'a> {
                 &mut self.normed[at..at + s.width],
             );
         }
-        // The embedding table again, transposed — this model ties its input and
-        // output vocabularies, which is why the file has no separate head.
+        // The output head: the embedding table again when the model ties its
+        // input and output vocabularies, as both small Llama and Qwen 3 do.
         product(
-            &self.embeddings,
+            &self.head,
             &self.normed,
             lanes,
             &mut self.wide,
@@ -728,6 +819,15 @@ fn product(t: &Tensor<'_>, x: &[f32], lanes: usize, wide: &mut [f32], out: &mut 
     let cells = t.rows * lanes;
     t.matmul(&x[..t.row * lanes], lanes, &mut wide[..cells]);
     to_lanes(&wide[..cells], t.rows, lanes, &mut out[..cells]);
+}
+
+/// Normalise one head in place by its root mean square, then scale it.
+fn rms_norm_in_place(head: &mut [f32], weight: &[f32], epsilon: f32) {
+    let mean = head.iter().map(|v| v * v).sum::<f32>() / head.len() as f32;
+    let inverse = 1.0 / (mean + epsilon).sqrt();
+    for (v, w) in head.iter_mut().zip(weight) {
+        *v *= inverse * w;
+    }
 }
 
 /// Rotate one head's vector by its position.
@@ -820,12 +920,16 @@ mod tests {
         }
     }
 
-    /// A width the heads do not divide would be sliced into heads that overlap
-    /// or fall short, quietly.
+    /// A head of odd size has a component the rotation would skip, quietly.
+    /// (A width the heads do not divide is refused at load, where the head
+    /// size is derived from it; a file that states its head size need not
+    /// have one.)
     #[test]
-    fn a_width_the_heads_do_not_divide_is_refused() {
+    fn an_odd_head_size_is_refused() {
         let mut shape = llama_1b();
-        shape.width = 2049;
+        shape.head_dim = 63;
+        assert!(shape.check().is_err());
+        shape.head_dim = 0;
         assert!(shape.check().is_err());
     }
 

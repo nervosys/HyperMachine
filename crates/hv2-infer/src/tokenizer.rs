@@ -41,11 +41,53 @@ pub struct Tokenizer {
     /// Byte value to its printable stand-in, and back.
     to_char: [char; 256],
     from_char: HashMap<char, u8>,
+    /// The most digits one pre-tokenised piece may hold: three for Llama 3's
+    /// rules, one for Qwen's.
+    digits: usize,
+}
+
+/// Which family's pre-tokenisation rules the vocabulary was trained with.
+///
+/// The model file names it (`tokenizer.ggml.pre`). The two families differ
+/// in one rule that matters for an English prompt: Llama 3 cuts numbers into
+/// runs of up to three digits and Qwen into single digits, so the same year
+/// is one token to one and four to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pre {
+    /// Llama 3's rules (`llama-bpe`), and the default for a file that does
+    /// not say.
+    Llama3,
+    /// Qwen 2 and 3's rules (`qwen2`).
+    Qwen2,
+}
+
+impl Pre {
+    /// The rules a file's `tokenizer.ggml.pre` names; Llama 3's when it names
+    /// none this knows.
+    pub fn from_name(name: Option<&str>) -> Self {
+        match name {
+            Some("qwen2") => Self::Qwen2,
+            _ => Self::Llama3,
+        }
+    }
+
+    fn digits(self) -> usize {
+        match self {
+            Self::Llama3 => 3,
+            Self::Qwen2 => 1,
+        }
+    }
 }
 
 impl Tokenizer {
-    /// Build from the token list and merge list a GGUF carries.
+    /// Build from the token list and merge list a GGUF carries, cutting text
+    /// by Llama 3's rules.
     pub fn new(tokens: &[String], merges: &[String]) -> Self {
+        Self::with_pre(tokens, merges, Pre::Llama3)
+    }
+
+    /// The same, cutting text by `pre`'s rules.
+    pub fn with_pre(tokens: &[String], merges: &[String], pre: Pre) -> Self {
         let mut ids = HashMap::with_capacity(tokens.len());
         for (id, token) in tokens.iter().enumerate() {
             // First writer wins. A vocabulary should have no duplicates, and if
@@ -68,6 +110,7 @@ impl Tokenizer {
             merges: rules,
             to_char,
             from_char,
+            digits: pre.digits(),
         }
     }
 
@@ -98,7 +141,7 @@ impl Tokenizer {
     /// by id, which is the only way to be sure a prompt cannot smuggle one in.
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
-        for piece in pre_tokenize(text) {
+        for piece in pre_tokenize(text, self.digits) {
             // Every byte to its stand-in character, then BPE over those.
             let mut symbols: Vec<String> = piece
                 .bytes()
@@ -218,7 +261,7 @@ fn byte_char_tables() -> ([char; 256], HashMap<char, u8>) {
 /// 4. an optional leading space, then a run of punctuation, then any newlines
 /// 5. a run of newlines
 /// 6. a run of spaces, keeping the last one for the word that follows
-fn pre_tokenize(text: &str) -> Vec<String> {
+fn pre_tokenize(text: &str, max_digits: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -258,13 +301,11 @@ fn pre_tokenize(text: &str) -> Vec<String> {
             continue;
         }
 
-        // 3. Digits, at most three at a time.
-        if chars[i].is_ascii_digit() || (chars[i] == ' ' && next_is_digit(&chars, i + 1)) {
-            if chars[i] == ' ' {
-                i += 1;
-            }
+        // 3. Digits, at most `max_digits` at a time, and never with the space
+        // in front: both families' rules leave that space a piece of its own.
+        if chars[i].is_ascii_digit() {
             let mut taken = 0;
-            while i < chars.len() && chars[i].is_ascii_digit() && taken < 3 {
+            while i < chars.len() && chars[i].is_ascii_digit() && taken < max_digits {
                 i += 1;
                 taken += 1;
             }
@@ -297,16 +338,21 @@ fn pre_tokenize(text: &str) -> Vec<String> {
 
         // 6. Whitespace. A run of spaces before a word keeps its last space for
         // that word, which is what makes " the" one token rather than two.
+        // (Whether the run is followed by anything is what decides it; the
+        // check this replaced asked whether the run's own last character was
+        // whitespace, which it always is, so a run before a word was never
+        // split and `a  b` reached the merges as `a`, `  `, `b`.)
         if chars[i].is_whitespace() {
             while i < chars.len() && chars[i].is_whitespace() {
                 i += 1;
             }
-            let keeps_last = i < chars.len() && !chars[i - 1].is_whitespace();
-            let end = if keeps_last { i - 1 } else { i };
-            if end > start {
-                out.push(chars[start..end].iter().collect());
+            if i < chars.len() && i - start > 1 {
+                // Leave the last one for the next piece: a word or punctuation
+                // takes it, and a digit, which does not, leaves it a piece by
+                // itself.
+                i -= 1;
             }
-            i = end.max(start + 1).min(i);
+            out.push(chars[start..i].iter().collect());
             continue;
         }
 
@@ -316,10 +362,6 @@ fn pre_tokenize(text: &str) -> Vec<String> {
     }
 
     out
-}
-
-fn next_is_digit(chars: &[char], at: usize) -> bool {
-    chars.get(at).is_some_and(char::is_ascii_digit)
 }
 
 fn is_punctuation(ch: char) -> bool {
@@ -353,22 +395,45 @@ mod tests {
     /// The one that matters for a prompt: a space belongs to the word after it.
     #[test]
     fn a_space_joins_the_word_that_follows() {
-        assert_eq!(pre_tokenize("the cat"), vec!["the", " cat"]);
+        assert_eq!(pre_tokenize("the cat", 3), vec!["the", " cat"]);
     }
 
     #[test]
     fn punctuation_is_its_own_piece() {
-        assert_eq!(pre_tokenize("hi, there!"), vec!["hi", ",", " there", "!"]);
+        assert_eq!(
+            pre_tokenize("hi, there!", 3),
+            vec!["hi", ",", " there", "!"]
+        );
     }
 
     #[test]
     fn digits_come_in_threes_at_most() {
-        assert_eq!(pre_tokenize("12345"), vec!["123", "45"]);
+        assert_eq!(pre_tokenize("12345", 3), vec!["123", "45"]);
+    }
+
+    /// Qwen's rules take digits one at a time.
+    #[test]
+    fn qwen_cuts_digits_singly() {
+        assert_eq!(pre_tokenize("2026", 1), vec!["2", "0", "2", "6"]);
+    }
+
+    /// A run of spaces gives its last one to the word after it.
+    #[test]
+    fn a_run_of_spaces_gives_its_last_to_the_word() {
+        assert_eq!(pre_tokenize("a   b", 3), vec!["a", "  ", " b"]);
+        assert_eq!(pre_tokenize("a   ", 3), vec!["a", "   "]);
+    }
+
+    /// Neither family's rules give a number the space in front of it.
+    #[test]
+    fn a_space_before_a_number_is_its_own_piece() {
+        assert_eq!(pre_tokenize("in 2026", 3), vec!["in", " ", "202", "6"]);
+        assert_eq!(pre_tokenize("x  42", 3), vec!["x", " ", " ", "42"]);
     }
 
     #[test]
     fn a_contraction_stays_whole() {
-        assert_eq!(pre_tokenize("it's"), vec!["it", "'s"]);
+        assert_eq!(pre_tokenize("it's", 3), vec!["it", "'s"]);
     }
 
     /// Every path has to consume something, or encoding hangs on the first
@@ -386,7 +451,7 @@ mod tests {
             "The capital of France is",
             "naïve café — 42 things",
         ] {
-            let pieces = pre_tokenize(text);
+            let pieces = pre_tokenize(text, 3);
             assert_eq!(
                 pieces.concat(),
                 text,

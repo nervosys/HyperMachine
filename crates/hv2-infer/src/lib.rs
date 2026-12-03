@@ -102,6 +102,37 @@ pub fn chat_turn(model: &Model, question: &str, opening: bool) -> Vec<u32> {
         }
     }
 
+    // ChatML, which Qwen is tuned with: `<|im_start|>role\n…<|im_end|>\n`.
+    if let (Some(im_start), Some(im_end)) = (
+        model.tokenizer.id_of("<|im_start|>"),
+        model.tokenizer.id_of("<|im_end|>"),
+    ) {
+        if !opening {
+            // The newline after the previous turn's `<|im_end|>`, which the
+            // template puts there and the turn's close did not.
+            ids.extend(model.tokenizer.encode("\n"));
+        }
+        ids.push(im_start);
+        ids.extend(model.tokenizer.encode("user\n"));
+        ids.extend(model.tokenizer.encode(question));
+        ids.push(im_end);
+        ids.extend(model.tokenizer.encode("\n"));
+        ids.push(im_start);
+        ids.extend(model.tokenizer.encode("assistant\n"));
+        // Qwen 3 thinks aloud unless its turn opens with an empty thought,
+        // which is how its template asks for an answer straight away.
+        if let (Some(open), Some(close)) = (
+            model.tokenizer.id_of("<think>"),
+            model.tokenizer.id_of("</think>"),
+        ) {
+            ids.push(open);
+            ids.extend(model.tokenizer.encode("\n\n"));
+            ids.push(close);
+            ids.extend(model.tokenizer.encode("\n\n"));
+        }
+        return ids;
+    }
+
     let start = model.tokenizer.id_of("<|start_header_id|>");
     let end = model.tokenizer.id_of("<|end_header_id|>");
     let eot = model.tokenizer.id_of("<|eot_id|>");
@@ -172,8 +203,8 @@ pub fn ask(
     // Close the assistant's turn in the cache. Without this the next user turn
     // is appended to an answer the model still believes it is in the middle of,
     // and it reads as one run-on turn rather than two.
-    if let Some(eot) = model.tokenizer.id_of("<|eot_id|>") {
-        runner.forward(session, eot, position)?;
+    if let Some(end) = model.turn_end {
+        runner.forward(session, end, position)?;
     }
 
     Ok(model.tokenizer.decode(&produced))
@@ -316,9 +347,9 @@ pub fn ask_many(
 
     // Close each turn in its own cache, so a follow-up is a new turn rather
     // than a continuation of an answer the model thinks it is still giving.
-    if let Some(eot) = model.tokenizer.id_of("<|eot_id|>") {
+    if let Some(end) = model.turn_end {
         for (lane, session) in sessions.iter_mut().enumerate() {
-            runner.forward(session, eot, positions[lane])?;
+            runner.forward(session, end, positions[lane])?;
         }
     }
 
