@@ -41,6 +41,17 @@
 //! of that bookkeeping — one per agent, holding that agent's cache and nothing
 //! else — and the capability graph decides which agents may ask at all.
 //!
+//! The same engine also runs with no host process at all: built without its
+//! default `std` feature, it is the body of `hv2-unikernel`'s
+//! `hv2-infer-unikernel`, one bootable image that holds a model and answers a
+//! prompt on every processor the VM has, with page tables that keep its code
+//! read-only and its data unexecutable. That image serves one prompt and one
+//! model, and none of the reasons above change. An agent's sandbox is still
+//! the small guest, and a fleet's inference is still scheduled in the host. The
+//! unikernel is for a machine whose only job is the model. There, a kernel under
+//! the forward pass is attack surface and boot time that buys nothing.
+//! [`set_workers`] is the seam that lets it bring its own processors.
+//!
 //! # What is here
 //!
 //! - [`gguf`] reads the model file, mapped rather than copied.
