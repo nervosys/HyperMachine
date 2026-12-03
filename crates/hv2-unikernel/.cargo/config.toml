@@ -35,28 +35,22 @@ rustflags = [
     # Linux target this replaced: a freestanding target ships no C runtime
     # objects to exclude and already sets those in its spec. Setting them by
     # hand here is rejected.
-    # SSE back on. The target spec disables it and builds `core` soft-float,
-    # which is the right default for a freestanding kernel and the wrong one for
-    # a guest whose reason to be 64-bit is arithmetic: measured over the same
-    # 256 MiB sweep, scalar is 4.18 cycles/byte warm against 1.66 with SSE — a
-    # factor of 2.5 on the one loop a quantised forward pass is made of.
-    #
-    # It is not free. Nothing enables SSE on a CPU coming out of reset, so
-    # `interrupts::enable_sse` has to run before the first vectorised
-    # instruction, and a `movaps` against a misaligned stack slot is a #GP.
-    # Both of those cost the 32-bit guest a debugging session each; the fault
-    # reporter installed first is what makes them one line instead.
-    "-C", "target-feature=+sse,+sse2",
+    # No `target-feature=+sse,+sse2`. It was here, for a factor of 2.5 on the
+    # weight sweep (4.18 cycles/byte scalar against 1.66 warm), and it changes
+    # the float ABI of a soft-float target: Rust 1.100 warns that it will be a
+    # hard error (rust-lang/rust#162235) and refuses `#[target_feature]` for
+    # it already. The sweep is SSE2 in inline assembly instead (`mac_sse2` in
+    # `main.rs`), and every compiled instruction stays soft-float.
     "-C", "link-arg=-Tlink.ld",
     "-C", "link-arg=--build-id=none",
 ]
 
 # The inference unikernel's target: `x86_64-hv2-infer.json`, which is
-# `x86_64-unknown-none` with the SSE float ABI instead of soft-float. The agent
-# guest above turns SSE on over a soft-float `core`, which works with the
-# prebuilt `core` and breaks LLVM ("Unknown mismatch in getCopyFromParts")
-# the moment `core` is built with the same flags; a guest whose whole job is
-# float arithmetic should not mix two ABIs at all. Built with `-Z build-std`:
+# `x86_64-unknown-none` with the SSE float ABI instead of soft-float. Turning
+# SSE on over a soft-float `core`, as the agent guest once did, breaks LLVM
+# ("Unknown mismatch in getCopyFromParts") the moment `core` is built with the
+# same flags; a guest whose whole job is float arithmetic should not mix two
+# ABIs at all. Built with `-Z build-std`:
 #
 #     cargo build --release --features infer --bin hv2-infer-unikernel \
 #         --target x86_64-hv2-infer.json -Zjson-target-spec \

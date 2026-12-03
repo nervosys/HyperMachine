@@ -40,10 +40,15 @@
 //! which is below one small model's weights plus its own working set, so
 //! `boot.rs` now crosses to long mode before the first Rust instruction.
 //!
-//! The one thing put back by hand is SSE, which the target spec disables. A
-//! guest that is 64-bit for the sake of arithmetic and then does that
-//! arithmetic one byte at a time has moved for nothing: measured over the same
-//! 256 MiB sweep, 4.18 cycles per byte scalar against 1.38 with SSE.
+//! The target spec disables SSE and builds everything soft-float, and the
+//! compiled code here stays that way. The one loop that wants vectors,
+//! `mac_sweep`, is SSE2 written by hand in inline assembly. Turning SSE on for
+//! the whole crate with `-C target-feature=+sse,+sse2` was 4.18 cycles per byte
+//! scalar against 1.38 vectorised over the same 256 MiB sweep. Rust is phasing
+//! that out because it changes the target's float ABI (rust-lang/rust#162235):
+//! a warning in 1.100, a hard error to come. `#[target_feature]` per function
+//! is refused outright. Instructions the assembler emits are not the
+//! compiler's ABI, so the loop keeps its vectors and the crate keeps one ABI.
 
 #![no_std]
 #![no_main]
@@ -309,6 +314,10 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
             // SAFETY: four more bytes of the same read-only region.
             let sweep_mib = unsafe { core::ptr::read_volatile((ROM_BASE + 8) as *const u32) };
             if sweep_mib > 0 {
+                // The hand-written loop must agree with the plain one, or the
+                // rate it reports is the rate of a wrong answer. A mebibyte is
+                // enough to cross every multiplier phase many times over.
+                check_mac_sweep(ROM_BASE);
                 // Twice, reported separately. The first pass over a shared
                 // region pays a nested-paging fault per page — one VM exit
                 // each, 65,536 of them for 256 MiB — and that is paid once for
@@ -783,28 +792,159 @@ fn rdtsc() -> u64 {
 /// memory traffic and the arithmetic per byte are the same, and those are what
 /// decide how long a token takes.
 ///
-/// Deliberately not optimised into a memcmp: the accumulator is returned and
-/// printed, so the compiler cannot drop the loop, and the multiplier changes
-/// each iteration so it cannot fold it into a shift.
+/// The sum is `weight[i] * (i & 0xFF)` over every byte, wrapping, so the
+/// accumulator is printed and the multiplier changes with every byte: the
+/// compiler cannot drop the loop or fold it into a shift.
+///
+/// Sixteen bytes at a time in SSE2 (see [`mac_sse2`]), and any tail in Rust.
 fn mac_sweep(base: usize, mib: u32) -> u32 {
     let bytes = mib as usize * (1024 * 1024);
 
-    // A slice and an ordinary loop, not `read_volatile` per byte. The volatile
+    // A slice and an ordinary read, not `read_volatile` per byte. The volatile
     // version measured 155 MiB/s, which is a number about load-store
-    // serialisation rather than about inference: it forbids the compiler from
-    // using a wide load, and a real kernel would use the widest it has. The
-    // region does not change under us, so an ordinary read is also the correct
-    // one.
+    // serialisation rather than about inference. The region does not change
+    // under us, so an ordinary read is also the correct one.
     // SAFETY: inside the shared read-only region, whose length the host chose
     // to cover this sweep. It is mapped for the life of the VM and no guest can
     // write it.
     let weights = unsafe { core::slice::from_raw_parts(base as *const u8, bytes) };
 
-    let mut sum: u32 = 0;
+    let whole = bytes & !15;
+    // SAFETY: `whole` bytes from the start of `weights` are readable, and
+    // `enable_sse` ran first thing in `kernel_main`.
+    let sum = unsafe { mac_sse2(weights.as_ptr(), whole) };
+    mac_scalar(&weights[whole..], whole, sum)
+}
+
+/// The plain loop: `sum + weight[i] * ((first + i) & 0xFF)` over `weights`.
+fn mac_scalar(weights: &[u8], first: usize, mut sum: u32) -> u32 {
     for (i, &w) in weights.iter().enumerate() {
-        sum = sum.wrapping_add(u32::from(w).wrapping_mul(i as u32 & 0xFF));
+        sum = sum.wrapping_add(u32::from(w).wrapping_mul((first + i) as u32 & 0xFF));
     }
     sum
+}
+
+/// Panic unless [`mac_sse2`] and [`mac_scalar`] agree.
+///
+/// Over the first MiB at `base`, which is what the sweep reads, and over
+/// bytes this makes up: the host fills its region with one value, and uniform
+/// weights cannot tell a byte that met the wrong multiplier from one that met
+/// the right one. The lengths leave tails of 0, 8, 3 and 15 bytes.
+fn check_mac_sweep(base: usize) {
+    // SAFETY: the host maps at least the swept mebibytes, and asks for one or
+    // more before this is called.
+    let region = unsafe { core::slice::from_raw_parts(base as *const u8, 1024 * 1024) };
+    // xorshift32: varied bytes, no table, the same every boot.
+    let mut state = 0x9E37_79B9u32;
+    let varied: Vec<u8> = (0..4111)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect();
+    for (weights, len) in [
+        (region, region.len()),
+        (region, 1000),
+        (&varied[..], 4099),
+        (&varied[..], 4111),
+    ] {
+        let whole = len & !15;
+        // SAFETY: inside `weights`; SSE is enabled.
+        let vector = unsafe { mac_sse2(weights.as_ptr(), whole) };
+        let vector = mac_scalar(&weights[whole..len], whole, vector);
+        assert_eq!(
+            vector,
+            mac_scalar(&weights[..len], 0, 0),
+            "mac_sse2 disagrees"
+        );
+    }
+}
+
+/// `sum(weight[i] * (i & 0xFF))`, wrapping, over `len` bytes at `weights`,
+/// sixteen at a time.
+///
+/// Each chunk's bytes are widened to sixteen-bit words (`punpck*bw` against
+/// zero) and `pmaddwd` multiplies them by their multipliers and adds adjacent
+/// pairs into four 32-bit lanes. A weight and a multiplier are both at most
+/// 255, so a pair sums to at most 130,050 and the signed multiply is exact. The
+/// lanes add with wrapping, as the scalar sum does, and addition modulo 2^32
+/// does not care about order. The sixteen multipliers start at 0..15, gain 16
+/// per chunk, and are masked back below 256, so byte `i` meets `i & 0xFF`.
+///
+/// The compiler never uses an XMM register on this target, but an `asm!` block
+/// must leave every register it does not declare as it found it, so the eight
+/// it uses are saved first and restored last. Nothing else can be clobbered
+/// mid-loop either: interrupt handlers are compiled soft-float too.
+///
+/// # Safety
+///
+/// `len` is a multiple of 16 and `len` bytes from `weights` are readable, and
+/// SSE is enabled (`interrupts::enable_sse`).
+#[inline(never)]
+unsafe fn mac_sse2(weights: *const u8, len: usize) -> u32 {
+    if len == 0 {
+        return 0;
+    }
+    // The first chunk's multipliers (low and high eight), the per-chunk step,
+    // and the mask that keeps each below 256.
+    let constants: [u16; 32] = [
+        0, 1, 2, 3, 4, 5, 6, 7, //
+        8, 9, 10, 11, 12, 13, 14, 15, //
+        16, 16, 16, 16, 16, 16, 16, 16, //
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ];
+    let mut saved = [0u8; 128];
+    let mut lanes = [0u32; 4];
+    asm!(
+        "movdqu [{saved}], xmm0",
+        "movdqu [{saved} + 16], xmm1",
+        "movdqu [{saved} + 32], xmm2",
+        "movdqu [{saved} + 48], xmm3",
+        "movdqu [{saved} + 64], xmm4",
+        "movdqu [{saved} + 80], xmm5",
+        "movdqu [{saved} + 96], xmm6",
+        "movdqu [{saved} + 112], xmm7",
+        "pxor xmm0, xmm0",              // the four sums
+        "movdqu xmm1, [{constants}]",      // multipliers, bytes 0..7
+        "movdqu xmm2, [{constants} + 16]", // multipliers, bytes 8..15
+        "pxor xmm3, xmm3",              // zero, to widen against
+        "movdqu xmm4, [{constants} + 32]", // +16 per chunk
+        "movdqu xmm7, [{constants} + 48]", // below 256
+        "2:",
+        "movdqu xmm5, [{weights}]",
+        "movdqa xmm6, xmm5",
+        "punpcklbw xmm5, xmm3",
+        "punpckhbw xmm6, xmm3",
+        "pmaddwd xmm5, xmm1",
+        "pmaddwd xmm6, xmm2",
+        "paddd xmm0, xmm5",
+        "paddd xmm0, xmm6",
+        "paddw xmm1, xmm4",
+        "paddw xmm2, xmm4",
+        "pand xmm1, xmm7",
+        "pand xmm2, xmm7",
+        "add {weights}, 16",
+        "sub {len}, 16",
+        "jnz 2b",
+        "movdqu [{lanes}], xmm0",
+        "movdqu xmm0, [{saved}]",
+        "movdqu xmm1, [{saved} + 16]",
+        "movdqu xmm2, [{saved} + 32]",
+        "movdqu xmm3, [{saved} + 48]",
+        "movdqu xmm4, [{saved} + 64]",
+        "movdqu xmm5, [{saved} + 80]",
+        "movdqu xmm6, [{saved} + 96]",
+        "movdqu xmm7, [{saved} + 112]",
+        weights = inout(reg) weights => _,
+        len = inout(reg) len => _,
+        constants = in(reg) constants.as_ptr(),
+        saved = in(reg) saved.as_mut_ptr(),
+        lanes = in(reg) lanes.as_mut_ptr(),
+        options(nostack),
+    );
+    lanes.iter().fold(0, |sum, &lane| sum.wrapping_add(lane))
 }
 
 /// Stop, for good.

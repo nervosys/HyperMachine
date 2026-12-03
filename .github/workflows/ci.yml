@@ -821,7 +821,18 @@ jobs:
               # an empty-but-set RUSTFLAGS still wins, verified locally. It has
               # to be absent. Only the link needs this; clippy doesn't link, so
               # it keeps the workflow's -D warnings.
-              run: env -u RUSTFLAGS cargo build --release
+              #
+              # The one warning that matters here is checked by hand: SSE
+              # turned on over this soft-float target, which Rust is making a
+              # hard error (rust-lang/rust#162235). The sweep's SSE2 is inline
+              # assembly (`mac_sse2` in main.rs); no flag should bring it back.
+              run: |
+                  set -euo pipefail
+                  env -u RUSTFLAGS cargo build --release 2>&1 | tee build.log
+                  if grep -q "must be disabled to ensure that the ABI" build.log; then
+                      echo "a target feature changes this soft-float target's ABI" >&2
+                      exit 1
+                  fi
 
             # The build succeeding is not the claim worth checking. A guest that
             # links but has no Multiboot header is not bootable, and the loader

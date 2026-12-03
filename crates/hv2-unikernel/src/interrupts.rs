@@ -31,9 +31,11 @@
 //! And two of the three defects the 32-bit version of this file cost are gone
 //! by construction rather than by being fixed. `iret` versus `iretd` — the
 //! 16-bit form assembling silently against a 32-bit frame — has no equivalent
-//! here, since `iretq` is spelled differently from both. And nothing needs to
-//! enable SSE, because `x86_64-unknown-none` disables it in the target spec, so
+//! here, since `iretq` is spelled differently from both. And no compiled code
+//! uses SSE, because `x86_64-unknown-none` disables it in the target spec, so
 //! there is no compiler-emitted `movaps` to fault on a misaligned stack slot.
+//! The one SSE loop is written by hand, with unaligned loads only, and
+//! [`enable_sse`] makes it legal.
 //! The stack is still aligned before every call, because the ABI still says so
 //! and because being right by accident is how the first one was found.
 
@@ -548,12 +550,12 @@ pub unsafe fn install_fault_handlers() {
     asm!("lidt [{}]", in(reg) &idtr, options(readonly, nostack, preserves_flags));
 }
 
-/// Turn on SSE, which this build's compiler assumes it may use.
+/// Turn on SSE, for the hand-written SSE2 in `main.rs`'s `mac_sweep`.
 ///
-/// `x86_64-unknown-none` disables SSE in its own target spec and this crate
-/// turns it back on, because the loop that decides how fast an agent can think
-/// is 2.5 times slower without it. Having asked for vector instructions, the
-/// guest has to make them legal.
+/// The compiled code is soft-float and never uses an XMM register; the sweep
+/// does, in inline assembly, because the loop that decides how fast an agent
+/// can think is 2.5 times slower without vectors. Having written vector
+/// instructions, the guest has to make them legal.
 ///
 /// Four bits, and every one of them is required:
 ///
@@ -564,16 +566,15 @@ pub unsafe fn install_fault_handlers() {
 /// - `CR4.OSXMMEXCPT` set: unmasked SIMD exceptions arrive as #XM rather than
 ///   as #UD, so a numeric fault reports itself as one.
 ///
-/// On a CPU straight out of reset none of them hold, so the first
-/// compiler-emitted `movdqa` raises #UD or #NM. In the 32-bit guest that
+/// On a CPU straight out of reset none of them hold, so the first SSE
+/// instruction raises #UD or #NM. In the 32-bit guest that
 /// presented as the console stopping mid-word, from a fault three functions
 /// before the reporter that would have named it.
 ///
 /// # Safety
 ///
-/// Called once, before any code the compiler may have vectorised — which in
-/// practice means immediately after the fault handlers and before anything
-/// else.
+/// Called once, before the first SSE instruction — in practice immediately
+/// after the fault handlers and before anything else.
 pub unsafe fn enable_sse() {
     const CR0_MP: u64 = 1 << 1;
     const CR0_EM: u64 = 1 << 2;
