@@ -12,6 +12,8 @@
 //! `n=<tokens> raw=1 prompt=<the rest of the line>`. Without `raw=1` the
 //! prompt is wrapped in the model's chat template. `int8=1` turns on the
 //! integer products (activations quantised to eight bits, as llm.asm does).
+//! `cpus=<n>` caps the processors used; by default every one the VM has is
+//! started (see `smp.rs`) and the matrix products are spread across them.
 //!
 //! # What it reports
 //!
@@ -31,6 +33,8 @@ extern crate alloc;
 // byte-at-a-time `mem.rs`, since this guest moves real amounts of memory.
 #[path = "../boot.rs"]
 mod boot;
+#[path = "../smp.rs"]
+mod smp;
 
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm, x86_64};
@@ -205,6 +209,15 @@ unsafe fn install_fault_handlers() {
             reserved: 0,
         };
     }
+    load_idt();
+}
+
+/// Point this processor at the fault table.
+///
+/// # Safety
+///
+/// After [`install_fault_handlers`] has filled the table.
+unsafe fn load_idt() {
     #[repr(C, packed)]
     struct Pointer {
         limit: u16,
@@ -212,7 +225,7 @@ unsafe fn install_fault_handlers() {
     }
     let pointer = Pointer {
         limit: (core::mem::size_of::<[Gate; 32]>() - 1) as u16,
-        base: idt as u64,
+        base: core::ptr::addr_of!(IDT) as u64,
     };
     asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
 }
@@ -411,6 +424,21 @@ fn arg<'a>(cmdline: &'a str, key: &str) -> Option<&'a str> {
 
 // ── The program ────────────────────────────────────────────────────────
 
+/// The matrix products' threads: every processor, the first included.
+static POOL: smp::Pool = smp::Pool::new();
+
+/// Where every processor but the first arrives from the trampoline.
+extern "C" fn other_processor() -> ! {
+    // SAFETY: the first processor filled the table before starting this one;
+    // the register state is this processor's own.
+    unsafe {
+        load_idt();
+        enable_wide_registers();
+    }
+    smp::arrived();
+    POOL.worker()
+}
+
 #[no_mangle]
 pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     let started = rdtsc();
@@ -454,6 +482,23 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     print_hex(heap_lo);
     print("\n");
 
+    let hz = tsc_hz();
+    let limit = arg(boot.cmdline, "cpus")
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(64)
+        .max(1);
+    // 20 ms for a processor to answer, from the TSC's real rate if KVM says
+    // it, otherwise from a rate no current processor is far above.
+    let patience = hz.unwrap_or(5_000_000_000) / 50;
+    // SAFETY: once, from the first processor, interrupts off, heap up.
+    let online = unsafe { smp::start_others(limit, patience, other_processor) };
+    if online > 1 {
+        hv2_infer::set_workers(&POOL);
+    }
+    print("cpus     : ");
+    print_u64(u64::from(online));
+    print("\n");
+
     let Some(bytes) = boot.model else {
         print("no model: pass the GGUF as the first Multiboot module\n");
         halt();
@@ -479,7 +524,6 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
         }
     };
     let loaded = rdtsc();
-    let hz = tsc_hz();
 
     let s = &model.shape;
     print("shape    : ");

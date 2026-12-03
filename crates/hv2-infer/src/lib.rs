@@ -90,6 +90,7 @@ pub use gguf::{Error, Gguf};
 pub use model::{argmax, Model, Rope, Runner, Session, Shape};
 #[cfg(feature = "std")]
 pub use schedule::{Limits, Refused, Scheduler, Served, Stats};
+pub use tensor::{set_workers, Workers};
 pub use tokenizer::Tokenizer;
 
 /// The tokens for one user turn, and the header that invites an answer.

@@ -11,19 +11,75 @@
 //! accumulate. The measurement was taken before there were any weights, as the
 //! floor a model would stand on. This is the model standing on it.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use crate::gguf::{Gguf, Quant, TensorInfo};
 use crate::math;
 
-/// Run `f` over `out` in chunks of `chunk`, giving each its index: across
-/// rayon's threads on the host, one after another without `std` (until a
-/// unikernel brings its own workers).
+/// Threads someone else owns, which the matrix products may run on.
+///
+/// Without `std` there are no threads to have: a unikernel that wants more
+/// than one processor starts them itself and hands them over through
+/// [`set_workers`]. With `std`, rayon is the default and this replaces it,
+/// which is how a host can try a different pool against the same kernels.
+pub trait Workers: Sync {
+    /// Run `task(0)` to `task(count - 1)`, each exactly once and in any order
+    /// or in parallel, and return once every one has returned.
+    fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync));
+}
+
+/// The installed pool, as a leaked box holding the reference (a `dyn`
+/// reference is two words, too wide for one atomic).
+static WORKERS: AtomicPtr<&'static dyn Workers> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Run the matrix products on `workers` from now on.
+///
+/// Meant to be called once, at start-up; a second call replaces the first and
+/// leaks two words.
+pub fn set_workers(workers: &'static dyn Workers) {
+    WORKERS.store(Box::into_raw(Box::new(workers)), Ordering::Release);
+}
+
+fn workers() -> Option<&'static dyn Workers> {
+    let installed = WORKERS.load(Ordering::Acquire);
+    // SAFETY: non-null only as a box leaked by `set_workers`, never freed.
+    (!installed.is_null()).then(|| unsafe { *installed })
+}
+
+/// Run `f` over `out` in chunks of `chunk`, giving each its index: on the
+/// installed [`Workers`] if there are any, otherwise across rayon's threads on
+/// the host and one after another without `std`.
 fn for_each_chunk<F>(out: &mut [f32], chunk: usize, f: F)
 where
     F: Fn(usize, &mut [f32]) + Sync + Send,
 {
+    for_each_chunk_on(workers(), out, chunk, f);
+}
+
+/// [`for_each_chunk`] with the pool named rather than looked up.
+fn for_each_chunk_on<F>(workers: Option<&dyn Workers>, out: &mut [f32], chunk: usize, f: F)
+where
+    F: Fn(usize, &mut [f32]) + Sync + Send,
+{
+    if let Some(workers) = workers {
+        let len = out.len();
+        // An address rather than a pointer, so the closure is `Sync`.
+        let base = out.as_mut_ptr() as usize;
+        workers.run(len.div_ceil(chunk), &|index| {
+            let start = index * chunk;
+            let end = (start + chunk).min(len);
+            // SAFETY: `index` is handed out once per run, so the ranges are
+            // disjoint and inside `out`, which the caller holds mutably until
+            // `run` returns.
+            let slots = unsafe {
+                core::slice::from_raw_parts_mut((base as *mut f32).add(start), end - start)
+            };
+            f(index, slots);
+        });
+        return;
+    }
     #[cfg(feature = "std")]
     {
         use rayon::prelude::*;
@@ -703,6 +759,35 @@ pub fn softmax(values: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pool that runs every task on the caller, last first, and counts them.
+    struct Backwards(core::sync::atomic::AtomicUsize);
+
+    impl Workers for Backwards {
+        fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync)) {
+            for index in (0..count).rev() {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                task(index);
+            }
+        }
+    }
+
+    #[test]
+    fn borrowed_workers_see_every_chunk_once_including_a_short_last_one() {
+        let pool = Backwards(core::sync::atomic::AtomicUsize::new(0));
+        let mut out = vec![-1.0f32; ROWS_PER_TASK * 3 + 5];
+        for_each_chunk_on(Some(&pool), &mut out, ROWS_PER_TASK, |index, slots| {
+            assert!(slots.len() == ROWS_PER_TASK || index == 3);
+            for (offset, slot) in slots.iter_mut().enumerate() {
+                assert_eq!(*slot, -1.0, "written twice");
+                *slot = (index * ROWS_PER_TASK + offset) as f32;
+            }
+        });
+        assert_eq!(pool.0.load(Ordering::Relaxed), 4);
+        for (i, v) in out.iter().enumerate() {
+            assert_eq!(*v, i as f32);
+        }
+    }
 
     /// Build a `Q8_0` row of `blocks` blocks, and the activations to dot it
     /// with, from a cheap deterministic sequence — a random-looking pattern
