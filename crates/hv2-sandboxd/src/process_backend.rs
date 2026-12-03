@@ -454,7 +454,8 @@ fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
     Err("unpacked OCI symlinks require Unix".to_string())
 }
 
-#[cfg(unix)]
+// Linux only: its callers are, and on macOS it was dead code (an error in CI).
+#[cfg(target_os = "linux")]
 fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
