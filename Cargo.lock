@@ -3050,6 +3050,8 @@ name = "hv2-infer"
 version = "1.2.0"
 dependencies = [
  "half",
+ "hashbrown 0.15.5",
+ "libm",
  "memmap2",
  "rayon",
 ]

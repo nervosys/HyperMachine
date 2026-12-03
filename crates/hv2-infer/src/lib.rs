@@ -69,14 +69,26 @@
 //! # Ok::<(), hv2_infer::Error>(())
 //! ```
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub mod cpu;
 pub mod gguf;
+pub(crate) mod math;
 pub mod model;
+#[cfg(feature = "std")]
 pub mod schedule;
 pub mod tensor;
 pub mod tokenizer;
 
 pub use gguf::{Error, Gguf};
 pub use model::{argmax, Model, Rope, Runner, Session, Shape};
+#[cfg(feature = "std")]
 pub use schedule::{Limits, Refused, Scheduler, Served, Stats};
 pub use tokenizer::Tokenizer;
 

@@ -15,21 +15,27 @@
 //! of the weights costs the model once rather than once each, and 1,000 agents
 //! against a 350 MiB region saved 99.85% of what copying would have cost.
 //!
+//! Without the `std` feature there is no file to map: [`Gguf::from_static`]
+//! reads a model already in memory — in a unikernel, the region the host
+//! shares into every guest — and copies nothing either.
+//!
 //! # What is deliberately not here
 //!
 //! Writing. Nothing in this repository produces a GGUF, and a parser that can
 //! only read is a parser that cannot corrupt a 1.3 GB file by accident.
 
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::Path;
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
 use memmap2::Mmap;
 
 /// What went wrong reading a model file.
 #[derive(Debug)]
 pub enum Error {
     /// The file could not be opened or mapped.
+    #[cfg(feature = "std")]
     Io(std::io::Error),
     /// The first four bytes are not `GGUF`.
     NotGguf,
@@ -45,9 +51,10 @@ pub enum Error {
     Missing(String),
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            #[cfg(feature = "std")]
             Self::Io(e) => write!(f, "{e}"),
             Self::NotGguf => write!(f, "not a GGUF file: wrong magic"),
             Self::Version(v) => write!(f, "GGUF version {v} is not one this reads"),
@@ -59,8 +66,9 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl core::error::Error for Error {}
 
+#[cfg(feature = "std")]
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
@@ -306,9 +314,30 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Where a model's bytes live.
+enum Bytes {
+    /// A file, mapped read-only.
+    #[cfg(feature = "std")]
+    Map(Mmap),
+    /// Memory that outlives everything that reads it: in a unikernel, the
+    /// region the host shares into the guest.
+    Static(&'static [u8]),
+}
+
+impl core::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            #[cfg(feature = "std")]
+            Self::Map(map) => map,
+            Self::Static(bytes) => bytes,
+        }
+    }
+}
+
 /// A model file, mapped.
 pub struct Gguf {
-    map: Mmap,
+    map: Bytes,
     /// Where the tensor data begins, in file coordinates.
     data_at: usize,
     pub metadata: BTreeMap<String, Value>,
@@ -321,14 +350,27 @@ impl Gguf {
     /// The tensor data is not touched here — the pages behind it are faulted in
     /// by whatever reads them, which is what makes a model that is larger than
     /// the working set cost only the working set.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let file = File::open(path.as_ref())?;
+    #[cfg(feature = "std")]
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
+        let file = std::fs::File::open(path.as_ref())?;
         // SAFETY: the file is opened read-only and the map is never written
         // through. A model file being changed underneath a running process
         // would be a problem here, as it is for every mapped file; nothing in
         // this repository writes one.
         let map = unsafe { Mmap::map(&file)? };
+        Self::parse(Bytes::Map(map))
+    }
 
+    /// Read the header of a model already in memory.
+    ///
+    /// The tensors are borrowed from `bytes` as they are from a mapping, so a
+    /// unikernel whose host shares one region of weights into every guest
+    /// pays for the model once, as the host does.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, Error> {
+        Self::parse(Bytes::Static(bytes))
+    }
+
+    fn parse(map: Bytes) -> Result<Self, Error> {
         let mut cursor = Cursor { bytes: &map, at: 0 };
         if cursor.take(4, "magic")? != b"GGUF" {
             return Err(Error::NotGguf);

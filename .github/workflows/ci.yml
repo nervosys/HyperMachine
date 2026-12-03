@@ -757,6 +757,15 @@ jobs:
               working-directory: crates/hv2-unikernel
               run: cargo clippy --release -- -D warnings
 
+            # The inference engine without its `std` feature is what an
+            # inference unikernel links, so it has to keep building for bare
+            # metal: a `std::` path, a `HashMap` or an `f32::sqrt` added
+            # anywhere in its core would break the guest and nothing else.
+            - name: Run clippy on hv2-infer with no standard library
+              run: >
+                  cargo clippy -p hv2-infer --no-default-features
+                  --target x86_64-unknown-none -- -D warnings
+
             - name: Build the unikernel guest
               working-directory: crates/hv2-unikernel
               # `env -u`, not `RUSTFLAGS: ""`. The workflow sets

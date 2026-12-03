@@ -35,7 +35,14 @@
 //! enough for the difference to appear. Said plainly rather than left as a
 //! silent divergence.
 
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::time::Duration;
+
 use crate::gguf::{Error, Gguf, Value};
+use crate::math;
 use crate::tensor::{dequant, rms_norm, silu, softmax, to_lanes, Tensor};
 use crate::tokenizer::Tokenizer;
 
@@ -169,14 +176,19 @@ pub struct Model {
     /// seconds" would describe reading a file as being ten times slower than it
     /// is, which is the kind of number this project keeps having to take apart
     /// afterwards.
-    pub detection: std::time::Duration,
+    pub detection: Duration,
 }
 
 impl Model {
     /// Map `path` and read everything the forward pass needs from it.
+    #[cfg(feature = "std")]
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
-        let gguf = Gguf::open(path)?;
+        Self::from_gguf(Gguf::open(path)?)
+    }
 
+    /// Read everything the forward pass needs from a model already open —
+    /// in a unikernel, one [`Gguf::from_static`] read out of shared memory.
+    pub fn from_gguf(gguf: Gguf) -> Result<Self, Error> {
         let architecture = gguf
             .get("general.architecture")
             .and_then(Value::as_str)
@@ -273,7 +285,7 @@ impl Model {
             stops,
             turn_end,
             architecture,
-            detection: std::time::Duration::ZERO,
+            detection: Duration::ZERO,
         };
         // Qwen 3's files are written for the half-split rotation and are not
         // permuted at conversion, which `llama.cpp` knows by architecture; so
@@ -282,9 +294,13 @@ impl Model {
         if model.architecture == "qwen3" {
             model.rope = Rope::HalfSplit;
         } else {
+            #[cfg(feature = "std")]
             let started = std::time::Instant::now();
             model.rope = model.detect_rope()?;
-            model.detection = started.elapsed();
+            #[cfg(feature = "std")]
+            {
+                model.detection = started.elapsed();
+            }
         }
         Ok(model)
     }
@@ -616,7 +632,7 @@ impl<'a> Runner<'a> {
         let s = self.model.shape.clone();
         let kv_width = s.kv_heads * s.head_dim;
         let group = s.heads / s.kv_heads;
-        let scale = 1.0 / (s.head_dim as f32).sqrt();
+        let scale = 1.0 / math::sqrt(s.head_dim as f32);
 
         // A token is a row index into the embedding table, not a product.
         for (b, (_, token, _)) in work.iter().enumerate() {
@@ -824,7 +840,7 @@ fn product(t: &Tensor<'_>, x: &[f32], lanes: usize, wide: &mut [f32], out: &mut 
 /// Normalise one head in place by its root mean square, then scale it.
 fn rms_norm_in_place(head: &mut [f32], weight: &[f32], epsilon: f32) {
     let mean = head.iter().map(|v| v * v).sum::<f32>() / head.len() as f32;
-    let inverse = 1.0 / (mean + epsilon).sqrt();
+    let inverse = 1.0 / math::sqrt(mean + epsilon);
     for (v, w) in head.iter_mut().zip(weight) {
         *v *= inverse * w;
     }
@@ -845,9 +861,9 @@ fn rotate(head: &mut [f32], position: usize, base: f32, style: Rope) {
             Rope::Interleaved => (2 * i, 2 * i + 1),
             Rope::HalfSplit => (i, i + half),
         };
-        let frequency = base.powf(-2.0 * i as f32 / dim as f32);
+        let frequency = math::powf(base, -2.0 * i as f32 / dim as f32);
         let angle = position as f32 * frequency;
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = math::sin_cos(angle);
         let (x, y) = (head[a], head[b]);
         head[a] = x * cos - y * sin;
         head[b] = y * cos + x * sin;

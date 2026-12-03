@@ -27,7 +27,12 @@
 //! English prompt is made of, and a language whose words are not separated by
 //! spaces would be cut differently here than by the reference.
 
-use std::collections::HashMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+// hashbrown's map is the standard library's, and works without it.
+use hashbrown::HashMap;
 
 /// A vocabulary and its merge rules.
 pub struct Tokenizer {

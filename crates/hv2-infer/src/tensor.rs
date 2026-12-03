@@ -11,9 +11,31 @@
 //! accumulate. The measurement was taken before there were any weights, as the
 //! floor a model would stand on. This is the model standing on it.
 
-use rayon::prelude::*;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gguf::{Gguf, Quant, TensorInfo};
+use crate::math;
+
+/// Run `f` over `out` in chunks of `chunk`, giving each its index: across
+/// rayon's threads on the host, one after another without `std` (until a
+/// unikernel brings its own workers).
+fn for_each_chunk<F>(out: &mut [f32], chunk: usize, f: F)
+where
+    F: Fn(usize, &mut [f32]) + Sync + Send,
+{
+    #[cfg(feature = "std")]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(chunk)
+            .enumerate()
+            .for_each(|(index, slots)| f(index, slots));
+    }
+    #[cfg(not(feature = "std"))]
+    for (index, slots) in out.chunks_mut(chunk).enumerate() {
+        f(index, slots);
+    }
+}
 
 /// Elements in one `Q8_0` block, and the bytes that hold them.
 const Q8_BLOCK: usize = 32;
@@ -83,19 +105,17 @@ impl<'a> Tensor<'a> {
         // activations are the same vector for every row, and quantising them
         // 128,256 times would cost more than the product.
         let quantised = self.quantise_maybe(x);
-        out.par_chunks_mut(ROWS_PER_TASK)
-            .enumerate()
-            .for_each(|(chunk, slots)| {
-                let first = chunk * ROWS_PER_TASK;
-                for (offset, slot) in slots.iter_mut().enumerate() {
-                    let r = first + offset;
-                    let row = &self.bytes[r * row_bytes..(r + 1) * row_bytes];
-                    *slot = match &quantised {
-                        Some(q) => dot_q8_0_quantised(row, q),
-                        None => dot(quant, row, x),
-                    };
-                }
-            });
+        for_each_chunk(out, ROWS_PER_TASK, |chunk, slots| {
+            let first = chunk * ROWS_PER_TASK;
+            for (offset, slot) in slots.iter_mut().enumerate() {
+                let r = first + offset;
+                let row = &self.bytes[r * row_bytes..(r + 1) * row_bytes];
+                *slot = match &quantised {
+                    Some(q) => dot_q8_0_quantised(row, q),
+                    None => dot(quant, row, x),
+                };
+            }
+        });
     }
 
     /// The activations in integer form, when that is wanted and possible.
@@ -103,7 +123,10 @@ impl<'a> Tensor<'a> {
     /// `Q8_0` only: the integer product needs both sides in the same shape, and
     /// a float tensor has no block scale to multiply back in.
     fn quantise_maybe(&self, x: &[f32]) -> Option<QuantAct> {
-        if !*QUANT_ACT || self.quant != Quant::Q8_0 || !self.row.is_multiple_of(Q8_BLOCK) {
+        if !quantised_activations()
+            || self.quant != Quant::Q8_0
+            || !self.row.is_multiple_of(Q8_BLOCK)
+        {
             return None;
         }
         let mut q = QuantAct::new();
@@ -142,7 +165,7 @@ impl<'a> Tensor<'a> {
         // One quantisation per lane, shared by every row — the same reasoning
         // as the single-lane case, multiplied by the batch.
         let quantised: Option<Vec<QuantAct>> =
-            if *QUANT_ACT && quant == Quant::Q8_0 && width.is_multiple_of(Q8_BLOCK) {
+            if quantised_activations() && quant == Quant::Q8_0 && width.is_multiple_of(Q8_BLOCK) {
                 Some(
                     (0..lanes)
                         .map(|b| {
@@ -156,63 +179,27 @@ impl<'a> Tensor<'a> {
                 None
             };
 
-        out.par_chunks_mut(lanes * ROWS_PER_TASK)
-            .enumerate()
-            .for_each(|(chunk, slots)| {
-                let first = chunk * ROWS_PER_TASK;
-                for (offset, cells) in slots.chunks_mut(lanes).enumerate() {
-                    let r = first + offset;
-                    let row = &self.bytes[r * row_bytes..(r + 1) * row_bytes];
-                    for (b, cell) in cells.iter_mut().enumerate() {
-                        *cell = match &quantised {
-                            Some(all) => dot_q8_0_quantised(row, &all[b]),
-                            None => dot(quant, row, &x[b * width..(b + 1) * width]),
-                        };
-                    }
+        for_each_chunk(out, lanes * ROWS_PER_TASK, |chunk, slots| {
+            let first = chunk * ROWS_PER_TASK;
+            for (offset, cells) in slots.chunks_mut(lanes).enumerate() {
+                let r = first + offset;
+                let row = &self.bytes[r * row_bytes..(r + 1) * row_bytes];
+                for (b, cell) in cells.iter_mut().enumerate() {
+                    *cell = match &quantised {
+                        Some(all) => dot_q8_0_quantised(row, &all[b]),
+                        None => dot(quant, row, &x[b * width..(b + 1) * width]),
+                    };
                 }
-            });
+            }
+        });
     }
 }
 
-/// Whether this CPU has the instructions the wide dot product needs.
-///
-/// Decided once. `is_x86_feature_detected!` caches its answer, but this is
-/// called once per row of a matrix with up to 128,256 rows, and a branch that
-/// cheap is still worth not taking a hundred thousand times per token.
-///
-/// `HV2_INFER_SCALAR=1` forces the narrow path, which is how the two are
-/// compared on the same machine at the same moment — the only comparison worth
-/// making on a host whose load moves as much as this one's.
-#[cfg(target_arch = "x86_64")]
-static WIDE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-    if std::env::var_os("HV2_INFER_SCALAR").is_some() {
-        return false;
-    }
-    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
-});
-
-/// Whether this CPU has the *wider* instructions, sixteen floats at a time.
-///
-/// `HV2_INFER_AVX2=1` forces the narrower path, which is how the two are
-/// compared on one machine at one moment — the only comparison worth making
-/// here.
-#[cfg(target_arch = "x86_64")]
-static WIDER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-    if std::env::var_os("HV2_INFER_SCALAR").is_some()
-        || std::env::var_os("HV2_INFER_AVX2").is_some()
-    {
-        return false;
-    }
-    is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw")
-});
-
-/// Whether this CPU can do a byte multiply-accumulate in one instruction.
-#[cfg(target_arch = "x86_64")]
-static VNNI: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-    is_x86_feature_detected!("avx512vnni")
-        && is_x86_feature_detected!("avx512vl")
-        && is_x86_feature_detected!("avx512bw")
-});
+// Which wide kernels this processor allows is [`crate::cpu::features`]: asked
+// of the processor directly, once, so that a unikernel with no standard
+// library decides the same way as the host. `HV2_INFER_SCALAR=1` and
+// `HV2_INFER_AVX2=1` force the narrower paths on the host, which is how two
+// paths are compared on one machine at one moment.
 
 /// Whether to quantise the activations and do the product in integers.
 ///
@@ -250,12 +237,43 @@ static VNNI: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// So the bar is now a number rather than an adjective: the host's drift has to
 /// be well under a percent across the run. `HV2_INFER_QUANT_ACT=1` turns it on,
 /// which is how it should be re-measured when there is such a machine.
-static QUANT_ACT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+///
+/// [`set_quantised_activations`] decides it in code (a unikernel has no
+/// environment); until it is called the host reads the variable once.
+pub fn quantised_activations() -> bool {
+    match QUANT_ACT.load(Ordering::Relaxed) {
+        ON => true,
+        OFF => false,
+        _ => {
+            let on = from_environment();
+            QUANT_ACT.store(if on { ON } else { OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Turn the integer products on or off for every tensor from now on.
+pub fn set_quantised_activations(on: bool) {
+    QUANT_ACT.store(if on { ON } else { OFF }, Ordering::Relaxed);
+}
+
+static QUANT_ACT: AtomicU8 = AtomicU8::new(UNSET);
+const UNSET: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
+
+#[cfg(feature = "std")]
+fn from_environment() -> bool {
     matches!(
         std::env::var("HV2_INFER_QUANT_ACT").ok().as_deref(),
         Some("1") | Some("true")
     )
-});
+}
+
+#[cfg(not(feature = "std"))]
+fn from_environment() -> bool {
+    false
+}
 
 /// Turn a `rows × lanes` result into `lanes × rows`.
 ///
@@ -332,7 +350,7 @@ impl QuantAct {
             let inverse = 1.0 / scale;
             let mut sum = 0i32;
             for value in block {
-                let q = (value * inverse).round().clamp(-127.0, 127.0) as i8;
+                let q = math::round(value * inverse).clamp(-127.0, 127.0) as i8;
                 sum += i32::from(q);
                 self.values.push(q);
             }
@@ -393,7 +411,7 @@ fn dot_q8_0_quant(row: &[u8], x: &QuantAct) -> f32 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512vnni,avx512vl,avx512bw,avx512f")]
 unsafe fn dot_q8_0_vnni(row: &[u8], x: &QuantAct) -> f32 {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
 
     let mut acc = _mm512_setzero_ps();
     let mut correction = 0.0f32;
@@ -458,7 +476,7 @@ unsafe fn dot_q8_0_vnni(row: &[u8], x: &QuantAct) -> f32 {
 /// The integer product, wide where the CPU allows and scalar otherwise.
 fn dot_q8_0_quantised(row: &[u8], x: &QuantAct) -> f32 {
     #[cfg(target_arch = "x86_64")]
-    if *VNNI {
+    if crate::cpu::features().vnni {
         // SAFETY: `VNNI` is exactly the check for the instructions used.
         return unsafe { dot_q8_0_vnni(row, x) };
     }
@@ -495,12 +513,12 @@ fn dot(quant: Quant, row: &[u8], x: &[f32]) -> f32 {
 /// once and calling the wide version keeps both.
 fn dot_q8_0(row: &[u8], x: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
-    if *WIDER {
+    if crate::cpu::features().avx512 {
         // SAFETY: `WIDER` is exactly the check that AVX-512F and BW are present.
         return unsafe { dot_q8_0_wider(row, x) };
     }
     #[cfg(target_arch = "x86_64")]
-    if *WIDE {
+    if crate::cpu::features().avx2 {
         // SAFETY: `WIDE` is exactly the check that AVX2 and FMA are present.
         return unsafe { dot_q8_0_wide(row, x) };
     }
@@ -527,7 +545,7 @@ fn dot_q8_0(row: &[u8], x: &[f32]) -> f32 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw")]
 unsafe fn dot_q8_0_wider(row: &[u8], x: &[f32]) -> f32 {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
 
     let mut total = _mm512_setzero_ps();
     let blocks = row.len() / Q8_BYTES;
@@ -565,7 +583,7 @@ unsafe fn dot_q8_0_wider(row: &[u8], x: &[f32]) -> f32 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn dot_q8_0_wide(row: &[u8], x: &[f32]) -> f32 {
-    use std::arch::x86_64::*;
+    use core::arch::x86_64::*;
 
     let mut total = _mm256_setzero_ps();
     let blocks = row.len() / Q8_BYTES;
@@ -653,7 +671,7 @@ pub fn dequant(quant: Quant, bytes: &[u8], out: &mut [f32]) {
 /// normalisation, and it is why it is two lines.
 pub fn rms_norm(x: &[f32], weight: &[f32], epsilon: f32, out: &mut [f32]) {
     let mean_square = x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32;
-    let scale = 1.0 / (mean_square + epsilon).sqrt();
+    let scale = 1.0 / math::sqrt(mean_square + epsilon);
     for ((slot, v), w) in out.iter_mut().zip(x).zip(weight) {
         *slot = v * scale * w;
     }
@@ -661,7 +679,7 @@ pub fn rms_norm(x: &[f32], weight: &[f32], epsilon: f32, out: &mut [f32]) {
 
 /// The sigmoid-weighted linear unit: `x * sigmoid(x)`.
 pub fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
+    x / (1.0 + math::exp(-x))
 }
 
 /// Softmax in place, shifted by the maximum so that `exp` cannot overflow.
@@ -674,7 +692,7 @@ pub fn softmax(values: &mut [f32]) {
     let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut total = 0.0;
     for v in values.iter_mut() {
-        *v = (*v - max).exp();
+        *v = math::exp(*v - max);
         total += *v;
     }
     for v in values.iter_mut() {
