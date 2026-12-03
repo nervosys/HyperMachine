@@ -601,8 +601,8 @@ impl LoadedBoot {
         }
     }
 
-    /// As [`Self::memory_regions`], borrowing Linux and raw image payloads.
-    /// Multiboot retains its existing owned preparation and zero-fill semantics.
+    /// As [`Self::memory_regions`], borrowing image payloads: a Linux kernel
+    /// and initrd, a raw image, a PVH image, and Multiboot modules.
     pub fn memory_regions_borrowed(&self) -> Result<Vec<BorrowedBootRegion<'_>>> {
         match self {
             Self::Linux(params) => LinuxBootProtocol::prepare_guest_memory_borrowed(params),
@@ -624,24 +624,20 @@ impl LoadedBoot {
                 );
                 Ok(regions)
             }
-            Self::Multiboot(_) => Ok(self
-                .memory_regions()?
-                .into_iter()
-                .map(|(address, bytes)| (address, Cow::Owned(bytes)))
-                .collect()),
+            Self::Multiboot(info) => {
+                MultibootProtocol::prepare_guest_memory_borrowed(info, &MultibootLayout::default())
+            }
         }
     }
 
-    /// As [`Self::data_regions`], borrowing Linux and raw image payloads.
+    /// As [`Self::data_regions`], borrowing image payloads. A Multiboot
+    /// kernel's `.bss` is never materialised, not even to be filtered out.
     pub fn data_regions_borrowed(&self) -> Result<Vec<BorrowedBootRegion<'_>>> {
-        if matches!(self, Self::Multiboot(_)) {
-            Ok(self
-                .data_regions()?
-                .into_iter()
-                .map(|(address, bytes)| (address, Cow::Owned(bytes)))
-                .collect())
-        } else {
-            self.memory_regions_borrowed()
+        match self {
+            Self::Multiboot(info) => {
+                MultibootProtocol::prepare_data_regions_borrowed(info, &MultibootLayout::default())
+            }
+            _ => self.memory_regions_borrowed(),
         }
     }
 
@@ -712,7 +708,7 @@ impl LoadedBoot {
     /// A VM whose memory is smaller than this cannot hold the boot images.
     pub fn highest_address(&self) -> Result<u64> {
         Ok(self
-            .memory_regions_borrowed()?
+            .data_regions_borrowed()?
             .iter()
             .map(|(addr, data)| addr + data.len() as u64)
             .chain(self.zero_ranges()?.iter().map(|(addr, len)| addr + len))

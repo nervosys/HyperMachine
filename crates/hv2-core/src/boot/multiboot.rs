@@ -28,7 +28,9 @@
 //!
 //! - Multiboot Specification 1.0: <https://www.gnu.org/software/grub/manual/multiboot/multiboot.html>
 
+use crate::boot::linux::BorrowedBootRegion;
 use crate::{Error, Result};
+use std::borrow::Cow;
 
 /// Multiboot magic number in kernel header
 const MULTIBOOT_HEADER_MAGIC: u32 = 0x1BADB002;
@@ -659,18 +661,67 @@ impl MultibootProtocol {
         info: &MultibootInfo,
         layout: &MultibootLayout,
     ) -> Result<Vec<(u64, Vec<u8>)>> {
+        Ok(Self::prepare_guest_memory_borrowed(info, layout)?
+            .into_iter()
+            .map(|(address, bytes)| (address, bytes.into_owned()))
+            .collect())
+    }
+
+    /// As [`Self::prepare_guest_memory`], with each module's bytes borrowed
+    /// from `info` rather than copied.
+    ///
+    /// A module is the large thing here: a model handed to an inference guest
+    /// is hundreds of megabytes, and every copy of it is that much fresh memory
+    /// faulted in a page at a time. Copying it to build a list that is then
+    /// written once and dropped made provisioning a 609 MiB model take seconds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::prepare_guest_memory`].
+    pub fn prepare_guest_memory_borrowed<'a>(
+        info: &'a MultibootInfo,
+        layout: &MultibootLayout,
+    ) -> Result<Vec<BorrowedBootRegion<'a>>> {
+        Self::prepare(info, layout, true)
+    }
+
+    /// As [`Self::prepare_guest_memory_borrowed`], leaving out the kernel's
+    /// `.bss`: the regions with bytes in them, which with
+    /// `LoadedBoot::zero_ranges` are the whole image. The zero ranges are
+    /// still checked for overlaps; they are only not materialised.
+    pub(crate) fn prepare_data_regions_borrowed<'a>(
+        info: &'a MultibootInfo,
+        layout: &MultibootLayout,
+    ) -> Result<Vec<BorrowedBootRegion<'a>>> {
+        Self::prepare(info, layout, false)
+    }
+
+    fn prepare<'a>(
+        info: &'a MultibootInfo,
+        layout: &MultibootLayout,
+        with_zeros: bool,
+    ) -> Result<Vec<BorrowedBootRegion<'a>>> {
         Self::validate_params(info)?;
 
-        let mut regions: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut regions: Vec<BorrowedBootRegion<'a>> = Vec::new();
 
         // Kernel, wherever the image itself says it belongs. Its `.bss` is
-        // materialised here, because this function's contract is every byte the
-        // guest should see; `LoadedBoot::zero_ranges` is how a caller asks for
-        // the cheaper form.
+        // materialised only when asked for, because only that form's contract
+        // is every byte the guest should see; `LoadedBoot::zero_ranges` is how
+        // a caller asks for the cheaper form. Either way it takes part in the
+        // overlap check.
         let placed = Self::place_kernel(&info.kernel_image, layout)?;
-        regions.extend(placed.regions);
-        for (addr, len) in placed.zeroed {
-            regions.push((addr, vec![0u8; len as usize]));
+        regions.extend(
+            placed
+                .regions
+                .into_iter()
+                .map(|(address, bytes)| (address, Cow::Owned(bytes))),
+        );
+        let zeroed = placed.zeroed;
+        if with_zeros {
+            for &(addr, len) in &zeroed {
+                regions.push((addr, Cow::Owned(vec![0u8; len as usize])));
+            }
         }
 
         // Module data, each 4 KB aligned, plus the descriptor for each.
@@ -682,7 +733,7 @@ impl MultibootProtocol {
         for module in &info.modules {
             let start = module_addr;
             let end = start + module.data.len() as u64;
-            regions.push((start, module.data.clone()));
+            regions.push((start, Cow::Borrowed(module.data.as_slice())));
 
             let cmdline_addr = if module.cmdline.is_empty() {
                 0
@@ -711,7 +762,7 @@ impl MultibootProtocol {
                     info.modules.len()
                 )));
             }
-            regions.push((layout.module_list_addr, module_list));
+            regions.push((layout.module_list_addr, Cow::Owned(module_list)));
         }
 
         if !strings.is_empty() {
@@ -720,7 +771,7 @@ impl MultibootProtocol {
                     "Multiboot module command lines exceed their reserved region".into(),
                 ));
             }
-            regions.push((layout.module_strings_addr, strings));
+            regions.push((layout.module_strings_addr, Cow::Owned(strings)));
         }
 
         // Kernel command line.
@@ -732,7 +783,7 @@ impl MultibootProtocol {
                     "Multiboot kernel command line exceeds its reserved region".into(),
                 ));
             }
-            regions.push((layout.cmdline_addr, cmdline));
+            regions.push((layout.cmdline_addr, Cow::Owned(cmdline)));
         }
 
         // Memory map.
@@ -742,7 +793,7 @@ impl MultibootProtocol {
                 "Multiboot memory map exceeds its reserved region".into(),
             ));
         }
-        regions.push((layout.mmap_addr, mmap));
+        regions.push((layout.mmap_addr, Cow::Owned(mmap)));
 
         // The info structure last, now that every address it references is fixed.
         let multiboot_info = Self::create_multiboot_info(
@@ -752,9 +803,15 @@ impl MultibootProtocol {
             (!placements.is_empty()).then_some(layout.module_list_addr),
             layout.mmap_addr,
         );
-        regions.push((layout.info_addr, multiboot_info));
+        regions.push((layout.info_addr, Cow::Owned(multiboot_info)));
 
-        Self::reject_overlaps(&regions)?;
+        let zeros = zeroed.iter().filter(|_| !with_zeros).copied();
+        Self::reject_overlaps(
+            regions
+                .iter()
+                .map(|(address, bytes)| (*address, bytes.len() as u64))
+                .chain(zeros),
+        )?;
 
         Ok(regions)
     }
@@ -768,11 +825,10 @@ impl MultibootProtocol {
     /// Now that a kernel says for itself where it loads, this is reachable from
     /// the kernel image rather than only from the layout constants, so it is
     /// worth an explicit check that names both regions.
-    fn reject_overlaps(regions: &[(u64, Vec<u8>)]) -> Result<()> {
+    fn reject_overlaps(regions: impl Iterator<Item = (u64, u64)>) -> Result<()> {
         let mut spans: Vec<(u64, u64)> = regions
-            .iter()
-            .filter(|(_, data)| !data.is_empty())
-            .map(|(addr, data)| (*addr, addr + data.len() as u64))
+            .filter(|&(_, len)| len != 0)
+            .map(|(addr, len)| (addr, addr + len))
             .collect();
         spans.sort_unstable();
 
@@ -1144,6 +1200,78 @@ mod tests {
             error.to_string().contains("overlap"),
             "the error should name the collision: {error}"
         );
+    }
+
+    /// A kernel of 32 bytes of text at 1 MiB whose `.bss` runs to `bss_end`.
+    fn kernel_with_bss(bss_end: u32) -> Vec<u8> {
+        let mut image = header_bytes(
+            MULTIBOOT_AOUT_KLUDGE,
+            &[0x0010_0000, 0x0010_0000, 0x0010_0020, bss_end, 0x0010_0000],
+        );
+        image.resize(64, 0xCC);
+        image
+    }
+
+    #[test]
+    fn borrowed_regions_are_the_owned_ones_with_the_module_not_copied() {
+        let info = MultibootInfo {
+            kernel_image: kernel_with_bss(0x0010_0100),
+            modules: vec![MultibootModule {
+                data: (0..8192u32).map(|i| i as u8).collect(),
+                cmdline: "model".to_string(),
+            }],
+            cmdline: "n=1".to_string(),
+            ..MultibootInfo::default()
+        };
+        let layout = MultibootLayout::default();
+
+        let owned = MultibootProtocol::prepare_guest_memory(&info, &layout).unwrap();
+        let borrowed = MultibootProtocol::prepare_guest_memory_borrowed(&info, &layout).unwrap();
+        let as_owned: Vec<(u64, Vec<u8>)> = borrowed
+            .iter()
+            .map(|(address, bytes)| (*address, bytes.to_vec()))
+            .collect();
+        assert_eq!(as_owned, owned, "the same bytes at the same addresses");
+
+        let (_, module) = borrowed
+            .iter()
+            .find(|(address, _)| *address == layout.first_module_addr)
+            .expect("the module's region");
+        assert!(
+            matches!(module, Cow::Borrowed(bytes) if bytes.as_ptr() == info.modules[0].data.as_ptr()),
+            "the module is the caller's bytes, not a copy of them"
+        );
+
+        // The data form is the same less the .bss, which is never built.
+        let data = MultibootProtocol::prepare_data_regions_borrowed(&info, &layout).unwrap();
+        let expected: Vec<&(u64, Vec<u8>)> = owned
+            .iter()
+            .filter(|(address, _)| *address != 0x0010_0020)
+            .collect();
+        assert_eq!(data.len(), expected.len());
+        assert!(data
+            .iter()
+            .zip(expected)
+            .all(|(d, e)| d.0 == e.0 && *d.1 == e.1[..]));
+    }
+
+    #[test]
+    fn a_bss_over_a_module_is_refused_even_when_the_bss_is_not_built() {
+        let layout = MultibootLayout::default();
+        let info = MultibootInfo {
+            kernel_image: kernel_with_bss(layout.first_module_addr as u32 + 0x1000),
+            modules: vec![MultibootModule {
+                data: vec![1; 4096],
+                cmdline: String::new(),
+            }],
+            ..MultibootInfo::default()
+        };
+        for error in [
+            MultibootProtocol::prepare_guest_memory_borrowed(&info, &layout).unwrap_err(),
+            MultibootProtocol::prepare_data_regions_borrowed(&info, &layout).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("overlap"), "{error}");
+        }
     }
 
     fn create_multiboot_kernel() -> Vec<u8> {
