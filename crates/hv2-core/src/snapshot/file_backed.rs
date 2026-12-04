@@ -341,7 +341,7 @@ mod tests {
         let r = FileRange {
             guest_addr: 0x10_0000,
             len: 3 * PAGE + 1,
-            path: PathBuf::from("/m"),
+            path: PathBuf::from(if cfg!(windows) { "C:/m" } else { "/m" }),
             sha256: "0".repeat(64),
             overlay: vec![(0x10_1000, PAGE)],
         };
