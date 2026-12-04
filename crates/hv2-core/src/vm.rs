@@ -459,6 +459,40 @@ impl crate::devices::virtio_vsock::PendingWake for QueuedPackets {
     }
 }
 
+/// A boot module in guest memory, and the file it came from.
+#[derive(Debug, Clone)]
+struct ModuleFile {
+    gpa: u64,
+    len: u64,
+    path: std::path::PathBuf,
+    /// The file as opened then: hashed for a snapshot, so the digest is of
+    /// what the guest's memory maps even if a new file has since been
+    /// renamed over the path.
+    file: Arc<std::fs::File>,
+}
+
+/// The modules of a Multiboot boot that map a file whose path is known.
+fn module_files_of(loaded: &crate::boot::source::LoadedBoot) -> Vec<ModuleFile> {
+    let crate::boot::source::LoadedBoot::Multiboot(info) = loaded else {
+        return Vec::new();
+    };
+    let layout = crate::boot::multiboot::MultibootLayout::default();
+    let starts = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout);
+    info.modules
+        .iter()
+        .zip(starts)
+        .filter_map(|(module, gpa)| {
+            let file = module.data.file()?.try_clone().ok()?;
+            Some(ModuleFile {
+                gpa,
+                len: module.data.len() as u64,
+                path: module.data.path()?.to_path_buf(),
+                file: Arc::new(file),
+            })
+        })
+        .collect()
+}
+
 /// Write guest memory as a raw image of `total` bytes at `path`: every byte
 /// at its offset in the host buffer backing RAM -- its guest-physical address
 /// below the hole at 3 GiB, less the hole's size above it (see
@@ -467,11 +501,15 @@ impl crate::devices::virtio_vsock::PendingWake for QueuedPackets {
 ///
 /// Sparse because most of a guest is zero, and a hole costs nothing on disk
 /// and reads as zero -- through `read` or through a mapping.
+///
+/// A page one of `files` holds is left a hole too, whatever it contains: a
+/// restore maps the file over it.
 fn write_memory_image(
     memory: &crate::memory::GuestMemory,
     regions: &[snapshot_file::RegionRecord],
     total: u64,
     path: &std::path::Path,
+    files: &[crate::snapshot::file_backed::FileRange],
 ) -> Result<()> {
     use std::io::{Seek, SeekFrom, Write};
 
@@ -496,6 +534,10 @@ fn write_memory_image(
         };
         let mut at = 0u64;
         while at < region.size {
+            if files.iter().any(|f| f.holds(region.guest_addr + at)) {
+                at += page_size;
+                continue;
+            }
             let take = (page_size as usize).min((region.size - at) as usize);
             memory.read_bytes_into(region.guest_addr + at, &mut page[..take])?;
             if page[..take].iter().any(|byte| *byte != 0) {
@@ -830,6 +872,14 @@ pub struct VM {
     /// The raw image guest RAM is a private mapping of, when a restore mapped
     /// one. What [`Self::snapshot_layered`] records only the difference from.
     memory_base: parking_lot::Mutex<Option<std::path::PathBuf>>,
+    /// Boot modules this VM's memory holds, by file: from the boot, or from
+    /// the file ranges a restore mapped. What an image snapshot may name
+    /// instead of storing (see [`crate::snapshot::file_backed`]), where the
+    /// backend still has them mapped.
+    module_files: parking_lot::Mutex<Vec<ModuleFile>>,
+    /// The file ranges of the snapshot this VM was restored from: what a
+    /// layered snapshot, which names the same base image, names too.
+    restored_file_ranges: parking_lot::Mutex<Vec<crate::snapshot::file_backed::FileRange>>,
     /// The PCI root complex the guest reads through the 0xCF8 window.
     ///
     /// Held here rather than inside the machine model because attaching a PCI
@@ -1048,6 +1098,8 @@ impl VM {
             devices_held: AtomicBool::new(false),
             delivery_gate: tokio::sync::Mutex::new(()),
             memory_base: parking_lot::Mutex::new(None),
+            module_files: parking_lot::Mutex::new(Vec::new()),
+            restored_file_ranges: parking_lot::Mutex::new(Vec::new()),
         })
     }
 
@@ -1460,6 +1512,7 @@ impl VM {
         if let Some(loaded) = boot {
             let boot_vcpu = &self.vcpus[0];
             self.backend.load_boot(boot_vcpu, &loaded).await?;
+            *self.module_files.lock() = module_files_of(&loaded);
             if loaded.protocol() == "linux" {
                 let pci_irq = self.vsock.read().as_ref().and_then(|attached| {
                     matches!(attached.transport, VsockTransport::Pci(_)).then_some(attached.irq)
@@ -1959,6 +2012,15 @@ impl VM {
 
         // With an image, the pages go there and this file's map stays empty.
         // Layered, the map is the pages written since the base was mapped.
+        // Pages a file holds -- a model, mapped at boot -- are named, not
+        // stored. A layered snapshot's base image left out the same pages, so
+        // it names what the restore that mapped the base did.
+        let file_ranges = match &layout {
+            MemoryLayout::Image => self.file_ranges_now(&memory),
+            MemoryLayout::Layered(_) => self.restored_file_ranges.lock().clone(),
+            MemoryLayout::Inline => Vec::new(),
+        };
+
         let mut memory_base = None;
         let image_name = if let MemoryLayout::Layered(base) = &layout {
             present = written_pages(&memory, &regions, total_pages)?;
@@ -1972,7 +2034,13 @@ impl VM {
                     .unwrap_or_else(|| "snapshot".to_string())
             );
             let image_path = path.with_file_name(&name);
-            write_memory_image(&memory, &regions, memory.total_size(), &image_path)?;
+            write_memory_image(
+                &memory,
+                &regions,
+                memory.total_size(),
+                &image_path,
+                &file_ranges,
+            )?;
             Some(name)
         } else {
             let mut index = 0u64;
@@ -2035,6 +2103,7 @@ impl VM {
             machine,
             memory_image: image_name,
             memory_base,
+            file_ranges,
         };
 
         let mut file = std::io::BufWriter::new(snapshot_file::create_new(path)?);
@@ -2164,12 +2233,35 @@ impl VM {
             }
         }
 
+        // The files a snapshot names are checked before memory is touched: a
+        // model replaced since the snapshot is refused here, not found by a
+        // guest whose tensor table describes the old one.
+        let ranges = &snapshot.header.file_ranges;
+        if !ranges.is_empty()
+            && snapshot.header.memory_image.is_none()
+            && snapshot.header.memory_base.is_none()
+        {
+            return Err(Error::InvalidState(
+                "that snapshot names files for guest memory but no image to lay them in".into(),
+            ));
+        }
+        let files = ranges
+            .iter()
+            .map(crate::snapshot::file_backed::open_checked)
+            .collect::<Result<Vec<_>>>()?;
+        self.module_files.lock().clear();
+        *self.restored_file_ranges.lock() = ranges.clone();
+
         if let Some(name) = &snapshot.header.memory_image {
-            self.load_memory_image(&path.with_file_name(name), &memory)?;
+            let image = path.with_file_name(name);
+            self.load_memory_image(&image, &memory)?;
+            self.map_file_ranges(ranges, files, &image, &memory)?;
         } else if let Some(base) = &snapshot.header.memory_base {
             // The base first, then this snapshot's pages over it. A page the
             // map leaves out is the base's, so nothing here zeroes anything.
-            self.load_memory_image(std::path::Path::new(base), &memory)?;
+            let base = std::path::Path::new(base);
+            self.load_memory_image(base, &memory)?;
+            self.map_file_ranges(ranges, files, base, &memory)?;
             let page_size = snapshot_file::PAGE_SIZE;
             let present = snapshot_file::PageMap::read(&mut file, snapshot.header.total_pages)?;
             let mut page = vec![0u8; page_size as usize];
@@ -2318,6 +2410,122 @@ impl VM {
 
     /// Make guest memory the contents of a raw image: mapped copy-on-write
     /// when the backend can, copied when it cannot.
+    /// The file ranges an image snapshot taken now can name: each boot module
+    /// the backend still has mapped from its file, with the pages the guest
+    /// has written since listed as its overlay.
+    ///
+    /// A module that cannot be named -- the host cannot say which pages were
+    /// written, the guest wrote too many runs of them, the file cannot be
+    /// hashed -- is left out, and its pages are stored like any others.
+    fn file_ranges_now(
+        &self,
+        memory: &crate::memory::GuestMemory,
+    ) -> Vec<crate::snapshot::file_backed::FileRange> {
+        use crate::snapshot::file_backed::{self, FileRange, MAX_OVERLAY_RUNS, PAGE};
+        let mapped = self.backend.file_mapped_ranges();
+        let modules = self.module_files.lock().clone();
+        let mut out = Vec::new();
+        for module in modules {
+            let span = module.len.div_ceil(PAGE) * PAGE;
+            if !mapped.contains(&(module.gpa, span)) || module.path.to_str().is_none() {
+                continue;
+            }
+            let region = [snapshot_file::RegionRecord {
+                guest_addr: module.gpa,
+                size: span,
+                readonly: false,
+            }];
+            let written = match written_pages(memory, &region, span / PAGE) {
+                Ok(written) => written,
+                Err(e) => {
+                    tracing::debug!("storing {} in the image: {e}", module.path.display());
+                    continue;
+                }
+            };
+            let overlay = file_backed::runs(module.gpa, &written);
+            if overlay.len() > MAX_OVERLAY_RUNS {
+                tracing::debug!(
+                    "storing {} in the image: the guest wrote {} runs of it",
+                    module.path.display(),
+                    overlay.len()
+                );
+                continue;
+            }
+            match file_backed::digest(&module.file, module.len, &module.path) {
+                Ok(sha256) => out.push(FileRange {
+                    guest_addr: module.gpa,
+                    len: module.len,
+                    path: module.path.clone(),
+                    sha256,
+                    overlay,
+                }),
+                Err(e) => {
+                    tracing::debug!("storing {} in the image: {e}", module.path.display());
+                }
+            }
+        }
+        out
+    }
+
+    /// Put each of `ranges`' files in guest memory -- mapped if the backend
+    /// can, copied if not -- then lay its overlay over it from `image`, the
+    /// memory image the snapshot's other pages came from.
+    fn map_file_ranges(
+        &self,
+        ranges: &[crate::snapshot::file_backed::FileRange],
+        files: Vec<std::fs::File>,
+        image: &std::path::Path,
+        memory: &crate::memory::GuestMemory,
+    ) -> Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut chunk = vec![0u8; 1 << 20];
+        for (range, file) in ranges.iter().zip(files) {
+            if !self
+                .backend
+                .map_file_into_guest(range.guest_addr, range.len, &file)?
+            {
+                let mut reader = std::io::BufReader::with_capacity(1 << 20, &file);
+                let mut at = 0u64;
+                while at < range.len {
+                    let take = (chunk.len() as u64).min(range.len - at) as usize;
+                    reader.read_exact(&mut chunk[..take]).map_err(|e| {
+                        Error::Config(format!("reading {}: {e}", range.path.display()))
+                    })?;
+                    memory.write_bytes(range.guest_addr + at, &chunk[..take])?;
+                    at += take as u64;
+                }
+            }
+            if !range.overlay.is_empty() {
+                let mut source = std::fs::File::open(image)
+                    .map_err(|e| Error::Config(format!("opening {}: {e}", image.display())))?;
+                for &(start, len) in &range.overlay {
+                    let offset = memory.host_offset(start).ok_or_else(|| {
+                        Error::InvalidState(format!("an overlay at {start:#x} is not guest RAM"))
+                    })?;
+                    source
+                        .seek(SeekFrom::Start(offset))
+                        .map_err(|e| Error::Config(format!("seeking {}: {e}", image.display())))?;
+                    let mut at = 0u64;
+                    while at < len {
+                        let take = (chunk.len() as u64).min(len - at) as usize;
+                        source.read_exact(&mut chunk[..take]).map_err(|e| {
+                            Error::Config(format!("reading {}: {e}", image.display()))
+                        })?;
+                        memory.write_bytes(start + at, &chunk[..take])?;
+                        at += take as u64;
+                    }
+                }
+            }
+            self.module_files.lock().push(ModuleFile {
+                gpa: range.guest_addr,
+                len: range.len,
+                path: range.path.clone(),
+                file: Arc::new(file),
+            });
+        }
+        Ok(())
+    }
+
     fn load_memory_image(
         &self,
         image: &std::path::Path,
@@ -6153,7 +6361,7 @@ mod tests {
             libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_type == libc::TMPFS_MAGIC
         };
         let path = dir.path().join("image.mem");
-        super::write_memory_image(&memory, &regions, size, &path).unwrap();
+        super::write_memory_image(&memory, &regions, size, &path, &[]).unwrap();
 
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len() as u64, size);
@@ -6171,7 +6379,7 @@ mod tests {
         // Reading it just now cached it again; write a fresh one and ask the
         // kernel which of its pages are resident, without touching them.
         let path = dir.path().join("image2.mem");
-        super::write_memory_image(&memory, &regions, size, &path).unwrap();
+        super::write_memory_image(&memory, &regions, size, &path, &[]).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         use std::os::unix::io::AsRawFd;
         // SAFETY: a fresh read-only shared mapping of `size` bytes of a file
@@ -6192,6 +6400,48 @@ mod tests {
             vec.iter().filter(|b| *b & 1 != 0).count()
         };
         assert_eq!(resident, 0, "{resident} page(s) of the image stayed cached");
+    }
+
+    /// A page a file range holds is a hole in the image, whatever guest
+    /// memory has there; its overlay -- what the guest wrote -- is stored.
+    #[test]
+    fn a_memory_image_leaves_out_what_a_file_holds() {
+        let size = 4u64 << 20;
+        let memory = crate::memory::GuestMemory::new(size).unwrap();
+        memory.allocate_region(size, false).unwrap();
+        memory.write_bytes(0x1000, &[0xA5; 4096]).unwrap();
+        memory.write_bytes(0x20_0000, &[0x11; 0x2000]).unwrap();
+        memory
+            .write_bytes(0x20_1000, b"written by the guest")
+            .unwrap();
+        let regions: Vec<_> = memory
+            .regions()
+            .into_iter()
+            .map(|r| snapshot_file::RegionRecord {
+                guest_addr: r.guest_addr,
+                size: r.size,
+                readonly: r.readonly,
+            })
+            .collect();
+        let range = crate::snapshot::file_backed::FileRange {
+            guest_addr: 0x20_0000,
+            len: 0x2000 - 100,
+            path: std::path::PathBuf::from("/model"),
+            sha256: "0".repeat(64),
+            overlay: vec![(0x20_1000, 0x1000)],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.mem");
+        super::write_memory_image(&memory, &regions, size, &path, &[range]).unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes[0x1000..0x2000].iter().all(|b| *b == 0xA5));
+        assert!(
+            bytes[0x20_0000..0x20_1000].iter().all(|b| *b == 0),
+            "the file's page is not stored"
+        );
+        assert_eq!(&bytes[0x20_1000..0x20_1014], b"written by the guest");
+        assert!(bytes[0x20_1014..0x20_2000].iter().all(|b| *b == 0x11));
     }
 
     #[tokio::test]

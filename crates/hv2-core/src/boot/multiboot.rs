@@ -176,6 +176,9 @@ enum ModuleBytes {
     Mapped {
         map: std::sync::Arc<memmap2::Mmap>,
         file: std::sync::Arc<std::fs::File>,
+        /// Where the file was, when the caller said: what a snapshot names
+        /// to refer to the file rather than copy it.
+        path: Option<std::sync::Arc<std::path::Path>>,
     },
 }
 
@@ -199,7 +202,27 @@ impl ModuleData {
         Ok(Self(ModuleBytes::Mapped {
             map: std::sync::Arc::new(map),
             file: std::sync::Arc::new(file),
+            path: None,
         }))
+    }
+
+    /// The same bytes, remembering that the file they map is at `at`, an
+    /// absolute path. Does nothing to owned bytes.
+    #[must_use]
+    pub fn with_path(mut self, at: &std::path::Path) -> Self {
+        if let ModuleBytes::Mapped { path, .. } = &mut self.0 {
+            *path = Some(std::sync::Arc::from(at));
+        }
+        self
+    }
+
+    /// The path of the file these bytes map, if they map one and it was
+    /// given.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match &self.0 {
+            ModuleBytes::Owned(_) => None,
+            ModuleBytes::Mapped { path, .. } => path.as_deref(),
+        }
     }
 
     /// The file these bytes are a mapping of, if they are one.

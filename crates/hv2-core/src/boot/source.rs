@@ -363,7 +363,11 @@ fn read_module(path: &Path) -> Result<ModuleData> {
         return Err(Error::VM(format!("boot image {} is empty", path.display())));
     }
     match ModuleData::map(file) {
-        Ok(data) => Ok(data),
+        // Absolute, for a snapshot to name: see `crate::snapshot::file_backed`.
+        Ok(data) => Ok(match std::fs::canonicalize(path) {
+            Ok(absolute) => data.with_path(&absolute),
+            Err(_) => data,
+        }),
         Err(e) => {
             tracing::debug!("{} is read, not mapped: {e}", path.display());
             read_image(path).map(ModuleData::from)

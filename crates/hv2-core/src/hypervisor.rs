@@ -679,6 +679,29 @@ pub trait HypervisorBackend: Send + Sync {
         Ok(false)
     }
 
+    /// Map the first `len` bytes of `file` privately, copy-on-write, at guest
+    /// physical `gpa`, in whole pages, instead of copying them there.
+    ///
+    /// `Ok(false)`, the default, means the backend cannot (or not at that
+    /// address), and the caller copies the bytes instead.
+    ///
+    /// # Errors
+    ///
+    /// The backend tried and failed, which leaves that range of guest memory
+    /// in an unknown state; the caller must not run the guest.
+    fn map_file_into_guest(&self, gpa: u64, len: u64, file: &std::fs::File) -> Result<bool> {
+        let _ = (gpa, len, file);
+        Ok(false)
+    }
+
+    /// The guest-physical ranges (address, length in whole pages) that are
+    /// currently a mapping of a file, through [`Self::map_file_into_guest`]
+    /// or a boot that mapped its modules. Empty, the default, for a backend
+    /// that copies.
+    fn file_mapped_ranges(&self) -> Vec<(u64, u64)> {
+        Vec::new()
+    }
+
     /// Allow downcasting to concrete types
     fn as_any(&self) -> &dyn std::any::Any;
 }

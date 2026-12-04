@@ -143,6 +143,13 @@ pub struct Header {
     /// difference a guest made to the image it was restored from.
     #[serde(default)]
     pub memory_base: Option<String>,
+    /// Guest pages that are a file's bytes -- a boot module, mapped from its
+    /// file -- and so are left out of the memory image (or the base image a
+    /// layered snapshot names) and mapped from the file again on restore.
+    /// Only with `memory_image` or `memory_base`. See
+    /// [`super::file_backed`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_ranges: Vec<super::file_backed::FileRange>,
 }
 
 /// Which pages a snapshot carries.
@@ -417,6 +424,7 @@ mod tests {
             machine: None,
             memory_image: None,
             memory_base: None,
+            file_ranges: Vec::new(),
         }
     }
 

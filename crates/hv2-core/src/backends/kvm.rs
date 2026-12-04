@@ -982,6 +982,21 @@ impl HypervisorBackend for KvmBackend {
         Ok(true)
     }
 
+    fn map_file_into_guest(&self, gpa: u64, len: u64, file: &std::fs::File) -> Result<bool> {
+        let vm = self.vm.read().unwrap_or_else(|e| e.into_inner());
+        match vm.as_ref() {
+            Some(vm) => vm.map_file_into_guest(gpa, len, file),
+            None => Ok(false),
+        }
+    }
+
+    fn file_mapped_ranges(&self) -> Vec<(u64, u64)> {
+        let vm = self.vm.read().unwrap_or_else(|e| e.into_inner());
+        vm.as_ref()
+            .map(|vm| vm.file_mapped_ranges())
+            .unwrap_or_default()
+    }
+
     /// `KVM_PRE_FAULT_MEMORY`, Linux 6.10 and later. A kernel without it, or
     /// a range it will not take, is reported as `Ok(false)` -- the guest then
     /// faults those pages in itself, which is only slower.
@@ -1416,12 +1431,12 @@ pub struct KvmVm {
     /// A linear framebuffer mapped outside RAM: host address and size.
     /// `munmap`ed in Drop; the slot is dropped with the VM fd.
     framebuffer: std::sync::Mutex<Option<(usize, u64)>>,
-    /// Ranges of guest RAM (offset into `guest_memory`, length) that are a
-    /// private mapping of a boot module's file rather than anonymous memory.
-    /// See [`Self::map_file_into_guest`]; [`Self::discard_guest_memory`]
-    /// puts anonymous memory back over them, since discarding a file page
-    /// brings back the file, not zeros.
-    file_backed: std::sync::Mutex<Vec<(usize, usize)>>,
+    /// Ranges of guest RAM (offset into `guest_memory`, length, and the
+    /// guest-physical address) that are a private mapping of a boot module's
+    /// file rather than anonymous memory. See [`Self::map_file_into_guest`];
+    /// [`Self::discard_guest_memory`] puts anonymous memory back over them,
+    /// since discarding a file page brings back the file, not zeros.
+    file_backed: std::sync::Mutex<Vec<(usize, usize, u64)>>,
 }
 
 /// Transparent huge page size on x86-64.
@@ -1721,7 +1736,7 @@ impl KvmVm {
         // discarded, not as zeros, so those ranges become anonymous memory
         // again first -- `MAP_FIXED`, in place, as they were made.
         let mut file_backed = self.file_backed.lock().unwrap_or_else(|e| e.into_inner());
-        for &(offset, len) in file_backed.iter() {
+        for &(offset, len, _) in file_backed.iter() {
             // SAFETY: `offset..offset + len` lies inside the guest memory
             // mapping (checked when it was recorded), which `MAP_FIXED`
             // replaces in place with fresh anonymous pages.
@@ -1864,6 +1879,9 @@ impl KvmVm {
                 "a boot module of {len} bytes was to be mapped from a file of {file_len}"
             )));
         }
+        // Small folios a copy left in the page cache would hold this guest to
+        // 4 KiB pages; see `crate::snapshot::file_backed::settle`.
+        crate::snapshot::file_backed::settle(file);
         // SAFETY: `offset..offset + map_len` is inside the guest memory
         // mapping, checked above, and `MAP_FIXED` replaces exactly that range
         // in place, so every address KVM and the device model hold stays
@@ -1886,11 +1904,25 @@ impl KvmVm {
                 std::io::Error::last_os_error()
             )));
         }
+        // A new mapping, so without the advice the image under it had. It
+        // takes effect where `gpa` and the file offset agree modulo 2 MiB.
+        advise_huge_pages(at as *mut u8, map_len as usize, "a boot module");
         self.file_backed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((offset as usize, map_len as usize));
+            .push((offset as usize, map_len as usize, gpa));
         Ok(true)
+    }
+
+    /// The guest-physical ranges (address, length) mapped from a file by
+    /// [`Self::map_file_into_guest`] and still mapped.
+    pub fn file_mapped_ranges(&self) -> Vec<(u64, u64)> {
+        self.file_backed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|&(_, len, gpa)| (gpa, len as u64))
+            .collect()
     }
 
     /// Write `data` into guest physical memory at `addr`.
@@ -4094,6 +4126,11 @@ mod tests {
             "a file shorter than the module is an error, not a short read"
         );
         assert!(vm.map_file_into_guest(0x20_0000, 5000, &file).unwrap());
+        assert_eq!(
+            vm.file_mapped_ranges(),
+            vec![(0x20_0000, 0x2000)],
+            "recorded in whole pages, for a snapshot to leave out"
+        );
 
         let host = backend.guest_memory_host_addr().expect("KVM owns this RAM") as *const u8;
         // SAFETY: the base of this VM's guest mapping, `size` bytes, which

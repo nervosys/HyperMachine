@@ -33,6 +33,7 @@
 
 pub mod device;
 pub mod file;
+pub mod file_backed;
 pub mod machine;
 pub mod manager;
 pub mod memory;
