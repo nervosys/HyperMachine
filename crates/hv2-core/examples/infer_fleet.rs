@@ -22,11 +22,19 @@
 //! meanwhile is reported: what an idle fleet costs. Latencies are then from
 //! the moment each clone is asked.
 //!
-//! With `--prefault`, a scout is restored first and asked the first question;
-//! the guest pages it touched (`VM::touched_ranges`) are the snapshot's
-//! working set, and every clone is restored with them already in its page
-//! tables (`VM::launch_from_snapshot_prefaulted`), so its first answer takes
-//! no fault for them. `--twice` asks every clone its question a second time
+//! With `--prefault`, every clone is restored with the snapshot's working set
+//! already in its page tables (`VM::launch_from_snapshot_prefaulted`), so its
+//! first answer takes no fault for those pages. The working set is the guest
+//! pages a scout touched (`VM::touched_ranges`), restored and asked the first
+//! question. It is saved beside the snapshot
+//! (`hv2_core::snapshot::working_set`), so only the first launch from a
+//! snapshot pays for the scout.
+//!
+//! With `--reuse`, an existing `template.snap` in `<snapshot-dir>` is restored
+//! instead of booting and snapshotting a new template: a template is built
+//! once and launched from many times. It must have been taken with the same
+//! `--vcpus`, `--mib` and `--vsock` as this run, because those shape the
+//! VM it is restored into. `--twice` asks every clone its question a second time
 //! over COM1: the second answer runs on memory the first already faulted in,
 //! so the difference between the two prefill times is what faulting cost.
 //!
@@ -36,8 +44,8 @@
 //! answered by a `ToolResult` frame carrying the answer. Without it, over
 //! COM1.
 //!
-//! `<snapshot-dir>` must not hold a previous run's `template.snap`; the
-//! snapshot refuses to overwrite. Clone `i` is asked question `i` of a fixed
+//! Without `--reuse`, `<snapshot-dir>` must not hold a previous run's
+//! `template.snap`; the snapshot refuses to overwrite. Clone `i` is asked question `i` of a fixed
 //! list, round-robin, and the run fails unless every clone answers and clone
 //! 0 (asked for the capital of France) names Paris.
 
@@ -155,8 +163,8 @@ async fn main() -> std::process::ExitCode {
     if args.len() < 3 {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-             [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [--idle S] \
-             [guest cmdline...]"
+             [--clones N] [--timeout S] [--vsock] [--prefault] [--reuse] [--twice] \
+             [--idle S] [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
     }
@@ -165,12 +173,17 @@ async fn main() -> std::process::ExitCode {
     let dir = PathBuf::from(&args[2]);
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
     let (mut use_vsock, mut prefault, mut twice) = (false, false, false);
+    let mut reuse = false;
     let mut idle = 0u64;
     let mut rest = &args[3..];
     loop {
         match rest {
             [flag, tail @ ..] if flag == "--prefault" => {
                 prefault = true;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--reuse" => {
+                reuse = true;
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--twice" => {
@@ -215,65 +228,92 @@ async fn main() -> std::process::ExitCode {
     }
     let snapshot = dir.join("template.snap");
 
-    // ── The template: boot once, to `ready`, and snapshot there ──────────
-    let started = Instant::now();
-    let template = match VM::new(config(
-        "infer-template".into(),
-        &guest,
-        &model,
-        vcpus,
-        mib_ram,
-        &cmdline,
-    )) {
-        Ok(vm) => Arc::new(vm),
-        Err(e) => {
-            eprintln!("VM::new failed — {e}");
+    if reuse && snapshot.exists() {
+        println!("--- template ---");
+        println!("snapshot      : reusing {}", snapshot.display());
+    } else {
+        // ── The template: boot once, to `ready`, and snapshot there ──────────
+        let started = Instant::now();
+        let template = match VM::new(config(
+            "infer-template".into(),
+            &guest,
+            &model,
+            vcpus,
+            mib_ram,
+            &cmdline,
+        )) {
+            Ok(vm) => Arc::new(vm),
+            Err(e) => {
+                eprintln!("VM::new failed — {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        if use_vsock {
+            if let Err(e) = template.attach_vsock(GUEST_CID).await {
+                eprintln!("attaching vsock to the template failed — {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        if let Err(e) = template.launch().await {
+            eprintln!("launching the template failed — {e}");
             return std::process::ExitCode::FAILURE;
         }
-    };
-    if use_vsock {
-        if let Err(e) = template.attach_vsock(GUEST_CID).await {
-            eprintln!("attaching vsock to the template failed — {e}");
+        let deadline = Instant::now() + Duration::from_secs(timeout);
+        let Some(console) = wait_for(&template, "\nready\n", 1, deadline).await else {
+            eprintln!(
+                "the template never reached `ready`:\n{}",
+                template.console_output().await
+            );
+            let _ = template.stop().await;
             return std::process::ExitCode::FAILURE;
-        }
-    }
-    if let Err(e) = template.launch().await {
-        eprintln!("launching the template failed — {e}");
-        return std::process::ExitCode::FAILURE;
-    }
-    let deadline = Instant::now() + Duration::from_secs(timeout);
-    let Some(console) = wait_for(&template, "\nready\n", 1, deadline).await else {
-        eprintln!(
-            "the template never reached `ready`:\n{}",
-            template.console_output().await
-        );
+        };
+        let booted = started.elapsed();
+        print!("{console}");
+        let snap_started = Instant::now();
+        let written = match template.pause().await {
+            Ok(()) => template.snapshot_with(&snapshot, true).await,
+            Err(e) => Err(e),
+        };
         let _ = template.stop().await;
-        return std::process::ExitCode::FAILURE;
-    };
-    let booted = started.elapsed();
-    print!("{console}");
-    let snap_started = Instant::now();
-    let written = match template.pause().await {
-        Ok(()) => template.snapshot_with(&snapshot, true).await,
-        Err(e) => Err(e),
-    };
-    let _ = template.stop().await;
-    if let Err(e) = written {
-        eprintln!("snapshotting the template failed — {e}");
-        return std::process::ExitCode::FAILURE;
+        if let Err(e) = written {
+            eprintln!("snapshotting the template failed — {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+        let snapped = snap_started.elapsed();
+        drop(template);
+        println!("--- template ---");
+        println!(
+            "boot to ready : {} (host view, launch to `ready`)",
+            ms(booted)
+        );
+        println!("snapshot      : {} to {}", ms(snapped), snapshot.display());
     }
-    let snapped = snap_started.elapsed();
-    drop(template);
-    println!("--- template ---");
-    println!(
-        "boot to ready : {} (host view, launch to `ready`)",
-        ms(booted)
-    );
-    println!("snapshot      : {} to {}", ms(snapped), snapshot.display());
 
     // ── The scout: what a restored guest touches answering a question ────
     let mut working_set = Vec::new();
+    let mut saved = false;
     if prefault {
+        let read = Instant::now();
+        match hv2_core::snapshot::working_set::load(&snapshot) {
+            Ok(Some(ranges)) => {
+                working_set = ranges;
+                saved = true;
+                let bytes: u64 = working_set.iter().map(|(_, len)| len).sum();
+                println!(
+                    "working set   : {:.1} MiB in {} range(s), saved with the snapshot (read in {})",
+                    mib(bytes),
+                    working_set.len(),
+                    ms(read.elapsed())
+                );
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("the saved working set is unusable — {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+    if prefault && !saved {
         let scouted = Instant::now();
         let scout = match VM::new(config(
             "infer-scout".into(),
@@ -334,6 +374,15 @@ async fn main() -> std::process::ExitCode {
             working_set.len(),
             ms(scouted.elapsed())
         );
+        // Not fatal: this run has its working set either way; the next
+        // launch from this snapshot would scout again.
+        match hv2_core::snapshot::working_set::save(&snapshot, &working_set) {
+            Ok(()) => println!(
+                "                saved to {}",
+                hv2_core::snapshot::working_set::path_for(&snapshot).display()
+            ),
+            Err(e) => eprintln!("saving the working set failed — {e}"),
+        }
     }
     let working_set = Arc::new(working_set);
 

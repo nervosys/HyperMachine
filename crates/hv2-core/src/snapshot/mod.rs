@@ -38,6 +38,7 @@ pub mod manager;
 pub mod memory;
 pub mod types;
 pub mod vcpu;
+pub mod working_set;
 
 // Re-export main types
 pub use device::{
