@@ -181,6 +181,10 @@ pub const HEADER_SIZE: usize = 44;
 #[allow(dead_code)]
 pub const MAX_PAYLOAD: usize = BUF_SIZE - HEADER_SIZE;
 
+/// The receive window every packet advertises (`buf_alloc`): one buffer.
+#[allow(dead_code)] // The agent guest reports credit only through `reply`.
+pub const CREDIT: u32 = BUF_SIZE as u32;
+
 impl Header {
     fn write_to(&self, at: usize) {
         let mut w = Writer { at };
@@ -509,6 +513,14 @@ impl Vsock {
     /// length actually written, so the host reads a short frame rather than a
     /// frame whose header promises bytes that were never sent.
     pub fn reply(&mut self, to: &Header, op: u16, payload: &[u8]) {
+        self.reply_credited(to, op, payload, self.fwd_cnt);
+    }
+
+    /// [`Self::reply`], reporting `fwd_cnt` as the bytes consumed: for a
+    /// driver that serves several connections and so counts them apart,
+    /// which the specification requires -- the device-wide count `reply`
+    /// reports is right only while there is one connection.
+    pub fn reply_credited(&mut self, to: &Header, op: u16, payload: &[u8], fwd_cnt: u32) {
         let room = BUF_SIZE - HEADER_SIZE;
         let payload = &payload[..payload.len().min(room)];
         let header = Header {
@@ -525,7 +537,7 @@ impl Vsock {
             // a host that never sees them stops sending once it believes the
             // window is full.
             buf_alloc: BUF_SIZE as u32,
-            fwd_cnt: self.fwd_cnt,
+            fwd_cnt,
         };
         // The slot this packet will occupy, and therefore the buffer that
         // belongs to it. Chosen before the header is written, because the

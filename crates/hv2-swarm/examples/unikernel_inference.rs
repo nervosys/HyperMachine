@@ -83,6 +83,9 @@ const AGENTS: [(&str, &str, &str, bool); 3] = [
 
 type Device = Arc<parking_lot::Mutex<VsockDevice>>;
 
+/// The next host port the broker opens a connection to a server from.
+static BROKER_PORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(20_000);
+
 /// One end of a vsock conversation: a VM's device and a connection on it.
 struct Link {
     device: Device,
@@ -103,12 +106,34 @@ impl Link {
         Ok(Self { device, connection })
     }
 
-    fn send(&self, payload: &[u8]) -> Result<(), String> {
-        self.device
-            .lock()
-            .send(self.connection, payload)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+    /// All of `payload`, waiting for credit as the guest returns it.
+    ///
+    /// The device takes only what the guest's receive window allows and says
+    /// how much that was; one call carries at most one window (4 KiB for the
+    /// guests here) of a larger frame, and the rest of the frame never
+    /// arrives unless it is sent again once the guest reports room.
+    async fn send(&self, payload: &[u8]) -> Result<(), String> {
+        let deadline = Instant::now() + BOUND;
+        let mut sent = 0;
+        while sent < payload.len() {
+            let took = self
+                .device
+                .lock()
+                .send(self.connection, &payload[sent..])
+                .map_err(|e| e.to_string())?;
+            sent += took;
+            if took == 0 {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "the guest granted no credit for the last {} of {} bytes",
+                        payload.len() - sent,
+                        payload.len()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        Ok(())
     }
 
     /// The next whole frame, waiting up to `bound` for it.
@@ -448,11 +473,14 @@ async fn main() -> std::process::ExitCode {
             };
             // The agent guest answers a task it does not recognise as a
             // `send` with a tool call carrying the same bytes.
-            if let Err(e) = agent.send(&frame(
-                1,
-                Kind::Task,
-                format!("{TOOL}: {question}").as_bytes(),
-            )) {
+            if let Err(e) = agent
+                .send(&frame(
+                    1,
+                    Kind::Task,
+                    format!("{TOOL}: {question}").as_bytes(),
+                ))
+                .await
+            {
                 outcome.answer = Err(format!("task: {e}"));
                 return outcome;
             }
@@ -475,7 +503,9 @@ async fn main() -> std::process::ExitCode {
             // The gate, at the moment of asking.
             let id = AgentId::new(name);
             if !swarm.holds(&id, &Capability::new(format!("tool:{TOOL}"))) {
-                let _ = agent.send(&frame(call.id, Kind::Error, b"refused: no tool:infer"));
+                let _ = agent
+                    .send(&frame(call.id, Kind::Error, b"refused: no tool:infer"))
+                    .await;
                 outcome.answer = Err("refused".into());
                 outcome.took = t0.elapsed();
                 return outcome;
@@ -488,14 +518,21 @@ async fn main() -> std::process::ExitCode {
 
             // Forwarded as the same frame, on the broker's own connection to
             // that server, under the agent's request id.
-            let link = match Link::open(fleet[index].device.clone(), 20_000 + call.id, name).await {
+            // A host port of the broker's own for every forwarded call: each
+            // agent numbers its calls from 1, so the call id alone would put
+            // two agents on one server at the same port.
+            let port = BROKER_PORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let link = match Link::open(fleet[index].device.clone(), port, name).await {
                 Ok(link) => link,
                 Err(e) => {
                     outcome.answer = Err(e);
                     return outcome;
                 }
             };
-            if let Err(e) = link.send(&frame(call.id, Kind::ToolCall, prompt.as_bytes())) {
+            if let Err(e) = link
+                .send(&frame(call.id, Kind::ToolCall, prompt.as_bytes()))
+                .await
+            {
                 outcome.answer = Err(format!("forward: {e}"));
                 return outcome;
             }
@@ -505,11 +542,15 @@ async fn main() -> std::process::ExitCode {
             match reply {
                 Some((header, body)) if header.kind == Kind::ToolResult && header.id == call.id => {
                     let answer = String::from_utf8_lossy(&body).trim().to_string();
-                    let _ = agent.send(&frame(call.id, Kind::ToolResult, answer.as_bytes()));
+                    let _ = agent
+                        .send(&frame(call.id, Kind::ToolResult, answer.as_bytes()))
+                        .await;
                     outcome.answer = Ok(answer);
                 }
                 Some((header, body)) => {
-                    let _ = agent.send(&frame(call.id, Kind::Error, b"the model failed"));
+                    let _ = agent
+                        .send(&frame(call.id, Kind::Error, b"the model failed"))
+                        .await;
                     outcome.answer = Err(format!(
                         "the server sent {:?} for {}: {}",
                         header.kind,
@@ -518,7 +559,9 @@ async fn main() -> std::process::ExitCode {
                     ));
                 }
                 None => {
-                    let _ = agent.send(&frame(call.id, Kind::Error, b"the model did not answer"));
+                    let _ = agent
+                        .send(&frame(call.id, Kind::Error, b"the model did not answer"))
+                        .await;
                     outcome.answer = Err("the server did not answer".into());
                 }
             }

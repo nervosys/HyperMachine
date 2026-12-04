@@ -67,6 +67,8 @@ use linked_list_allocator::LockedHeap;
 static HEAP: LockedHeap = LockedHeap::empty();
 
 const COM1: u16 = 0x3F8;
+/// The longest COM1 line taken as a prompt; a longer one is refused whole.
+const MAX_LINE: usize = 16 * 1024;
 const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2BAD_B002;
 
 /// Nothing above this is heap: the vsock window is at 3.25 GiB and the boot
@@ -782,6 +784,10 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
         .unwrap_or(64);
     let raw = arg(boot.cmdline, "raw") == Some("1");
     let mut runner = Runner::new(&model, 1);
+    let context = context_budget(&model, arg(boot.cmdline, "ctx"));
+    print("context  : ");
+    print_u64(context as u64);
+    print(" tokens, prompt and answer together\n");
     if let Some(hz) = hz {
         print("boot→ready: ");
         let micros = (loaded - started) as u128 * 1_000_000 / hz as u128;
@@ -824,8 +830,19 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
             }
             if poll_line(&mut line) {
                 match core::str::from_utf8(&line) {
+                    _ if line.len() > MAX_LINE => {
+                        print("refused  : a prompt over 16 KiB\n");
+                    }
                     Ok(question) if !question.trim().is_empty() => {
-                        let _ = answer(&model, &mut runner, question.trim(), limit, raw, hz);
+                        let _ = answer(
+                            &model,
+                            &mut runner,
+                            question.trim(),
+                            limit,
+                            context,
+                            raw,
+                            hz,
+                        );
                     }
                     Ok(_) => {}
                     Err(_) => print("prompt is not UTF-8\n"),
@@ -835,14 +852,14 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
             }
             if let Some(device) = device.as_mut() {
                 serve_vsock(device, &mut links, &mut |question| {
-                    answer(&model, &mut runner, question, limit, raw, hz)
+                    answer(&model, &mut runner, question, limit, context, raw, hz)
                 });
             }
         }
     }
 
     let question = arg(boot.cmdline, "prompt").unwrap_or("What is the capital of France?");
-    let _ = answer(&model, &mut runner, question, limit, raw, hz);
+    let _ = answer(&model, &mut runner, question, limit, context, raw, hz);
     print("done\n");
     halt()
 }
@@ -872,7 +889,10 @@ fn poll_line(line: &mut Vec<u8>) -> bool {
         match byte {
             b'\n' => return true,
             b'\r' => {}
-            _ if line.len() < 16 * 1024 => line.push(byte),
+            // One byte past the cap is kept, so the caller can tell a line
+            // that fit from one that did not and refuse it whole, rather
+            // than answer the first 16 KiB of a question as if it were all.
+            _ if line.len() <= MAX_LINE => line.push(byte),
             _ => {}
         }
     }
@@ -956,10 +976,32 @@ fn start_vsock() -> Option<vsock::Vsock> {
 }
 
 /// One host connection: the packet header its replies take their ports
-/// from, and the bytes received on it that are not yet a whole frame.
+/// from, the bytes received on it that are not yet a whole frame, and its
+/// credit.
+///
+/// Credit is per connection, as the specification has it: `received` is
+/// every payload byte this connection has delivered, reported to the host
+/// as `fwd_cnt` on each packet sent on it, and `reported` is the last value
+/// so reported. The host sends at most `buf_alloc - (sent - fwd_cnt)` bytes
+/// ahead, so a connection that receives without sending must say what it has
+/// consumed, or the host stops a window short of a frame larger than the
+/// window and both ends wait for ever: every prompt over 4 KiB did.
 struct Link {
     header: vsock::Header,
     inbox: Vec<u8>,
+    received: u32,
+    reported: u32,
+}
+
+impl Link {
+    fn new(header: vsock::Header) -> Self {
+        Self {
+            header,
+            inbox: Vec::new(),
+            received: 0,
+            reported: 0,
+        }
+    }
 }
 
 /// Handle one packet from the host, if one has arrived.
@@ -973,7 +1015,7 @@ struct Link {
 fn serve_vsock(
     device: &mut vsock::Vsock,
     links: &mut Vec<Link>,
-    ask: &mut dyn FnMut(&str) -> Vec<u8>,
+    ask: &mut dyn FnMut(&str) -> Result<Vec<u8>, Vec<u8>>,
 ) {
     let Some(packet) = device.recv() else {
         return;
@@ -986,34 +1028,37 @@ fn serve_vsock(
         .position(|l| l.header.src_cid == header.src_cid && l.header.src_port == header.src_port);
     match header.op {
         vsock::op::REQUEST => {
-            device.reply(&header, vsock::op::RESPONSE, &[]);
+            // A new connection, so nothing received on it yet: a credit report
+            // carrying another connection's count would read, to the host, as
+            // a peer that has consumed bytes it was never sent -- and a host
+            // that computes its window as `buf_alloc - (sent - fwd_cnt)` in
+            // unsigned arithmetic gets a window of zero, and never sends.
+            device.reply_credited(&header, vsock::op::RESPONSE, &[], 0);
             match at {
-                Some(i) => {
-                    links[i] = Link {
-                        header,
-                        inbox: Vec::new(),
-                    }
-                }
-                None => links.push(Link {
-                    header,
-                    inbox: Vec::new(),
-                }),
+                Some(i) => links[i] = Link::new(header),
+                None => links.push(Link::new(header)),
             }
         }
         vsock::op::RW => {
             let i = at.unwrap_or_else(|| {
-                links.push(Link {
-                    header,
-                    inbox: Vec::new(),
-                });
+                links.push(Link::new(header));
                 links.len() - 1
             });
-            links[i].header = header;
-            links[i].inbox.extend_from_slice(&body);
-            drain(device, &mut links[i], ask);
+            let link = &mut links[i];
+            link.header = header;
+            link.received = link.received.wrapping_add(body.len() as u32);
+            link.inbox.extend_from_slice(&body);
+            drain(device, link, ask);
+            // Half the window consumed and not yet reported: report it, so a
+            // frame larger than the window keeps arriving.
+            if link.received.wrapping_sub(link.reported) >= vsock::CREDIT / 2 {
+                device.reply_credited(&link.header, vsock::op::CREDIT_UPDATE, &[], link.received);
+                link.reported = link.received;
+            }
         }
         vsock::op::SHUTDOWN => {
-            device.reply(&header, vsock::op::RST, &[]);
+            let received = at.map_or(0, |i| links[i].received);
+            device.reply_credited(&header, vsock::op::RST, &[], received);
             if let Some(i) = at {
                 links.remove(i);
             }
@@ -1023,30 +1068,34 @@ fn serve_vsock(
                 links.remove(i);
             }
         }
-        vsock::op::CREDIT_REQUEST => device.reply(&header, vsock::op::CREDIT_UPDATE, &[]),
+        vsock::op::CREDIT_REQUEST => {
+            let received = at.map_or(0, |i| links[i].received);
+            device.reply_credited(&header, vsock::op::CREDIT_UPDATE, &[], received);
+            if let Some(i) = at {
+                links[i].reported = received;
+            }
+        }
         _ => {}
     }
 }
 
 /// Act on every whole frame `link` holds.
-fn drain(device: &mut vsock::Vsock, link: &mut Link, ask: &mut dyn FnMut(&str) -> Vec<u8>) {
+fn drain(
+    device: &mut vsock::Vsock,
+    link: &mut Link,
+    ask: &mut dyn FnMut(&str) -> Result<Vec<u8>, Vec<u8>>,
+) {
     while link.inbox.len() >= HEADER_LEN {
         let Some(frame) = Frame::decode(&link.inbox) else {
             // A kind this build does not know: there is no resynchronising,
             // since the length that says where the next frame starts is part
             // of what could not be read.
-            send(device, &link.header, 0, Kind::Error, b"unreadable frame");
+            send(device, link, 0, Kind::Error, b"unreadable frame");
             link.inbox.clear();
             return;
         };
         if frame.len as usize > MAX_FRAME {
-            send(
-                device,
-                &link.header,
-                frame.id,
-                Kind::Error,
-                b"frame too long",
-            );
+            send(device, link, frame.id, Kind::Error, b"frame too long");
             link.inbox.clear();
             return;
         }
@@ -1058,20 +1107,23 @@ fn drain(device: &mut vsock::Vsock, link: &mut Link, ask: &mut dyn FnMut(&str) -
         link.inbox.drain(..end);
         match (frame.kind, core::str::from_utf8(&body).map(str::trim)) {
             (Kind::ToolCall, Ok(question)) if !question.is_empty() => {
-                let text = ask(question);
+                let answered = ask(question);
                 print("done\n");
-                send(device, &link.header, frame.id, Kind::ToolResult, &text);
+                match answered {
+                    Ok(text) => send(device, link, frame.id, Kind::ToolResult, &text),
+                    Err(why) => send(device, link, frame.id, Kind::Error, &why),
+                }
             }
             (Kind::ToolCall, _) => send(
                 device,
-                &link.header,
+                link,
                 frame.id,
                 Kind::Error,
                 b"a prompt is non-empty UTF-8",
             ),
             _ => send(
                 device,
-                &link.header,
+                link,
                 frame.id,
                 Kind::Error,
                 b"an inference guest answers ToolCall frames only",
@@ -1081,15 +1133,16 @@ fn drain(device: &mut vsock::Vsock, link: &mut Link, ask: &mut dyn FnMut(&str) -
 }
 
 /// Write one frame on `link`, in as many packets as it takes.
-fn send(device: &mut vsock::Vsock, link: &vsock::Header, id: u32, kind: Kind, payload: &[u8]) {
+fn send(device: &mut vsock::Vsock, link: &mut Link, id: u32, kind: Kind, payload: &[u8]) {
     let mut head = [0u8; HEADER_LEN];
     Frame::new(id, kind, payload.len() as u32).encode(&mut head);
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(&head);
     out.extend_from_slice(payload);
     for chunk in out.chunks(vsock::MAX_PAYLOAD) {
-        device.reply(link, vsock::op::RW, chunk);
+        device.reply_credited(&link.header, vsock::op::RW, chunk, link.received);
     }
+    link.reported = link.received;
 }
 
 /// A received packet's payload, copied out of the receive buffer.
@@ -1109,19 +1162,39 @@ fn payload_bytes(packet: &vsock::Packet) -> Vec<u8> {
 /// report the time the prompt and the answer took; the answer is also
 /// returned. A fresh conversation each time: the runner's buffers are reused,
 /// the key/value cache is not.
+///
+/// Refused, before any forward pass, when the prompt and `limit` together are
+/// more than `context` tokens; the error is the reason, for the asker. See
+/// [`context_budget`].
 fn answer(
     model: &Model,
     runner: &mut Runner,
     question: &str,
     limit: usize,
+    context: usize,
     raw: bool,
     hz: Option<u64>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, Vec<u8>> {
     let prompt: Vec<u32> = if raw {
         model.tokenizer.encode(question)
     } else {
         chat_prompt(model, question)
     };
+    if prompt.len() + limit > context {
+        print("refused  : a prompt of ");
+        print_u64(prompt.len() as u64);
+        print(" tokens, plus ");
+        print_u64(limit as u64);
+        print(" to answer, is over the ");
+        print_u64(context as u64);
+        print("-token context\n");
+        return Err(alloc::format!(
+            "refused: a prompt of {} tokens, plus up to {limit} to answer it, is over this \
+             server's {context}-token context",
+            prompt.len()
+        )
+        .into_bytes());
+    }
     print("prompt   : ");
     print(question);
     print("\nanswer   : ");
@@ -1135,7 +1208,7 @@ fn answer(
             Ok(logits) => next = argmax(logits),
             Err(_) => {
                 print("forward pass failed\n");
-                return Vec::new();
+                return Err(b"the forward pass failed".to_vec());
             }
         }
     }
@@ -1191,7 +1264,29 @@ fn answer(
     print(" of ");
     print_u64(all);
     print(" tasks ran on the other processors\n");
-    text
+    Ok(text)
+}
+
+/// The longest conversation, prompt and answer together, this server takes.
+///
+/// Each token of context holds a key and a value for every layer
+/// (`Model::cache_bytes_per_token`; 224 KiB for Qwen3-0.6B), and nothing
+/// else bounds how many a prompt brings: without this, one prompt of a
+/// 64 KiB vsock frame -- some 16,000 tokens -- asks for 3.5 GiB of cache in a
+/// guest of 2, and an allocation that fails panics and halts the server for
+/// every agent it serves. Long before that it holds the server's processor
+/// for the half hour attention over that many positions takes.
+///
+/// `ctx=N` on the command line asks for N (2,048 if not given). The answer
+/// is the smallest of that, the context the model was trained for, and what
+/// fits in half of three quarters of the heap free now: the cache grows by
+/// doubling, so it can briefly hold twice what it uses, and the other
+/// quarter is for everything else a request allocates.
+fn context_budget(model: &Model, asked: Option<&str>) -> usize {
+    let asked = asked.and_then(|n| n.parse::<usize>().ok()).unwrap_or(2048);
+    let free = HEAP.lock().free();
+    let fits = (free / 4 * 3) / 2 / model.cache_bytes_per_token().max(1);
+    asked.min(model.shape.context).min(fits).max(1)
 }
 
 fn halt() -> ! {

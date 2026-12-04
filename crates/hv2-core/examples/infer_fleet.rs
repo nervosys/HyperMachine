@@ -35,8 +35,15 @@
 //! once and launched from many times. It must have been taken with the same
 //! `--vcpus`, `--mib` and `--vsock` as this run, because those shape the
 //! VM it is restored into. `--twice` asks every clone its question a second time
-//! over COM1: the second answer runs on memory the first already faulted in,
+//! (over vsock, on a second connection opened after the first conversation,
+//! which is what an agent arriving at a busy server does): the second answer runs on memory the first already faulted in,
 //! so the difference between the two prefill times is what faulting cost.
+//!
+//! With `--prompt TEXT`, every clone is asked TEXT instead. With
+//! `--expect-refusal`, the run passes only if every clone refuses its
+//! question -- an `Error` frame over vsock, a `refused` line over COM1 -- as
+//! a server must a prompt longer than its context; the time to the refusal is
+//! reported.
 //!
 //! With `--vsock`, every VM gets a vsock device (the same guest CID: each
 //! VM's device is its own) and each clone is asked over it, the way an agent
@@ -61,6 +68,39 @@ use std::time::{Duration, Instant};
 const GUEST_CID: u64 = 3;
 /// The port the guest is asked on; it answers on any.
 const GUEST_PORT: u32 = 5000;
+
+/// All of `data` on `conn`, waiting for credit as the guest returns it.
+///
+/// The device takes only what the guest's receive window allows (4 KiB here)
+/// and says how much that was, so a frame larger than the window goes in
+/// several calls; one call alone delivers the start of the frame and the
+/// guest waits for the rest for ever.
+async fn send_all(
+    device: &std::sync::Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>,
+    conn: hv2_core::devices::virtio_vsock::VsockConnectionId,
+    data: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
+    let mut sent = 0;
+    while sent < data.len() {
+        let took = device
+            .lock()
+            .send(conn, &data[sent..])
+            .map_err(|e| e.to_string())?;
+        sent += took;
+        if took == 0 {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the guest granted no credit for the last {} of {} bytes",
+                    data.len() - sent,
+                    data.len()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    Ok(())
+}
 
 /// One frame: header, then payload.
 fn frame(id: u32, kind: Kind, payload: &[u8]) -> Vec<u8> {
@@ -154,6 +194,8 @@ struct Clone {
     answer: String,
     /// The guest's own `prefill` and `decode` lines: its clock, its count.
     guest_times: String,
+    /// The guest's reason, when it refused the question.
+    refused: Option<String>,
     error: Option<String>,
 }
 
@@ -164,7 +206,7 @@ async fn main() -> std::process::ExitCode {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
              [--clones N] [--timeout S] [--vsock] [--prefault] [--reuse] [--twice] \
-             [--idle S] [guest cmdline...]"
+             [--idle S] [--prompt TEXT] [--expect-refusal] [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
     }
@@ -174,12 +216,22 @@ async fn main() -> std::process::ExitCode {
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
     let (mut use_vsock, mut prefault, mut twice) = (false, false, false);
     let mut reuse = false;
+    let mut prompt: Option<String> = None;
+    let mut expect_refusal = false;
     let mut idle = 0u64;
     let mut rest = &args[3..];
     loop {
         match rest {
             [flag, tail @ ..] if flag == "--prefault" => {
                 prefault = true;
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "--prompt" => {
+                prompt = Some(value.clone());
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--expect-refusal" => {
+                expect_refusal = true;
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--reuse" => {
@@ -216,10 +268,6 @@ async fn main() -> std::process::ExitCode {
             }
             _ => break,
         }
-    }
-    if twice && use_vsock {
-        eprintln!("--twice asks over COM1, so it cannot be combined with --vsock");
-        return std::process::ExitCode::from(2);
     }
     let cmdline = format!("serve=1 cpus={vcpus} {}", rest.join(" "));
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -404,7 +452,9 @@ async fn main() -> std::process::ExitCode {
             &cmdline,
         );
         let snapshot = snapshot.clone();
-        let question = QUESTIONS[i % QUESTIONS.len()];
+        let question = prompt
+            .clone()
+            .unwrap_or_else(|| QUESTIONS[i % QUESTIONS.len()].to_string());
         let working_set = working_set.clone();
         tasks.push(tokio::spawn(async move {
             let mut clone = Clone::default();
@@ -472,9 +522,13 @@ async fn main() -> std::process::ExitCode {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 clone.connected = Some(t0.elapsed());
-                let sent = device
-                    .lock()
-                    .send(conn, &frame(id, Kind::ToolCall, question.as_bytes()));
+                let sent = send_all(
+                    &device,
+                    conn,
+                    &frame(id, Kind::ToolCall, question.as_bytes()),
+                    deadline,
+                )
+                .await;
                 if let Err(e) = sent {
                     clone.error = Some(format!("send: {e}"));
                     return (clone, Some(vm));
@@ -509,6 +563,14 @@ async fn main() -> std::process::ExitCode {
                         {
                             String::from_utf8_lossy(&body).into_owned()
                         }
+                        Some((header, body))
+                            if header.kind == Kind::Error
+                                && header.id == id
+                                && body.starts_with(b"refused") =>
+                        {
+                            clone.refused = Some(String::from_utf8_lossy(&body).into_owned());
+                            String::new()
+                        }
                         Some((header, body)) => {
                             clone.error = Some(format!(
                                 "expected a ToolResult for {id}, got {:?} for {}: {}",
@@ -518,11 +580,17 @@ async fn main() -> std::process::ExitCode {
                             ));
                             String::new()
                         }
-                        None => console
-                            .lines()
-                            .find_map(|l| l.strip_prefix("answer   : "))
-                            .unwrap_or("")
-                            .to_string(),
+                        None => {
+                            clone.refused = console
+                                .lines()
+                                .find_map(|l| l.strip_prefix("refused  : "))
+                                .map(str::to_string);
+                            console
+                                .lines()
+                                .find_map(|l| l.strip_prefix("answer   : "))
+                                .unwrap_or("")
+                                .to_string()
+                        }
                     };
                     clone.guest_times = console
                         .lines()
@@ -544,9 +612,88 @@ async fn main() -> std::process::ExitCode {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
             if clone.answered.is_none() && clone.error.is_none() {
-                clone.error = Some("no answer before the timeout".into());
+                // The guest's last lines, so a hang says where it is.
+                let console = vm.console_output().await;
+                let tail: Vec<&str> = console.lines().rev().take(3).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                clone.error = Some(format!(
+                    "no answer before the timeout; the guest's console ends: {:?}",
+                    tail.iter()
+                        .map(|l| l.chars().take(100).collect::<String>())
+                        .collect::<Vec<_>>()
+                ));
             }
             if twice && clone.error.is_none() {
+                if let Some((device, _)) = &channel {
+                    // Over vsock the second ask is a second connection, made
+                    // after the first has carried a whole conversation: what
+                    // an agent arriving at a busy server does.
+                    let device = device.clone();
+                    let again_id = id + 1000;
+                    let opened = device.lock().connect(30_000 + i as u32, GUEST_PORT);
+                    let outcome = match opened {
+                        Err(e) => Err(format!("second connect: {e}")),
+                        Ok(conn) => {
+                            let mut result = Err("no second answer before the timeout".to_string());
+                            let mut sent = false;
+                            while Instant::now() < deadline {
+                                if !sent {
+                                    if device.lock().state(conn)
+                                        == Some(VsockConnectionState::Established)
+                                    {
+                                        if let Err(e) = send_all(
+                                            &device,
+                                            conn,
+                                            &frame(again_id, Kind::ToolCall, question.as_bytes()),
+                                            deadline,
+                                        )
+                                        .await
+                                        {
+                                            result = Err(format!("second send: {e}"));
+                                            break;
+                                        }
+                                        sent = true;
+                                    }
+                                } else {
+                                    let got = device.lock().peek(conn).unwrap_or_default();
+                                    if let Some((header, body)) = parse(&got) {
+                                        let refused = header.kind == Kind::Error
+                                            && body.starts_with(b"refused");
+                                        result = if header.id == again_id
+                                            && (header.kind == Kind::ToolResult
+                                                || (refused && clone.refused.is_some()))
+                                        {
+                                            Ok(())
+                                        } else {
+                                            Err(format!(
+                                                "second ask: {:?} for {}: {}",
+                                                header.kind,
+                                                header.id,
+                                                String::from_utf8_lossy(body)
+                                            ))
+                                        };
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                            }
+                            result
+                        }
+                    };
+                    match outcome {
+                        Ok(()) => {
+                            let console = vm.console_output().await;
+                            clone.guest_times = console
+                                .lines()
+                                .filter_map(|l| l.strip_prefix("prefill  : "))
+                                .map(|t| format!("prefill {t}"))
+                                .collect::<Vec<_>>()
+                                .join(" | then, on a new connection | ");
+                        }
+                        Err(e) => clone.error = Some(e),
+                    }
+                    return (clone, Some(vm));
+                }
                 // The same question on memory the first answer faulted in.
                 let again = vm.send_serial(format!("{question}\n").as_bytes()).await;
                 match again {
@@ -604,12 +751,40 @@ async fn main() -> std::process::ExitCode {
         if let Some(vm) = vm {
             vms.push(vm);
         }
-        match &clone.error {
-            Some(e) => {
+        let asked = prompt
+            .clone()
+            .unwrap_or_else(|| QUESTIONS[i % QUESTIONS.len()].to_string());
+        let asked: String = if asked.chars().count() > 48 {
+            format!(
+                "{}… ({} bytes)",
+                asked.chars().take(40).collect::<String>(),
+                asked.len()
+            )
+        } else {
+            asked
+        };
+        if clone.error.is_none() && clone.refused.is_some() != expect_refusal {
+            failed = true;
+            println!(
+                "clone {i:3}: {}",
+                if expect_refusal {
+                    "expected a refusal and got an answer"
+                } else {
+                    "refused a question it should have answered"
+                }
+            );
+        }
+        match (&clone.error, &clone.refused) {
+            (Some(e), _) => {
                 failed = true;
                 println!("clone {i:3}: FAILED — {e}");
             }
-            None => println!(
+            (None, Some(why)) => println!(
+                "clone {i:3}: restored {}, refused in {} — {asked:?} → {why}",
+                ms(clone.restored),
+                clone.answered.map_or("—".into(), ms),
+            ),
+            (None, None) => println!(
                 "clone {i:3}: restored {},{} first token {}, answered {} — {:?} → {}",
                 ms(clone.restored),
                 clone
@@ -617,14 +792,19 @@ async fn main() -> std::process::ExitCode {
                     .map_or(String::new(), |c| format!(" connected {},", ms(c))),
                 clone.first_token.map_or("—".into(), ms),
                 clone.answered.map_or("—".into(), ms),
-                QUESTIONS[i % QUESTIONS.len()],
+                asked,
                 clone.answer.trim()
             ),
         }
-        if clone.error.is_none() {
+        if clone.error.is_none() && clone.refused.is_none() {
             println!("           guest: {}", clone.guest_times);
         }
-        if i == 0 && clone.error.is_none() && !clone.answer.contains("Paris") {
+        if i == 0
+            && prompt.is_none()
+            && !expect_refusal
+            && clone.error.is_none()
+            && !clone.answer.contains("Paris")
+        {
             failed = true;
             println!("clone   0: expected an answer naming Paris");
         }
