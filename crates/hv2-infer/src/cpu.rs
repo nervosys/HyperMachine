@@ -26,9 +26,12 @@ pub struct Features {
     /// AVX-512 VNNI and VL as well: a byte multiply-accumulate in one
     /// instruction.
     pub vnni: bool,
+    /// F16C: half floats to single floats eight at a time, with the OS saving
+    /// the 256-bit state. What the key/value cache is read through.
+    pub f16c: bool,
 }
 
-/// Bit 7 says the answer is cached; bits 0-2 are the three features.
+/// Bit 7 says the answer is cached; bits 0-3 are the four features.
 static CACHED: AtomicU8 = AtomicU8::new(0);
 const KNOWN: u8 = 0x80;
 
@@ -46,7 +49,7 @@ pub fn features() -> Features {
 }
 
 fn encode(f: Features) -> u8 {
-    u8::from(f.avx2) | u8::from(f.avx512) << 1 | u8::from(f.vnni) << 2
+    u8::from(f.avx2) | u8::from(f.avx512) << 1 | u8::from(f.vnni) << 2 | u8::from(f.f16c) << 3
 }
 
 fn decode(bits: u8) -> Features {
@@ -54,6 +57,7 @@ fn decode(bits: u8) -> Features {
         avx2: bits & 1 != 0,
         avx512: bits & 2 != 0,
         vnni: bits & 4 != 0,
+        f16c: bits & 8 != 0,
     }
 }
 
@@ -85,6 +89,7 @@ fn detect() -> Features {
     let osxsave = leaf1.ecx & (1 << 27) != 0;
     let avx = leaf1.ecx & (1 << 28) != 0;
     let fma = leaf1.ecx & (1 << 12) != 0;
+    let f16c = leaf1.ecx & (1 << 29) != 0;
     if !osxsave || !avx {
         return Features::default();
     }
@@ -108,6 +113,7 @@ fn detect() -> Features {
         avx2,
         avx512,
         vnni: avx512 && avx512vl && vnni,
+        f16c,
     }
 }
 
@@ -138,5 +144,6 @@ mod tests {
                 && is_x86_feature_detected!("avx512vnni")
                 && is_x86_feature_detected!("avx512vl")
         );
+        assert_eq!(f.f16c, is_x86_feature_detected!("f16c"));
     }
 }

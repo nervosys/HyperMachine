@@ -43,7 +43,7 @@ use core::time::Duration;
 
 use crate::gguf::{Error, Gguf, Value};
 use crate::math;
-use crate::tensor::{dequant, rms_norm, silu, softmax, to_lanes, Tensor};
+use crate::tensor::{dequant, narrow, rms_norm, silu, softmax, to_lanes, widen, Tensor};
 use crate::tokenizer::Tokenizer;
 
 /// Which components of a head pair up under rotation.
@@ -404,8 +404,12 @@ impl Model {
     ///
     /// The number that decides fleet density, since it is the one thing an
     /// agent cannot share with another agent: it is that agent's conversation.
+    ///
+    /// A key and a value per layer per key/value head, each `head_dim` half
+    /// floats: 112 KiB for Qwen3-0.6B, which was 224 KiB while the cache held
+    /// single floats.
     pub fn cache_bytes_per_token(&self) -> usize {
-        self.shape.layers * self.shape.kv_heads * self.shape.head_dim * 2 * 4
+        self.shape.layers * self.shape.kv_heads * self.shape.head_dim * 2 * 2
     }
 }
 
@@ -423,9 +427,10 @@ impl Model {
 /// of them without threading the model's borrow through everything that touches
 /// it.
 pub struct Session {
-    /// `[layer][position * kv_width + i]`.
-    pub(crate) keys: Vec<Vec<f32>>,
-    pub(crate) values: Vec<Vec<f32>>,
+    /// `[layer][position * kv_width + i]`, as IEEE half floats: see
+    /// [`crate::tensor::narrow`].
+    pub(crate) keys: Vec<Vec<u16>>,
+    pub(crate) values: Vec<Vec<u16>>,
     /// How many positions the cache holds.
     pub(crate) filled: usize,
     /// Remembered rather than asked of the model, so this type needs no
@@ -511,6 +516,12 @@ pub struct Runner<'a> {
     /// every lane is at a different position in a different conversation, so
     /// there is nothing to share.
     scores: Vec<f32>,
+    /// One key/value head's keys and values for the lane being attended,
+    /// widened from the cache's half floats, position-major: read by every
+    /// query head in the head's group, so widened once for all of them. Held
+    /// here, per worker, rather than in the cache, per agent.
+    head_keys: Vec<f32>,
+    head_values: Vec<f32>,
 }
 
 impl<'a> Runner<'a> {
@@ -558,6 +569,8 @@ impl<'a> Runner<'a> {
             logits: vec![0.0; lanes * s.vocab],
             wide: vec![0.0; lanes * widest],
             scores: Vec::new(),
+            head_keys: Vec::new(),
+            head_values: Vec::new(),
         }
     }
 
@@ -695,22 +708,42 @@ impl<'a> Runner<'a> {
                 let values = &mut session.values[layer];
                 keys.truncate(*position * kv_width);
                 values.truncate(*position * kv_width);
-                keys.extend_from_slice(&self.k[b * kv_width..(b + 1) * kv_width]);
-                values.extend_from_slice(&self.v[b * kv_width..(b + 1) * kv_width]);
+                narrow(&self.k[b * kv_width..(b + 1) * kv_width], keys);
+                narrow(&self.v[b * kv_width..(b + 1) * kv_width], values);
 
                 let seen = *position + 1;
                 self.scores.resize(seen, 0.0);
                 let q_at = b * s.heads * s.head_dim;
+                let hd = s.head_dim;
+                self.head_keys.resize(seen * hd, 0.0);
+                self.head_values.resize(seen * hd, 0.0);
+                let mut widened = usize::MAX;
 
                 for head in 0..s.heads {
                     let kv_head = head / group;
+                    // Query heads of one group are consecutive, so each
+                    // key/value head is widened once per lane per layer.
+                    if kv_head != widened {
+                        for p in 0..seen {
+                            let at = p * kv_width + kv_head * hd;
+                            widen(
+                                &keys[at..at + hd],
+                                &mut self.head_keys[p * hd..(p + 1) * hd],
+                            );
+                            widen(
+                                &values[at..at + hd],
+                                &mut self.head_values[p * hd..(p + 1) * hd],
+                            );
+                        }
+                        widened = kv_head;
+                    }
                     let q = &self.q[q_at + head * s.head_dim..q_at + (head + 1) * s.head_dim];
 
                     for (p, score) in self.scores.iter_mut().enumerate() {
-                        let at = p * kv_width + kv_head * s.head_dim;
+                        let at = p * hd;
                         *score = q
                             .iter()
-                            .zip(&keys[at..at + s.head_dim])
+                            .zip(&self.head_keys[at..at + hd])
                             .map(|(a, b)| a * b)
                             .sum::<f32>()
                             * scale;
@@ -721,8 +754,8 @@ impl<'a> Runner<'a> {
                         [q_at + head * s.head_dim..q_at + (head + 1) * s.head_dim];
                     out.fill(0.0);
                     for (p, weight) in self.scores.iter().enumerate() {
-                        let at = p * kv_width + kv_head * s.head_dim;
-                        for (slot, value) in out.iter_mut().zip(&values[at..at + s.head_dim]) {
+                        let at = p * hd;
+                        for (slot, value) in out.iter_mut().zip(&self.head_values[at..at + hd]) {
                             *slot += weight * value;
                         }
                     }

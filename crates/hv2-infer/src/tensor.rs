@@ -693,6 +693,89 @@ fn dot_q8_0_scalar(row: &[u8], x: &[f32]) -> f32 {
 }
 
 /// Dequantise `bytes` into `out`.
+/// Append `src` to `dst` as IEEE half floats, rounded to nearest.
+///
+/// How a key or a value goes into a conversation's cache: half the bytes of a
+/// float, so half the memory an agent's conversation costs, and half what
+/// attention has to read. Once per token per layer, so the plain conversion.
+pub fn narrow(src: &[f32], dst: &mut Vec<u16>) {
+    dst.extend(src.iter().map(|x| half::f16::from_f32(*x).to_bits()));
+}
+
+/// Half floats to floats, `src.len() == dst.len()`.
+///
+/// How the cache is read: every position of a head, every token, so it is the
+/// one conversion that has to be wide -- sixteen at a time with AVX-512, eight
+/// with F16C, one at a time otherwise.
+///
+/// # Panics
+///
+/// If the lengths differ.
+pub fn widen(src: &[u16], dst: &mut [f32]) {
+    assert_eq!(src.len(), dst.len(), "one float per half");
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = crate::cpu::features();
+        if f.avx512 {
+            // SAFETY: AVX-512F was detected, with its register state saved.
+            unsafe { widen_sixteen(src, dst) };
+            return;
+        }
+        if f.f16c {
+            // SAFETY: F16C and the AVX state it needs were detected.
+            unsafe { widen_eight(src, dst) };
+            return;
+        }
+    }
+    widen_one(src, dst);
+}
+
+fn widen_one(src: &[u16], dst: &mut [f32]) {
+    for (out, half) in dst.iter_mut().zip(src) {
+        *out = half::f16::from_bits(*half).to_f32();
+    }
+}
+
+/// [`widen`], sixteen at a time.
+///
+/// # Safety
+///
+/// The caller must have established that AVX-512F is available, and that the
+/// slices are the same length.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn widen_sixteen(src: &[u16], dst: &mut [f32]) {
+    use core::arch::x86_64::*;
+    let whole = src.len() / 16 * 16;
+    let mut i = 0;
+    while i < whole {
+        let halves = _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i);
+        _mm512_storeu_ps(dst.as_mut_ptr().add(i), _mm512_cvtph_ps(halves));
+        i += 16;
+    }
+    widen_one(&src[whole..], &mut dst[whole..]);
+}
+
+/// [`widen`], eight at a time.
+///
+/// # Safety
+///
+/// The caller must have established that F16C and AVX are available, and
+/// that the slices are the same length.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx,f16c")]
+unsafe fn widen_eight(src: &[u16], dst: &mut [f32]) {
+    use core::arch::x86_64::*;
+    let whole = src.len() / 8 * 8;
+    let mut i = 0;
+    while i < whole {
+        let halves = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_cvtph_ps(halves));
+        i += 8;
+    }
+    widen_one(&src[whole..], &mut dst[whole..]);
+}
+
 pub fn dequant(quant: Quant, bytes: &[u8], out: &mut [f32]) {
     match quant {
         Quant::F32 => {
@@ -759,6 +842,54 @@ pub fn softmax(values: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every half float widens to the same float on every path this
+    /// processor has, tails included, and narrowing a float that is exactly
+    /// a half gives that half back.
+    #[test]
+    fn every_half_widens_alike_on_every_path() {
+        let all: Vec<u16> = (0..=u16::MAX).collect();
+        let mut reference = vec![0f32; all.len()];
+        widen_one(&all, &mut reference);
+        let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+        // Lengths that leave a tail for both wide paths.
+        for len in [all.len(), all.len() - 5, 13, 1, 0] {
+            let mut got = vec![0f32; len];
+            widen(&all[..len], &mut got);
+            for (i, (a, b)) in got.iter().zip(&reference).enumerate() {
+                assert!(same(*a, *b), "dispatched, half {i:#06x}: {a} vs {b}");
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                let f = crate::cpu::features();
+                if f.f16c {
+                    let mut eight = vec![0f32; len];
+                    // SAFETY: F16C was detected; the lengths match.
+                    unsafe { widen_eight(&all[..len], &mut eight) };
+                    for (i, (a, b)) in eight.iter().zip(&reference).enumerate() {
+                        assert!(same(*a, *b), "F16C, half {i:#06x}: {a} vs {b}");
+                    }
+                }
+                if f.avx512 {
+                    let mut sixteen = vec![0f32; len];
+                    // SAFETY: AVX-512F was detected; the lengths match.
+                    unsafe { widen_sixteen(&all[..len], &mut sixteen) };
+                    for (i, (a, b)) in sixteen.iter().zip(&reference).enumerate() {
+                        assert!(same(*a, *b), "AVX-512, half {i:#06x}: {a} vs {b}");
+                    }
+                }
+            }
+        }
+        let finite: Vec<f32> = reference.iter().copied().filter(|x| !x.is_nan()).collect();
+        let mut back = Vec::new();
+        narrow(&finite, &mut back);
+        let mut again = vec![0f32; back.len()];
+        widen(&back, &mut again);
+        assert!(finite
+            .iter()
+            .zip(&again)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
 
     /// A pool that runs every task on the caller, last first, and counts them.
     struct Backwards(core::sync::atomic::AtomicUsize);

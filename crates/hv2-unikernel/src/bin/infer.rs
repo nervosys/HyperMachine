@@ -1270,10 +1270,10 @@ fn answer(
 /// The longest conversation, prompt and answer together, this server takes.
 ///
 /// Each token of context holds a key and a value for every layer
-/// (`Model::cache_bytes_per_token`; 224 KiB for Qwen3-0.6B), and nothing
-/// else bounds how many a prompt brings: without this, one prompt of a
-/// 64 KiB vsock frame -- some 16,000 tokens -- asks for 3.5 GiB of cache in a
-/// guest of 2, and an allocation that fails panics and halts the server for
+/// (`Model::cache_bytes_per_token`; 112 KiB for Qwen3-0.6B, in half floats),
+/// and nothing else bounds how many a prompt brings: without this, one prompt
+/// of a 64 KiB vsock frame -- some 16,000 tokens -- asks for 1.75 GiB of cache
+/// in a guest of 2, and an allocation that fails panics and halts the server for
 /// every agent it serves. Long before that it holds the server's processor
 /// for the half hour attention over that many positions takes.
 ///
