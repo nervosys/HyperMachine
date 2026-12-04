@@ -27,7 +27,6 @@
 //! English prompt is made of, and a language whose words are not separated by
 //! spaces would be cut differently here than by the reference.
 
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -170,10 +169,92 @@ impl Tokenizer {
 
     /// Apply merge rules until none applies.
     ///
-    /// The lowest-ranked applicable merge, repeatedly. Not the leftmost: rank
-    /// order is what makes the result independent of where in the word the
-    /// merge happens to be, and it is what the model was trained against.
+    /// The lowest-ranked applicable merge, repeatedly; among equal ranks, the
+    /// leftmost. Not simply the leftmost: rank order is what makes the result
+    /// independent of where in the word the merge happens to be, and it is
+    /// what the model was trained against.
+    ///
+    /// In O(n log n) for a piece of n bytes, not the O(n^2) of rescanning
+    /// every pair after every merge. The difference is a guardrail as much as
+    /// a speed-up: a pre-token is a whole run of letters, so a prompt of one
+    /// 64 KiB word -- an agent's to send, and an inference server's to
+    /// tokenize before it can know the prompt is too long -- was a pass over
+    /// every pair, two allocations each, per merge: 0.7 s for 4 KiB, 3.8 s
+    /// for 8 KiB, 19.1 s for 16 KiB (release build), so about eight minutes
+    /// of a server's only processor, which every other agent waited out.
+    ///
+    /// Each symbol keeps the index of the byte it starts at, and the symbols
+    /// form a linked list in that order. Candidate pairs wait in a min-heap
+    /// ordered by (rank, left index), which is (rank, position) because the
+    /// list never reorders. A merge only lengthens its left symbol and removes
+    /// its right one, so an entry is still the pair it was pushed as exactly
+    /// when both symbols are alive, adjacent, and as long as they were then;
+    /// any other entry is stale and skipped.
     fn merge(&self, symbols: &mut Vec<String>) {
+        use alloc::collections::BinaryHeap;
+        use core::cmp::Reverse;
+
+        let n = symbols.len();
+        if n < 2 {
+            return;
+        }
+        const NONE: usize = usize::MAX;
+        let mut parts: Vec<Option<String>> =
+            core::mem::take(symbols).into_iter().map(Some).collect();
+        let mut next: Vec<usize> = (1..=n).map(|i| if i == n { NONE } else { i }).collect();
+        let mut prev: Vec<usize> = (0..n).map(|i| if i == 0 { NONE } else { i - 1 }).collect();
+        // Reverse((rank, left, left length, right, right length)).
+        let mut heap: BinaryHeap<Reverse<(u32, usize, usize, usize, usize)>> = BinaryHeap::new();
+
+        let rank_of =
+            |parts: &[Option<String>], left: usize, right: usize| -> Option<(u32, usize, usize)> {
+                let (a, b) = (parts[left].as_ref()?, parts[right].as_ref()?);
+                let rank = *self.merges.get(&(a.clone(), b.clone()))?;
+                Some((rank, a.len(), b.len()))
+            };
+        let push =
+            |heap: &mut BinaryHeap<_>, parts: &[Option<String>], left: usize, right: usize| {
+                if left != NONE && right != NONE {
+                    if let Some((rank, left_len, right_len)) = rank_of(parts, left, right) {
+                        heap.push(Reverse((rank, left, left_len, right, right_len)));
+                    }
+                }
+            };
+
+        for i in 0..n - 1 {
+            push(&mut heap, &parts, i, i + 1);
+        }
+        while let Some(Reverse((_, left, left_len, right, right_len))) = heap.pop() {
+            let current = next[left] == right
+                && parts[left].as_ref().is_some_and(|s| s.len() == left_len)
+                && parts[right].as_ref().is_some_and(|s| s.len() == right_len);
+            if !current {
+                continue;
+            }
+            let absorbed = parts[right].take().expect("checked alive");
+            parts[left]
+                .as_mut()
+                .expect("checked alive")
+                .push_str(&absorbed);
+            next[left] = next[right];
+            if next[left] != NONE {
+                prev[next[left]] = left;
+            }
+            push(&mut heap, &parts, prev[left], left);
+            push(&mut heap, &parts, left, next[left]);
+        }
+
+        let mut at = 0;
+        while at != NONE {
+            symbols.push(parts[at].take().expect("on the list, so alive"));
+            at = next[at];
+        }
+    }
+
+    /// The merge loop as it was, rescanning every pair after every merge:
+    /// the reference [`Self::merge`] must agree with.
+    #[cfg(test)]
+    fn merge_by_rescanning(&self, symbols: &mut Vec<String>) {
         loop {
             let mut best: Option<(usize, u32)> = None;
             for i in 0..symbols.len().saturating_sub(1) {
@@ -185,7 +266,7 @@ impl Tokenizer {
                 }
             }
             let Some((at, _)) = best else { return };
-            let joined = format!("{}{}", symbols[at], symbols[at + 1]);
+            let joined = alloc::format!("{}{}", symbols[at], symbols[at + 1]);
             symbols[at] = joined;
             symbols.remove(at + 1);
         }
@@ -396,6 +477,68 @@ fn contraction(chars: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tokenizer over single-letter symbols with rules that overlap,
+    /// chain and tie, which is where a merge order can go wrong.
+    fn letters() -> Tokenizer {
+        let rules = [
+            "a a", "b c", "a b", "aa a", "c c", "b a", "ab c", "aa aa", "cc c", "ba a", "abc a",
+            "c a", "aaa a", "bc bc", "a c",
+        ];
+        let rules: Vec<String> = rules.iter().map(|r| r.to_string()).collect();
+        Tokenizer::new(&[], &rules)
+    }
+
+    /// The heap merge gives exactly what rescanning gives, on every string
+    /// of a few thousand random ones over an alphabet the rules overlap on.
+    #[test]
+    fn the_heap_merge_agrees_with_rescanning() {
+        let tokenizer = letters();
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut merged = 0;
+        for case in 0..4000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state % 40) as usize;
+            let mut word = Vec::with_capacity(len);
+            let mut x = state;
+            for _ in 0..len {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                word.push(["a", "b", "c"][(x >> 33) as usize % 3].to_string());
+            }
+            let mut fast = word.clone();
+            let mut slow = word.clone();
+            tokenizer.merge(&mut fast);
+            tokenizer.merge_by_rescanning(&mut slow);
+            assert_eq!(fast, slow, "case {case}: {word:?}");
+            if fast.len() + 2 <= word.len() {
+                merged += 1;
+            }
+        }
+        // Not vacuous: most cases took at least two merges.
+        assert!(merged > 3000, "only {merged} of 4000 cases merged twice");
+    }
+
+    /// One 64 KiB word -- the most a vsock frame carries -- merges in well
+    /// under a second; rescanning it took minutes.
+    #[test]
+    fn a_64_kib_word_merges_quickly() {
+        let tokenizer = letters();
+        for letter in ["a", "b", "c"] {
+            let mut word: Vec<String> = (0..64 * 1024).map(|_| letter.to_string()).collect();
+            let started = std::time::Instant::now();
+            tokenizer.merge(&mut word);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "{letter}: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(word.concat().len(), 64 * 1024, "no byte lost or gained");
+        }
+    }
 
     #[test]
     fn the_byte_table_is_a_bijection() {
