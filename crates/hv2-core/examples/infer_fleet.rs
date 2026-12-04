@@ -13,7 +13,7 @@
 //! ```text
 //! cargo run --release -p hv2-core --example infer_fleet -- \
 //!     <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-//!     [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [--idle S] \
+//!     [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [--layered] [--idle S] \
 //!     [n=<tokens>]
 //! ```
 //!
@@ -38,6 +38,12 @@
 //! (over vsock, on a second connection opened after the first conversation,
 //! which is what an agent arriving at a busy server does): the second answer runs on memory the first already faulted in,
 //! so the difference between the two prefill times is what faulting cost.
+//!
+//! With `--layered` (COM1 only), every clone that answered is parked and woken:
+//! paused, written as a layered snapshot -- only the pages it wrote since its
+//! restore, over the template's image and the model file the template names --
+//! stopped, restored from that snapshot into a new VM, and asked again. What an
+//! idle agent among thousands costs on disk, and how fast it comes back.
 //!
 //! With `--prompt TEXT`, every clone is asked TEXT instead. With
 //! `--expect-refusal`, the run passes only if every clone refuses its
@@ -170,6 +176,60 @@ fn config(
 }
 
 /// Wait until the console holds `marker` `count` times, or `deadline`.
+/// Pause `vm`, write it to `layer` as a layered snapshot, restore that into a
+/// new VM made from `cfg`, and ask it `question` over COM1. Returns a line
+/// saying what each step took and what the woken guest answered, and the new
+/// VM; `vm` is left paused for the caller to stop.
+async fn park_and_wake(
+    vm: &VM,
+    cfg: VMConfig,
+    layer: &Path,
+    question: &str,
+    deadline: Instant,
+) -> Result<(String, Arc<VM>), String> {
+    let t = Instant::now();
+    vm.pause().await.map_err(|e| format!("pause: {e}"))?;
+    vm.snapshot_layered(layer)
+        .await
+        .map_err(|e| format!("layered snapshot: {e}"))?;
+    let parked = t.elapsed();
+    let size = std::fs::metadata(layer).map(|m| m.len()).unwrap_or(0);
+    let woken = Arc::new(VM::new(cfg).map_err(|e| format!("VM::new: {e}"))?);
+    let t = Instant::now();
+    woken
+        .launch_from_snapshot(layer, ClockOnRestore::Continue)
+        .await
+        .map_err(|e| format!("restore from the layer: {e}"))?;
+    let restored = t.elapsed();
+    let before = woken.console_output().await.matches("\ndone\n").count();
+    let t = Instant::now();
+    woken
+        .send_serial(format!("{question}\n").as_bytes())
+        .await
+        .map_err(|e| format!("asking the woken guest: {e}"))?;
+    let console = wait_for(&woken, "\ndone\n", before + 1, deadline)
+        .await
+        .ok_or("the woken guest did not answer before the timeout")?;
+    let answered = t.elapsed();
+    let answer = console
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("answer   : "))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok((
+        format!(
+            "parked in {} ({:.1} MiB on disk), woken in {}, answered in {} → {answer}",
+            ms(parked),
+            size as f64 / (1024.0 * 1024.0),
+            ms(restored),
+            ms(answered)
+        ),
+        woken,
+    ))
+}
+
 async fn wait_for(vm: &VM, marker: &str, count: usize, deadline: Instant) -> Option<String> {
     while Instant::now() < deadline {
         let console = vm.console_output().await;
@@ -196,6 +256,8 @@ struct Clone {
     guest_times: String,
     /// The guest's reason, when it refused the question.
     refused: Option<String>,
+    /// `--layered`: what parking and waking the clone took, and its answer.
+    layered: Option<String>,
     error: Option<String>,
 }
 
@@ -205,7 +267,7 @@ async fn main() -> std::process::ExitCode {
     if args.len() < 3 {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-             [--clones N] [--timeout S] [--vsock] [--prefault] [--reuse] [--twice] \
+             [--clones N] [--timeout S] [--vsock] [--prefault] [--reuse] [--twice] [--layered] \
              [--idle S] [--prompt TEXT] [--expect-refusal] [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
@@ -215,6 +277,7 @@ async fn main() -> std::process::ExitCode {
     let dir = PathBuf::from(&args[2]);
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
     let (mut use_vsock, mut prefault, mut twice) = (false, false, false);
+    let mut layered = false;
     let mut reuse = false;
     let mut prompt: Option<String> = None;
     let mut expect_refusal = false;
@@ -240,6 +303,10 @@ async fn main() -> std::process::ExitCode {
             }
             [flag, tail @ ..] if flag == "--twice" => {
                 twice = true;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--layered" => {
+                layered = true;
                 rest = tail;
             }
             [flag, value, tail @ ..] if flag == "--idle" => {
@@ -268,6 +335,10 @@ async fn main() -> std::process::ExitCode {
             }
             _ => break,
         }
+    }
+    if layered && use_vsock {
+        eprintln!("--layered is COM1 only: a vsock connection does not survive a snapshot");
+        return std::process::ExitCode::FAILURE;
     }
     let cmdline = format!("serve=1 cpus={vcpus} {}", rest.join(" "));
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -456,6 +527,15 @@ async fn main() -> std::process::ExitCode {
             .clone()
             .unwrap_or_else(|| QUESTIONS[i % QUESTIONS.len()].to_string());
         let working_set = working_set.clone();
+        let woken_cfg = config(
+            format!("infer-woken-{i}"),
+            &guest,
+            &model,
+            vcpus,
+            mib_ram,
+            &cmdline,
+        );
+        let layer = dir.join(format!("clone-{i}.layer"));
         tasks.push(tokio::spawn(async move {
             let mut clone = Clone::default();
             let mut t0 = Instant::now();
@@ -622,6 +702,19 @@ async fn main() -> std::process::ExitCode {
                         .map(|l| l.chars().take(100).collect::<String>())
                         .collect::<Vec<_>>()
                 ));
+            }
+            if layered && clone.error.is_none() && clone.refused.is_none() {
+                match park_and_wake(&vm, woken_cfg, &layer, &question, deadline).await {
+                    Ok((report, woken)) => {
+                        clone.layered = Some(report);
+                        let _ = vm.stop().await;
+                        return (clone, Some(woken));
+                    }
+                    Err(e) => {
+                        clone.error = Some(e);
+                        return (clone, Some(vm));
+                    }
+                }
             }
             if twice && clone.error.is_none() {
                 if let Some((device, _)) = &channel {
@@ -798,6 +891,9 @@ async fn main() -> std::process::ExitCode {
         }
         if clone.error.is_none() && clone.refused.is_none() {
             println!("           guest: {}", clone.guest_times);
+        }
+        if let Some(report) = &clone.layered {
+            println!("           layered: {report}");
         }
         if i == 0
             && prompt.is_none()
