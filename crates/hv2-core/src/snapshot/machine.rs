@@ -31,7 +31,9 @@ pub struct MachineState {
     /// The paravirtual clock's value, in nanoseconds, when captured.
     pub clock_ns: Option<u64>,
     /// Devices that save their own state, by name (`Device::export_state`):
-    /// the serial port on a backend that emulates its interrupt controller.
+    /// the serial port and the other devices this process emulates, on every
+    /// backend. Empty in a KVM snapshot written before they were saved there,
+    /// which restores as it did then: those devices reset.
     #[serde(default)]
     pub devices: Vec<(String, Vec<u8>)>,
 }

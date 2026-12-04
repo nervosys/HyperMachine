@@ -1975,7 +1975,16 @@ impl VM {
         let machine = if self.pit.lock().is_some() {
             Some(self.save_userspace_machine().await)
         } else {
-            self.backend.save_machine().await?
+            // The backend's interrupt controllers and timer, plus the devices
+            // this process emulates on every backend. Without them a restored
+            // VM's UART comes back with every register reset -- its receive
+            // interrupt off, so a guest that restores halted, waiting for
+            // input, is never woken by any.
+            let mut machine = self.backend.save_machine().await?;
+            if let Some(machine) = machine.as_mut() {
+                machine.devices = self.save_self_saving_devices().await;
+            }
+            machine
         };
         let header = snapshot_file::Header {
             vm_name: self.config.name.clone(),
@@ -2245,6 +2254,7 @@ impl VM {
                 self.restore_userspace_machine(machine).await?;
             } else {
                 self.backend.restore_machine(machine, keep_clock).await?;
+                self.restore_self_saving_devices(machine).await?;
             }
         }
 
@@ -2643,16 +2653,7 @@ impl VM {
             Some(pit) => pit.read().await.export_state(),
             None => Vec::new(),
         };
-        // The serial port, and on several vCPUs the I/O APIC, the PM1 block and
-        // the PM timer the guest calibrates its local APIC timer against.
-        let mut saved = Vec::new();
-        for name in ["COM1", "IOAPIC", "ACPI PM", "ACPI PM timer"] {
-            if let Some(device) = self.devices.get_device(name).await {
-                if let Some(bytes) = device.read().await.export_state() {
-                    saved.push((name.to_string(), bytes));
-                }
-            }
-        }
+        let saved = self.save_self_saving_devices().await;
         crate::snapshot::machine::MachineState {
             backend: USERSPACE_MACHINE.to_string(),
             pic_master: self.pic.export_state(),
@@ -2678,6 +2679,36 @@ impl VM {
         })?;
         self.pic.import_state(&machine.pic_master)?;
         pit.read().await.import_state(&machine.pit)?;
+        self.restore_self_saving_devices(machine).await
+    }
+
+    /// The emulated devices that save their own state (`Device::export_state`)
+    /// on every backend: the serial port, and on several vCPUs the I/O APIC,
+    /// the PM1 block and the PM timer the guest calibrates its local APIC
+    /// timer against. Each is in this process whatever the backend, so its
+    /// registers are nowhere else a snapshot could find them.
+    async fn save_self_saving_devices(&self) -> Vec<(String, Vec<u8>)> {
+        let mut saved = Vec::new();
+        for name in ["COM1", "IOAPIC", "ACPI PM", "ACPI PM timer"] {
+            if let Some(device) = self.devices.get_device(name).await {
+                if let Some(bytes) = device.read().await.export_state() {
+                    saved.push((name.to_string(), bytes));
+                }
+            }
+        }
+        saved
+    }
+
+    /// The inverse of [`Self::save_self_saving_devices`]. A device the
+    /// snapshot names and this VM lacks is skipped, as it always was.
+    ///
+    /// # Errors
+    ///
+    /// A device's saved bytes are malformed.
+    async fn restore_self_saving_devices(
+        &self,
+        machine: &crate::snapshot::machine::MachineState,
+    ) -> Result<()> {
         for (name, bytes) in &machine.devices {
             if let Some(device) = self.devices.get_device(name).await {
                 device.read().await.import_state(bytes)?;
