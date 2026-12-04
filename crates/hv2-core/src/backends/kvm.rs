@@ -1480,6 +1480,38 @@ unsafe fn map_guest_ram(size: usize) -> std::io::Result<*mut u8> {
     Ok(base as *mut u8)
 }
 
+/// Ask for 2 MiB pages on a file-backed span of guest RAM: a memory image a
+/// restore maps over it.
+///
+/// With the advice, the kernel reads the file into the page cache in 2 MiB
+/// folios and maps them with one entry each, and KVM follows with 2 MiB
+/// mappings of its own. Without it, every 4 KiB page of the image is its own
+/// page-cache folio, its own host mapping and its own KVM fault. Measured on
+/// a restored inference guest (Qwen3-0.6B, a 2 GiB image): 157,003 KVM 4 KiB
+/// mappings became 322 of 2 MiB and 2,154 of 4 KiB. Its first answer stopped
+/// paying for its first touch of the weights -- prefill median 3.15 s to
+/// 1.84 s, the same as its second answer -- and prefaulting its working set
+/// fell from ~190 ms to ~5 ms.
+///
+/// Sharing is unchanged. A guest's write to a page mapped this way splits
+/// the 2 MiB mapping and copies only the 4 KiB written (copy-on-write of a
+/// private file mapping), so a clone still costs only what it writes: 8.2
+/// MiB each, with or without the advice.
+///
+/// Best-effort, like [`map_guest_ram`]'s: with THP set to `never`, or a
+/// filesystem whose page cache has no large folios, the image stays on 4 KiB
+/// pages and behaves as before.
+fn advise_huge_pages(at: *mut u8, len: usize, what: &str) {
+    // SAFETY: `at..at + len` is a live mapping this backend owns; `madvise`
+    // neither unmaps nor resizes it.
+    if unsafe { libc::madvise(at as *mut libc::c_void, len, libc::MADV_HUGEPAGE) } != 0 {
+        tracing::debug!(
+            "{what} stays on 4 KiB pages: MADV_HUGEPAGE: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 impl KvmVm {
     /// Create a new KVM VM
     fn new(kvm_fd: RawFd, vcpu_count: u32, memory_size: u64, run_mmap_size: usize) -> Result<Self> {
@@ -1779,6 +1811,7 @@ impl KvmVm {
                 std::io::Error::last_os_error()
             )));
         }
+        advise_huge_pages(ptr.as_ptr(), self.memory_size as usize, "the memory image");
         // The image replaced all of RAM, module mappings included.
         self.file_backed
             .lock()
@@ -4085,6 +4118,64 @@ mod tests {
         assert!(
             ram[0x20_0000..0x20_2000].iter().all(|b| *b == 0),
             "a reset gives zeros, not the file back"
+        );
+    }
+
+    /// A memory image mapped over guest RAM is advised onto 2 MiB pages:
+    /// the restored guest's mapping carries `hg` in its `VmFlags`.
+    #[tokio::test]
+    async fn a_memory_image_is_mapped_for_huge_pages() {
+        use std::io::Write;
+        let Ok(backend) = KvmBackend::new() else {
+            eprintln!("KVM not available — skipping");
+            return;
+        };
+        let size = 8 * 1024 * 1024u64;
+        if backend.create_vm(1, size).await.is_err() {
+            eprintln!("KVM VM creation unavailable (check /dev/kvm permissions) — skipping");
+            return;
+        }
+        let thp = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+            .unwrap_or_default();
+        if thp.contains("[never]") || thp.is_empty() {
+            eprintln!("THP is off on this host — skipping");
+            return;
+        }
+        let vm = backend
+            .vm
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .expect("the VM was just created");
+        let mut file = tempfile::tempfile().expect("a temporary file");
+        file.write_all(&vec![0x5Au8; size as usize])
+            .expect("write it");
+        vm.map_guest_memory_file(&file).unwrap();
+
+        let host = backend.guest_memory_host_addr().expect("KVM owns this RAM") as usize;
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("smaps");
+        let mut in_mapping = false;
+        let mut flags = None;
+        for line in smaps.lines() {
+            if let Some((range, _)) = line.split_once(' ') {
+                if let Some((start, _)) = range.split_once('-') {
+                    if let Ok(start) = usize::from_str_radix(start, 16) {
+                        in_mapping = start == host;
+                        continue;
+                    }
+                }
+            }
+            if in_mapping {
+                if let Some(rest) = line.strip_prefix("VmFlags:") {
+                    flags = Some(rest.to_string());
+                    break;
+                }
+            }
+        }
+        let flags = flags.expect("the guest RAM mapping is in smaps");
+        assert!(
+            flags.split_whitespace().any(|f| f == "hg"),
+            "the image mapping is not advised onto huge pages: VmFlags{flags}"
         );
     }
 
