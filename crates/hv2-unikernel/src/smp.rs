@@ -19,10 +19,18 @@
 //! Once started, a processor spins in [`Pool::worker`] until it sees a new
 //! job, takes task indices from it until they run out, and goes back to
 //! spinning. The first processor takes tasks too, then waits for the stragglers.
-//! Spinning, not halting, because a token is about 200 jobs and waking a
-//! halted processor costs an IPI and a VM entry each time: an inference guest
-//! owns the processors it is given, and a host that wants them back should give
-//! it fewer.
+//!
+//! Spinning while there is work, halting when there is not. A token is about
+//! 200 jobs, back to back, and waking a halted processor for each would cost
+//! an IPI and a VM entry every time -- so a worker keeps spinning for
+//! [`set_spin`]'s window after its last job. Past that the guest is idle (a
+//! server between questions), and a spinning idle guest burns a host core per
+//! processor for nothing, which is what decides how many can share a host.
+//! So it halts, having said so in [`SLEEPING`], and the next job's publisher
+//! sends [`WAKE_VECTOR`] to every other processor if any is asleep. Saying so
+//! and then looking for work, against publishing work and then looking for
+//! sleepers, is the usual pair of sequentially consistent operations: one of
+//! the two sides always sees the other.
 //!
 //! A job is published as a generation number and a next-task index packed in
 //! one word. A worker claims a task by compare-and-swap on that exact word, so
@@ -32,7 +40,7 @@
 //! job's closure.
 
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Where the trampoline is copied: below the Multiboot information (0x9000),
 /// above everything the loader and the BIOS area use.
@@ -69,7 +77,7 @@ hv2_trampoline_start:
     mov eax, cr0
     or eax, 1
     mov cr0, eax
-    ljmp 0x08, 0x8040
+    ljmp 0x18, 0x8040
 
     .code32
     .org 0x40
@@ -89,7 +97,7 @@ hv2_trampoline_start:
     mov eax, cr0
     or eax, 1 << 31
     mov cr0, eax
-    ljmp 0x18, 0x80A0
+    ljmp 0x08, 0x80A0
 
     .code64
     .org 0xA0
@@ -106,11 +114,16 @@ hv2_trampoline_start:
     hlt
     jmp 1b
 
+    // The 64-bit code segment is 0x08 because it is in `boot.rs`'s GDT, and
+    // every IDT gate names 0x08: a started processor stays on this table, so
+    // with any other selector its first interrupt or fault would run 64-bit
+    // code as 32-bit code and triple-fault. Nothing showed that until a
+    // worker first took an interrupt (the wake IPI).
     .org 0x100
     .quad 0                                 // null
-    .quad 0x00CF9A000000FFFF                // 0x08: 32-bit code
+    .quad 0x00AF9A000000FFFF                // 0x08: 64-bit code
     .quad 0x00CF92000000FFFF                // 0x10: 32-bit data
-    .quad 0x00AF9A000000FFFF                // 0x18: 64-bit code
+    .quad 0x00CF9A000000FFFF                // 0x18: 32-bit code
     .org 0x120
     .word 4 * 8 - 1
     .long 0x8100
@@ -167,6 +180,34 @@ fn rdtsc() -> u64 {
 /// Processors that have reached Rust, the first included.
 static ONLINE: AtomicU32 = AtomicU32::new(1);
 
+/// The vector that wakes a halted worker. Its gate must be in the IDT before
+/// any processor is started; all it does is end the interrupt.
+pub const WAKE_VECTOR: u8 = 0x30;
+
+/// Workers halted, or about to halt, for want of work.
+static SLEEPING: AtomicU32 = AtomicU32::new(0);
+
+/// TSC cycles a worker spins after its last job before it halts.
+static SPIN_CYCLES: AtomicU64 = AtomicU64::new(5_000_000);
+
+/// How long a worker spins for work before halting, in TSC cycles. About a
+/// millisecond is far longer than any gap between one token's jobs and far
+/// shorter than any wait for a question.
+pub fn set_spin(cycles: u64) {
+    SPIN_CYCLES.store(cycles.max(1), Ordering::Relaxed);
+}
+
+/// Wake every halted worker, if there are any. Called after publishing
+/// whatever they should wake up to find.
+fn wake_sleepers() {
+    fence(Ordering::SeqCst);
+    if SLEEPING.load(Ordering::SeqCst) != 0 {
+        // All but this processor, fixed delivery, level assert (which the
+        // SDM requires of every mode but INIT de-assert).
+        send_ipi(0, 0x000C_4000 | u32::from(WAKE_VECTOR));
+    }
+}
+
 /// The most processors this starts, the first included.
 pub const MAX_CPUS: usize = 64;
 
@@ -200,6 +241,8 @@ pub fn stack_guards() -> impl Iterator<Item = u64> {
 pub unsafe fn switch_all(cr3: u64, online: u32) {
     crate::paging::load(cr3);
     TABLES.store(cr3, Ordering::Release);
+    // A worker started early may have been idle long enough to halt.
+    wake_sleepers();
     while ADOPTED.load(Ordering::Acquire) + 1 < online {
         core::hint::spin_loop();
     }
@@ -262,8 +305,27 @@ pub unsafe fn start_others(limit: u32, patience: u64, entry: extern "C" fn() -> 
 }
 
 /// Called first thing by each started processor: it is online.
+///
+/// Its local APIC is software-enabled here. A processor comes out of
+/// INIT/SIPI with it disabled, and a disabled APIC discards fixed interrupts
+/// -- so a worker that halted could never be woken, and the first processor
+/// would quietly run every task itself.
 pub fn arrived() -> u32 {
+    apic_write(APIC_SPURIOUS, 0x1FF);
     ONLINE.fetch_add(1, Ordering::AcqRel)
+}
+
+/// Tasks run so far: by any processor, and by the started ones alone. The
+/// share is the evidence that a job was spread rather than run by one.
+static TASKS_RUN: AtomicU64 = AtomicU64::new(0);
+static TASKS_BY_WORKERS: AtomicU64 = AtomicU64::new(0);
+
+/// (all tasks run, tasks run by started processors), since boot.
+pub fn task_counts() -> (u64, u64) {
+    (
+        TASKS_RUN.load(Ordering::Relaxed),
+        TASKS_BY_WORKERS.load(Ordering::Relaxed),
+    )
 }
 
 /// A spinning pool over every started processor.
@@ -289,8 +351,9 @@ impl Pool {
     }
 
     /// Claim and run tasks of the job published as `generation` until there
-    /// are none left. Returns whether any were run.
-    fn help(&self, generation: u32) -> bool {
+    /// are none left; `worker` says which kind of processor is asking.
+    /// Returns whether any were run.
+    fn help(&self, generation: u32, worker: bool) -> bool {
         let mut ran = false;
         loop {
             let word = self.claim.load(Ordering::Acquire);
@@ -318,20 +381,27 @@ impl Pool {
             // task to finish before the closure they point at can go away.
             let task: &(dyn Fn(usize) + Sync) = unsafe { core::mem::transmute(words) };
             task(index);
+            TASKS_RUN.fetch_add(1, Ordering::Relaxed);
+            if worker {
+                TASKS_BY_WORKERS.fetch_add(1, Ordering::Relaxed);
+            }
             self.done.fetch_add(1, Ordering::AcqRel);
             ran = true;
         }
     }
 
-    /// What every started processor runs, forever.
+    /// What every started processor runs, forever: work while there is
+    /// work, then spin for [`set_spin`]'s window, then halt until woken.
     pub fn worker(&self) -> ! {
         let mut seen = 0u32;
         let mut tables = 0u64;
+        let mut idle_since = rdtsc();
         loop {
             let generation = (self.claim.load(Ordering::Acquire) >> 32) as u32;
             if generation != seen {
-                self.help(generation);
+                self.help(generation, true);
                 seen = generation;
+                idle_since = rdtsc();
             }
             let wanted = TABLES.load(Ordering::Acquire);
             if wanted != tables {
@@ -339,6 +409,26 @@ impl Pool {
                 unsafe { crate::paging::load(wanted) };
                 tables = wanted;
                 ADOPTED.fetch_add(1, Ordering::AcqRel);
+                idle_since = rdtsc();
+            }
+            if rdtsc().wrapping_sub(idle_since) > SPIN_CYCLES.load(Ordering::Relaxed) {
+                // Say so, then look: a job published before this is seen
+                // below, and one published after it sees a sleeper and sends
+                // the wake IPI.
+                SLEEPING.fetch_add(1, Ordering::SeqCst);
+                let unchanged = (self.claim.load(Ordering::SeqCst) >> 32) as u32 == seen
+                    && TABLES.load(Ordering::SeqCst) == tables;
+                if unchanged {
+                    // SAFETY: interrupts are off everywhere else on this
+                    // processor; they are taken only at this `hlt`, and the
+                    // only one sent here is the wake vector, whose gate was
+                    // installed before this processor was started. Not
+                    // `nostack`: the interrupt frame goes below the stack
+                    // pointer.
+                    unsafe { asm!("sti", "hlt", "cli", options(nomem)) };
+                }
+                SLEEPING.fetch_sub(1, Ordering::SeqCst);
+                idle_since = rdtsc();
             }
             core::hint::spin_loop();
         }
@@ -366,7 +456,8 @@ impl hv2_infer::Workers for Pool {
         self.task[1].store(words[1], Ordering::Relaxed);
         self.claim
             .store(u64::from(generation) << 32, Ordering::Release);
-        self.help(generation);
+        wake_sleepers();
+        self.help(generation, false);
         while self.done.load(Ordering::Acquire) < count {
             core::hint::spin_loop();
         }

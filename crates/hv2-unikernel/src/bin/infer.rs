@@ -16,7 +16,10 @@
 //! then answers each line it reads from COM1 as a prompt, ending each answer
 //! with `done`. If the host attached a vsock device it also answers there:
 //! an `hv2_agent_proto` `ToolCall` frame whose payload is a prompt gets a
-//! `ToolResult` with the same id whose payload is the answer. That is the point to snapshot it: every VM restored from
+//! `ToolResult` with the same id whose payload is the answer. Between questions
+//! it halts -- every processor, the first until COM1 or vsock interrupts,
+//! the others until the first has work for them -- so an idle server costs
+//! the host no CPU. That is the point to snapshot it: every VM restored from
 //! there starts with the model loaded and its processors up.
 //! `cpus=<n>` says how many processors to start (each gets up to a second to
 //! answer); without it the guest probes, giving each 20 ms, and uses every
@@ -300,9 +303,64 @@ global_asm!(
     "#
 );
 
+// The interrupts that return. Each only ends itself: the work they announce
+// is found by the loop they woke, so none of them touches anything but the
+// device it acknowledges. No vector registers, and no stack beyond the frame
+// and what they push (the target has no red zone).
+global_asm!(
+    r#"
+    .section .text
+    .global infer_stray
+    infer_stray:
+        iretq
+    .global infer_wake
+    infer_wake:
+        push rax
+        mov rax, 0xFEE000B0
+        mov dword ptr [rax], 0
+        pop rax
+        iretq
+    .global infer_com1_irq
+    infer_com1_irq:
+        push rax
+        mov al, 0x20
+        out 0x20, al
+        pop rax
+        iretq
+    .global infer_vsock_irq
+    infer_vsock_irq:
+        push rax
+        push rdx
+        mov rdx, 0xD0000000
+        mov eax, dword ptr [rdx + 0x60]
+        mov dword ptr [rdx + 0x64], eax
+        mov al, 0x20
+        out 0x20, al
+        pop rdx
+        pop rax
+        iretq
+    "#
+);
+
 extern "C" {
     static infer_fault_table: [u64; 32];
+    /// Any vector nothing else claims (the APIC's spurious 0xFF among
+    /// them): returns, and ends nothing.
+    fn infer_stray();
+    /// [`smp::WAKE_VECTOR`]: ends itself at the local APIC.
+    fn infer_wake();
+    /// COM1's receive interrupt: a pulse, so ending it at the PIC is all.
+    fn infer_com1_irq();
+    /// The vsock device's: a level, so the device is acknowledged first
+    /// (`InterruptStatus` read, written to `InterruptACK`), then the PIC.
+    fn infer_vsock_irq();
 }
+
+/// Where the master PIC's lines are moved to, out of the exception vectors.
+const PIC_VECTOR_BASE: u8 = 0x20;
+/// COM1's line, and the line `VM::attach_vsock` gives the vsock device.
+const COM1_IRQ: u8 = 4;
+const VSOCK_IRQ: u8 = 5;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -316,7 +374,7 @@ struct Gate {
     reserved: u32,
 }
 
-static mut IDT: [Gate; 32] = [Gate {
+static mut IDT: [Gate; 256] = [Gate {
     offset_low: 0,
     selector: 0,
     ist: 0,
@@ -324,7 +382,20 @@ static mut IDT: [Gate; 32] = [Gate {
     offset_mid: 0,
     offset_high: 0,
     reserved: 0,
-}; 32];
+}; 256];
+
+/// An interrupt gate to `handler`.
+fn gate(handler: u64) -> Gate {
+    Gate {
+        offset_low: handler as u16,
+        selector: 0x08,
+        ist: 0,
+        attributes: 0x8E, // present, ring 0, interrupt gate
+        offset_mid: (handler >> 16) as u16,
+        offset_high: (handler >> 32) as u32,
+        reserved: 0,
+    }
+}
 
 #[no_mangle]
 extern "C" fn infer_fault_report(vector: u64, error: u64, rip: u64) -> ! {
@@ -350,17 +421,16 @@ unsafe fn install_fault_handlers() {
     let idt = core::ptr::addr_of_mut!(IDT);
     let table = core::ptr::addr_of!(infer_fault_table);
     for vector in 0..32 {
-        let handler = (*table)[vector];
-        (*idt)[vector] = Gate {
-            offset_low: handler as u16,
-            selector: 0x08,
-            ist: 0,
-            attributes: 0x8E, // present, ring 0, interrupt gate
-            offset_mid: (handler >> 16) as u16,
-            offset_high: (handler >> 32) as u32,
-            reserved: 0,
-        };
+        (*idt)[vector] = gate((*table)[vector]);
     }
+    // Every other vector returns, so an interrupt nothing expected is not a
+    // fault. Interrupts are taken only at the idle loops' `hlt`.
+    for vector in 32..256 {
+        (*idt)[vector] = gate(infer_stray as *const () as u64);
+    }
+    (*idt)[usize::from(PIC_VECTOR_BASE + COM1_IRQ)] = gate(infer_com1_irq as *const () as u64);
+    (*idt)[usize::from(PIC_VECTOR_BASE + VSOCK_IRQ)] = gate(infer_vsock_irq as *const () as u64);
+    (*idt)[usize::from(smp::WAKE_VECTOR)] = gate(infer_wake as *const () as u64);
     load_idt();
 }
 
@@ -376,7 +446,7 @@ unsafe fn load_idt() {
         base: u64,
     }
     let pointer = Pointer {
-        limit: (core::mem::size_of::<[Gate; 32]>() - 1) as u16,
+        limit: (core::mem::size_of::<[Gate; 256]>() - 1) as u16,
         base: core::ptr::addr_of!(IDT) as u64,
     };
     asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
@@ -645,6 +715,7 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
     // in full on every boot.
     let rate = hz.unwrap_or(5_000_000_000);
     let patience = if told.is_some() { rate } else { rate / 50 };
+    smp::set_spin(rate / 1000);
     // SAFETY: once, from the first processor, interrupts off, heap up.
     let online = unsafe { smp::start_others(limit, patience, other_processor) };
     if online > 1 {
@@ -725,10 +796,32 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
         // The vsock device comes up before `ready`, so a snapshot taken
         // there holds a driver whose rings the host already knows.
         let mut device = start_vsock();
+        // SAFETY: once, with interrupts off; the gates for both lines are
+        // in the table.
+        unsafe { listen(device.is_some()) };
         print("ready\n");
         let mut line = Vec::new();
         let mut links: Vec<Link> = Vec::new();
         loop {
+            // Nothing to do: halt until a device says otherwise. Interrupts
+            // are off across the look, so one raised after it is held until
+            // the `sti` and wakes the `hlt` it immediately precedes.
+            //
+            // COM1's interrupt enable is written again first, every time. It
+            // lives in the host's model of the UART, not in guest memory, so
+            // a VM restored from a snapshot has it off whatever this guest
+            // wrote before the snapshot -- and a byte that arrives with it
+            // off raises nothing. Written before the look, so a byte arriving
+            // after the write interrupts and one arriving before it is seen.
+            // SAFETY: COM1's Interrupt Enable Register: received data.
+            unsafe { outb(COM1 + 1, 0x01) };
+            if !serial_has_data() && !device.as_ref().is_some_and(|d| d.pending()) {
+                // SAFETY: `listen` installed and unmasked the two lines'
+                // handlers. Not `nostack`: the frame goes below the stack
+                // pointer.
+                unsafe { asm!("sti", "hlt", "cli", options(nomem)) };
+                continue;
+            }
             if poll_line(&mut line) {
                 match core::str::from_utf8(&line) {
                     Ok(question) if !question.trim().is_empty() => {
@@ -745,7 +838,6 @@ pub extern "C" fn kernel_main(magic: u64, info: u64) -> ! {
                     answer(&model, &mut runner, question, limit, raw, hz)
                 });
             }
-            core::hint::spin_loop();
         }
     }
 
@@ -784,6 +876,54 @@ fn poll_line(line: &mut Vec<u8>) -> bool {
             _ => {}
         }
     }
+}
+
+/// Whether COM1 holds a byte (line status, data ready).
+fn serial_has_data() -> bool {
+    let status: u8;
+    // SAFETY: COM1's line status register; reading it has no effect.
+    unsafe {
+        asm!("in al, dx", in("dx") COM1 + 5, out("al") status,
+             options(nomem, nostack, preserves_flags));
+    }
+    status & 1 != 0
+}
+
+/// Write one byte to an I/O port.
+///
+/// # Safety
+///
+/// The port's device must tolerate the write.
+unsafe fn outb(port: u16, value: u8) {
+    asm!("out dx, al", in("dx") port, in("al") value,
+         options(nomem, nostack, preserves_flags));
+}
+
+/// Let COM1, and the vsock device if there is one, wake the first processor
+/// from `hlt`: the PIC moved off the exception vectors with only those lines
+/// open (COM1's own interrupt enable is the idle loop's to set). Everything else
+/// stays masked -- the timer above all, whose ticks would wake an idle guest
+/// for nothing.
+///
+/// # Safety
+///
+/// Once, with interrupts off, after the gates are installed.
+unsafe fn listen(vsock: bool) {
+    const PIC1_COMMAND: u16 = 0x20;
+    const PIC1_DATA: u16 = 0x21;
+    const PIC2_COMMAND: u16 = 0xA0;
+    const PIC2_DATA: u16 = 0xA1;
+    outb(PIC1_COMMAND, 0x11); // ICW1: initialise, ICW4 follows
+    outb(PIC2_COMMAND, 0x11);
+    outb(PIC1_DATA, PIC_VECTOR_BASE); // ICW2: vectors
+    outb(PIC2_DATA, PIC_VECTOR_BASE + 8);
+    outb(PIC1_DATA, 1 << 2); // ICW3: the slave on line 2
+    outb(PIC2_DATA, 2);
+    outb(PIC1_DATA, 0x01); // ICW4: 8086 mode
+    outb(PIC2_DATA, 0x01);
+    let open = (1u8 << COM1_IRQ) | if vsock { 1 << VSOCK_IRQ } else { 0 };
+    outb(PIC1_DATA, !open);
+    outb(PIC2_DATA, 0xFF);
 }
 
 /// Bring up the vsock device, if the host attached one, with its rings in a
@@ -987,6 +1127,7 @@ fn answer(
     print("\nanswer   : ");
 
     let mut session = Session::new(model);
+    let tasks_before = smp::task_counts();
     let prefill_started = rdtsc();
     let mut next = 0;
     for (position, token) in prompt.iter().enumerate() {
@@ -1043,6 +1184,13 @@ fn answer(
         prompt.len() as u64,
     );
     report("decode   : ", finished - decode_started, produced);
+    let (all, by_workers) = smp::task_counts();
+    let (all, by_workers) = (all - tasks_before.0, by_workers - tasks_before.1);
+    print("parallel : ");
+    print_u64(by_workers);
+    print(" of ");
+    print_u64(all);
+    print(" tasks ran on the other processors\n");
     text
 }
 

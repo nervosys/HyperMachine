@@ -560,6 +560,17 @@ impl Vsock {
         notify(TX_QUEUE);
     }
 
+    /// Whether the device has handed back a packet [`Self::recv`] has not
+    /// taken yet. Used by the inference guest, which checks before it halts.
+    #[allow(dead_code)]
+    pub fn pending(&self) -> bool {
+        Reader {
+            at: self.base + mem::RX_USED + 2,
+        }
+        .u16()
+            != self.rx_used_seen
+    }
+
     /// Acknowledge a device interrupt, if one is pending.
     pub fn ack_interrupt(&self) {
         ack_interrupt_raw();

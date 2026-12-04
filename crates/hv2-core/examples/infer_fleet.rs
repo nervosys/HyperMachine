@@ -13,8 +13,14 @@
 //! ```text
 //! cargo run --release -p hv2-core --example infer_fleet -- \
 //!     <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-//!     [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [n=<tokens>]
+//!     [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [--idle S] \
+//!     [n=<tokens>]
 //! ```
+//!
+//! With `--idle S`, every clone is restored and then left alone for S
+//! seconds before it is asked anything, and the host CPU this process used
+//! meanwhile is reported: what an idle fleet costs. Latencies are then from
+//! the moment each clone is asked.
 //!
 //! With `--prefault`, a scout is restored first and asked the first question;
 //! the guest pages it touched (`VM::touched_ranges`) are the snapshot's
@@ -71,6 +77,19 @@ fn anonymous_bytes() -> Option<u64> {
     let line = rollup.lines().find(|l| l.starts_with("Anonymous:"))?;
     let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kib * 1024)
+}
+
+/// CPU time this process has used, user and system, from `/proc/self/stat`
+/// (in the kernel's fixed 100 Hz ticks).
+fn cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // Fields after the command name, which is parenthesised and may hold
+    // spaces: utime and stime are the 14th and 15th, so 12th and 13th here.
+    let after = &stat[stat.rfind(')')? + 2..];
+    let mut fields = after.split_whitespace().skip(11);
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((user + system) as f64 / 100.0)
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -136,7 +155,8 @@ async fn main() -> std::process::ExitCode {
     if args.len() < 3 {
         eprintln!(
             "usage: infer_fleet <guest.elf> <model.gguf> <snapshot-dir> [--vcpus N] [--mib N] \
-             [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [guest cmdline...]"
+             [--clones N] [--timeout S] [--vsock] [--prefault] [--twice] [--idle S] \
+             [guest cmdline...]"
         );
         return std::process::ExitCode::from(2);
     }
@@ -145,6 +165,7 @@ async fn main() -> std::process::ExitCode {
     let dir = PathBuf::from(&args[2]);
     let (mut vcpus, mut mib_ram, mut clones, mut timeout) = (1u32, 2048u64, 4usize, 300u64);
     let (mut use_vsock, mut prefault, mut twice) = (false, false, false);
+    let mut idle = 0u64;
     let mut rest = &args[3..];
     loop {
         match rest {
@@ -154,6 +175,10 @@ async fn main() -> std::process::ExitCode {
             }
             [flag, tail @ ..] if flag == "--twice" => {
                 twice = true;
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "--idle" => {
+                idle = value.parse().unwrap_or(idle);
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--vsock" => {
@@ -316,7 +341,11 @@ async fn main() -> std::process::ExitCode {
     let before = anonymous_bytes().unwrap_or(0);
     let fleet_started = Instant::now();
     let mut tasks = Vec::new();
+    let restored_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (go, go_wait) = tokio::sync::watch::channel(idle == 0);
     for i in 0..clones {
+        let restored_count = restored_count.clone();
+        let mut go_wait = go_wait.clone();
         let cfg = config(
             format!("infer-clone-{i}"),
             &guest,
@@ -330,7 +359,7 @@ async fn main() -> std::process::ExitCode {
         let working_set = working_set.clone();
         tasks.push(tokio::spawn(async move {
             let mut clone = Clone::default();
-            let t0 = Instant::now();
+            let mut t0 = Instant::now();
             let vm = match VM::new(cfg) {
                 Ok(vm) => Arc::new(vm),
                 Err(e) => {
@@ -360,6 +389,14 @@ async fn main() -> std::process::ExitCode {
                 return (clone, None);
             }
             clone.restored = t0.elapsed();
+            restored_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if go_wait.wait_for(|go| *go).await.is_err() {
+                clone.error = Some("the fleet was abandoned".into());
+                return (clone, Some(vm));
+            }
+            if idle > 0 {
+                t0 = Instant::now();
+            }
             let deadline = Instant::now() + Duration::from_secs(timeout);
             let id = i as u32 + 1;
             let mut channel = None;
@@ -480,6 +517,26 @@ async fn main() -> std::process::ExitCode {
             }
             (clone, Some(vm))
         }));
+    }
+    if idle > 0 {
+        // Every clone restored (or the timeout), then a quiet interval.
+        let until = Instant::now() + Duration::from_secs(timeout);
+        while restored_count.load(std::sync::atomic::Ordering::SeqCst) < clones
+            && Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let up = restored_count.load(std::sync::atomic::Ordering::SeqCst);
+        let before_cpu = cpu_seconds().unwrap_or(0.0);
+        tokio::time::sleep(Duration::from_secs(idle)).await;
+        let used = cpu_seconds().unwrap_or(0.0) - before_cpu;
+        println!(
+            "idle          : {up} restored clone(s) left alone for {idle} s used {used:.2} s of \
+             host CPU: {:.3} cores, {:.1} ms per clone per second",
+            used / idle as f64,
+            used * 1000.0 / (idle as f64 * up.max(1) as f64)
+        );
+        let _ = go.send(true);
     }
     let mut results = Vec::new();
     for task in tasks {
