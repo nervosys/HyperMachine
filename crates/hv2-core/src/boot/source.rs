@@ -103,12 +103,16 @@ pub enum BootSource {
     /// Firmware entered by the PVH boot protocol.
     ///
     /// An ELF image whose PVH note names its entry point, such as Rust
-    /// Hypervisor Firmware or edk2's `CloudHv` build. The firmware finds an
-    /// operating system on the VM's disks itself, so there is no kernel and no
-    /// command line here. See [`crate::boot::pvh`].
+    /// Hypervisor Firmware or edk2's `CloudHv` build, or a kernel or boot
+    /// loader with a PVH entry. Firmware finds an operating system on the
+    /// VM's disks itself and leaves the command line empty. See
+    /// [`crate::boot::pvh`].
     Pvh {
-        /// Path to the firmware image.
+        /// Path to the image.
         firmware: PathBuf,
+        /// Command line, handed over in `hvm_start_info`. Empty, none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        cmdline: String,
     },
 }
 
@@ -149,6 +153,7 @@ impl BootSource {
     pub fn pvh(firmware: impl Into<PathBuf>) -> Self {
         Self::Pvh {
             firmware: firmware.into(),
+            cmdline: String::new(),
         }
     }
 
@@ -222,12 +227,15 @@ impl BootSource {
         self
     }
 
-    /// Set the kernel command line (Linux and Multiboot; ignored by `Raw`).
+    /// Set the kernel command line (Linux, Multiboot and PVH; ignored by
+    /// `Raw`).
     #[must_use]
     pub fn with_cmdline(mut self, line: impl Into<String>) -> Self {
         match &mut self {
-            Self::Linux { cmdline, .. } | Self::Multiboot { cmdline, .. } => *cmdline = line.into(),
-            Self::Raw { .. } | Self::Pvh { .. } => {}
+            Self::Linux { cmdline, .. }
+            | Self::Multiboot { cmdline, .. }
+            | Self::Pvh { cmdline, .. } => *cmdline = line.into(),
+            Self::Raw { .. } => {}
         }
         self
     }
@@ -261,7 +269,7 @@ impl BootSource {
         match self {
             Self::Linux { kernel, .. } | Self::Multiboot { kernel, .. } => kernel,
             Self::Raw { image, .. } => image,
-            Self::Pvh { firmware } => firmware,
+            Self::Pvh { firmware, .. } => firmware,
         }
     }
 
@@ -338,8 +346,9 @@ impl BootSource {
                 entry: *entry,
             }),
 
-            Self::Pvh { firmware } => {
-                let boot = PvhBoot::new(read_image(firmware)?);
+            Self::Pvh { firmware, cmdline } => {
+                let mut boot = PvhBoot::new(read_image(firmware)?);
+                boot.cmdline = cmdline.clone();
                 boot.validate().map_err(|e| {
                     Error::VM(format!("invalid firmware {}: {e}", firmware.display()))
                 })?;
@@ -528,7 +537,8 @@ impl LoadedBoot {
         let cmdline = match self {
             Self::Linux(params) => &mut params.cmdline,
             Self::Multiboot(info) => &mut info.cmdline,
-            Self::Raw { .. } | Self::Pvh(_) => return,
+            Self::Pvh(boot) => &mut boot.cmdline,
+            Self::Raw { .. } => return,
         };
         if cmdline.split_whitespace().any(|token| token == arg) {
             return;
@@ -550,7 +560,8 @@ impl LoadedBoot {
         match self {
             Self::Linux(params) => Some(&params.cmdline),
             Self::Multiboot(info) => Some(&info.cmdline),
-            Self::Raw { .. } | Self::Pvh(_) => None,
+            Self::Pvh(boot) => Some(&boot.cmdline),
+            Self::Raw { .. } => None,
         }
     }
 

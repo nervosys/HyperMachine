@@ -22,6 +22,13 @@ pub const START_INFO_ADDR: u64 = 0x6000;
 /// Where the memory map `hvm_start_info` points at goes.
 pub const MEMMAP_ADDR: u64 = 0x9000;
 
+/// Where the command line goes, when there is one: after the memory map,
+/// in conventional memory the image never loads into (it loads above 1 MiB).
+pub const CMDLINE_ADDR: u64 = 0xA000;
+
+/// The longest command line, its terminating NUL included.
+pub const CMDLINE_MAX: usize = 0x1_0000;
+
 /// `hvm_start_info.magic`: "xEn3" with the high bit of the `E` set.
 const START_INFO_MAGIC: u32 = 0x336e_c578;
 
@@ -61,6 +68,10 @@ pub struct PvhBoot {
     /// which the memory map already keeps out of RAM. The RSDP is their
     /// first bytes.
     pub acpi_tables: Option<Vec<u8>>,
+    /// The command line, handed over by `hvm_start_info.cmdline_paddr`.
+    /// Empty, no command line: the field is zero, as it always was for
+    /// firmware, which finds its own.
+    pub cmdline: String,
 }
 
 /// Where an image's bytes go and where it is entered.
@@ -119,6 +130,7 @@ impl PvhBoot {
             memory_size: 0,
             rsdp_addr: 0,
             acpi_tables: None,
+            cmdline: String::new(),
         }
     }
 
@@ -292,13 +304,26 @@ impl PvhBoot {
         info.extend_from_slice(&0u32.to_le_bytes()); // flags
         info.extend_from_slice(&0u32.to_le_bytes()); // nr_modules
         info.extend_from_slice(&0u64.to_le_bytes()); // modlist_paddr
-        info.extend_from_slice(&0u64.to_le_bytes()); // cmdline_paddr
+        let cmdline_paddr = if self.cmdline.is_empty() {
+            0
+        } else {
+            CMDLINE_ADDR
+        };
+        info.extend_from_slice(&cmdline_paddr.to_le_bytes());
         info.extend_from_slice(&self.rsdp_addr.to_le_bytes());
         info.extend_from_slice(&MEMMAP_ADDR.to_le_bytes());
         info.extend_from_slice(&(map.len() as u32).to_le_bytes());
         info.extend_from_slice(&0u32.to_le_bytes()); // reserved
         debug_assert_eq!(info.len(), START_INFO_SIZE);
         let mut regions = vec![(START_INFO_ADDR, info), (MEMMAP_ADDR, table)];
+        if !self.cmdline.is_empty() {
+            // `validate` refuses a longer one; this only keeps a command line
+            // grown after it from reaching the EBDA.
+            let mut line =
+                self.cmdline.as_bytes()[..self.cmdline.len().min(CMDLINE_MAX - 1)].to_vec();
+            line.push(0);
+            regions.push((CMDLINE_ADDR, line));
+        }
         if let Some(tables) = &self.acpi_tables {
             regions.push((crate::boot::acpi_tables::ACPI_ADDR, tables.clone()));
         }
@@ -322,6 +347,12 @@ impl PvhBoot {
             .unwrap_or(0);
         if lowest < HIGH_MEMORY_START {
             return Err(invalid("a segment is loaded below 1 MiB"));
+        }
+        if self.cmdline.len() >= CMDLINE_MAX {
+            return Err(invalid("the command line is longer than 64 KiB"));
+        }
+        if self.cmdline.contains('\0') {
+            return Err(invalid("the command line contains a NUL"));
         }
         Ok(())
     }
@@ -404,15 +435,20 @@ mod tests {
         boot.set_rsdp(0xE_0000);
         assert_eq!(boot.protocol(), "pvh");
         assert_eq!(boot.entry_point().unwrap(), 0x10_0020);
-        assert_eq!(boot.cmdline(), None);
-        boot.append_cmdline("ignored");
+        assert_eq!(boot.cmdline(), Some(""), "none until one is given");
+        boot.append_cmdline("console=ttyS0");
+        assert_eq!(boot.cmdline(), Some("console=ttyS0"));
 
         let regions = boot.data_regions_borrowed().unwrap();
         let addresses: Vec<u64> = regions.iter().map(|(address, _)| *address).collect();
-        assert_eq!(addresses, vec![0x10_0000, START_INFO_ADDR, MEMMAP_ADDR]);
+        assert_eq!(
+            addresses,
+            vec![0x10_0000, START_INFO_ADDR, MEMMAP_ADDR, CMDLINE_ADDR]
+        );
         assert_eq!(regions[0].1.as_ref(), &[0x90u8; 0x40][..]);
         assert_eq!(u64_at(&regions[1].1, 32).unwrap(), 0xE_0000);
-        assert_eq!(boot.data_regions().unwrap().len(), 3);
+        assert_eq!(regions[3].1.as_ref(), b"console=ttyS0\0");
+        assert_eq!(boot.data_regions().unwrap().len(), 4);
         assert_eq!(
             boot.zero_ranges().unwrap(),
             vec![(0x10_0040, 0x1000 - 0x40)]
@@ -453,5 +489,29 @@ mod tests {
             entry(2),
             (HIGH_MEMORY_START, (512 << 20) - HIGH_MEMORY_START, E820_RAM)
         );
+        assert_eq!(u64_at(info, 24).unwrap(), 0, "no command line, none named");
+        assert_eq!(regions.len(), 2);
+    }
+
+    #[test]
+    fn a_command_line_is_named_by_the_start_info_and_ends_in_a_nul() {
+        let mut boot = PvhBoot::new(firmware(0x10_0020, b"Xen\0"));
+        boot.memory_size = 64 << 20;
+        boot.cmdline = "hv2.varstore=0xfe000000,0x400000,0xfe400000".into();
+        boot.validate().unwrap();
+        let regions = boot.start_info();
+        assert_eq!(u64_at(&regions[0].1, 24).unwrap(), CMDLINE_ADDR);
+        let (addr, line) = regions.iter().find(|(a, _)| *a == CMDLINE_ADDR).unwrap();
+        assert_eq!(*addr, CMDLINE_ADDR);
+        assert_eq!(line, b"hv2.varstore=0xfe000000,0x400000,0xfe400000\0");
+        assert!(
+            CMDLINE_ADDR >= MEMMAP_ADDR + 0x1000
+                && CMDLINE_ADDR as usize + CMDLINE_MAX <= EBDA_START as usize
+        );
+
+        boot.cmdline = "x".repeat(CMDLINE_MAX);
+        assert!(boot.validate().unwrap_err().to_string().contains("64 KiB"));
+        boot.cmdline = "a\0b".into();
+        assert!(boot.validate().unwrap_err().to_string().contains("NUL"));
     }
 }

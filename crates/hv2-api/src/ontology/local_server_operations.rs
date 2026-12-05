@@ -92,8 +92,10 @@ fn hm_boot_source_schema() -> Value {
         "type": "object",
         "description": "What the VM boots, as `hv2_core::BootSource`: an object with a \
             `type` of `linux` (`kernel`, optional `initrd`, `cmdline`), `multiboot` (`kernel`, \
-            `modules`), `raw` (an image with `load_addr` and `entry`) or `pvh` (firmware). \
-            Every image is a path on the machine running `hm serve`",
+            `modules`, `cmdline`), `raw` (an image with `load_addr` and `entry`) or `pvh` \
+            (`firmware`: an ELF with a PVH entry note, and an optional `cmdline` handed over in \
+            `hvm_start_info`; firmware leaves it empty). PVH runs on KVM and WHPX. Every image \
+            is a path on the machine running `hm serve`",
         "properties": { "type": { "type": "string", "enum": ["linux", "multiboot", "raw", "pvh"] } },
         "required": ["type"]
     })
