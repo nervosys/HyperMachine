@@ -226,6 +226,9 @@ pub(crate) enum Backend {
     #[default]
     Vm,
     Process,
+    /// Wasm machines: unkernel's Linux compiled to WebAssembly, run by
+    /// IronUnkernel's `iu`. No VM, no KVM, no root, no namespaces.
+    Wasm,
 }
 
 impl Backend {
@@ -233,7 +236,8 @@ impl Backend {
         match value {
             "vm" => Ok(Self::Vm),
             "process" => Ok(Self::Process),
-            other => Err(format!("--backend is vm or process, not {other}")),
+            "wasm" => Ok(Self::Wasm),
+            other => Err(format!("--backend is vm, process or wasm, not {other}")),
         }
     }
 }
@@ -257,9 +261,15 @@ impl GuestTransport {
 
 #[derive(Clone)]
 struct Options {
-    /// How sandboxes run: microVMs (`vm`, default) or Linux namespaces and
-    /// overlayfs (`process`, no VM, no KVM, no root).
+    /// How sandboxes run: microVMs (`vm`, default), Linux namespaces and
+    /// overlayfs (`process`, no VM, no KVM, no root), or wasm machines
+    /// (`wasm`, no VM, no KVM, no root, no namespaces).
     backend: Backend,
+    /// IronUnkernel's `iu`, for `--backend wasm` (`--wasm-iu` or `HV2_IU`).
+    wasm_iu: Option<std::path::PathBuf>,
+    /// The base kernel for `--backend wasm`, an unkernel `.wasm` with its
+    /// initrd bundled (`--wasm-kernel` or `HV2_WASM_KERNEL`).
+    wasm_kernel: Option<String>,
     /// Base rootfs directory for `--backend process` (`--rootfs` or `HV2_ROOTFS`).
     rootfs: Option<String>,
     /// Directory for process-backend unpacked images and per-sandbox state
@@ -448,6 +458,8 @@ fn parse_options() -> Result<Options, String> {
         rootfs: std::env::var("HV2_ROOTFS").ok().filter(|v| !v.is_empty()),
         process_dir: None,
         process_binds: Vec::new(),
+        wasm_iu: None,
+        wasm_kernel: None,
         port: 3980,
         proxy_port: 3981,
         bind: None,
@@ -540,6 +552,8 @@ fn parse_options() -> Result<Options, String> {
             "--backend" => opts.backend = Backend::parse(&value(&mut i)?)?,
             "--rootfs" => opts.rootfs = Some(value(&mut i)?),
             "--process-dir" => opts.process_dir = Some(value(&mut i)?.into()),
+            "--wasm-iu" => opts.wasm_iu = Some(value(&mut i)?.into()),
+            "--wasm-kernel" => opts.wasm_kernel = Some(value(&mut i)?),
             "--process-bind" => opts
                 .process_binds
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
@@ -772,7 +786,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--wasm-iu BIN] [--wasm-kernel FILE] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -784,6 +798,7 @@ fn parse_options() -> Result<Options, String> {
                      [--node-id ID] [--cluster-namespace NS] [--cluster-token T] [--node-ttl SECS] [--registration-reconcile-interval SECS]]\n\
                      With --backend vm (default): HV2_KERNEL and HV2_INITRD name the guest.\n\
                      With --backend process (Linux, no VM/KVM/root): --guest-agent (or HV2_GUEST_AGENTD) names hv2-guest-agentd, and --rootfs (or HV2_ROOTFS) / --template NAME=DIR name rootfs directories.\n\
+                     With --backend wasm (Linux, no VM/KVM/root/namespaces): --wasm-iu (or HV2_IU) names IronUnkernel's iu, --wasm-kernel (or HV2_WASM_KERNEL) / --template NAME=FILE name unkernel .wasm kernels, and --guest-agent (or HV2_WASM_AGENTD) names hv2-guest-agentd built for aarch64 Linux; --process-dir holds its state.\n\
                      HV2_CLUSTER_TOKEN may carry the cluster token.\n\
                      --bind ADDR is the address the API and the proxy listen on: 127.0.0.1 unless the node \
                      has a cluster token or mTLS, then 0.0.0.0. A non-loopback ADDR with neither is refused \
@@ -807,7 +822,7 @@ fn parse_options() -> Result<Options, String> {
                 "HV2_INITRD must name an initramfs running hv2-guest-agentd".to_string()
             })?;
         }
-        Backend::Process => {
+        Backend::Process | Backend::Wasm => {
             if opts.network {
                 return Err(
                     "--network is not yet supported with --backend process (process sandboxes \
@@ -832,6 +847,47 @@ fn parse_options() -> Result<Options, String> {
             }
             if opts.idle_standby_after.is_some() {
                 return Err("--idle-standby-after requires --backend vm".to_string());
+            }
+            if opts.backend == Backend::Wasm {
+                if opts.idle_pause_after.is_some() || opts.auto_checkpoint_every.is_some() {
+                    return Err(
+                        "--idle-pause-after and --auto-checkpoint-every are not available with \
+                         --backend wasm: a wasm machine's files are in its memory, and it \
+                         cannot be paused or checkpointed yet"
+                            .to_string(),
+                    );
+                }
+                let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+                if opts.wasm_iu.is_none() {
+                    opts.wasm_iu = env("HV2_IU").map(Into::into);
+                }
+                if opts.wasm_kernel.is_none() {
+                    opts.wasm_kernel = env("HV2_WASM_KERNEL");
+                }
+                // Not HV2_GUEST_AGENTD or the guest kit's: those are built for
+                // the host, and a wasm machine runs aarch64 programs.
+                if opts.guest_agent.is_none() {
+                    opts.guest_agent = env("HV2_WASM_AGENTD");
+                }
+                if opts.wasm_iu.is_none() {
+                    return Err(
+                        "--backend wasm needs IronUnkernel's iu: pass --wasm-iu PATH or \
+                                set HV2_IU"
+                            .to_string(),
+                    );
+                }
+                if opts.wasm_kernel.is_none() {
+                    return Err("--backend wasm needs a guest kernel: pass --wasm-kernel \
+                                unkernel.wasm or set HV2_WASM_KERNEL"
+                        .to_string());
+                }
+                if opts.guest_agent.is_none() {
+                    return Err(
+                        "--backend wasm needs hv2-guest-agentd built for aarch64 Linux: \
+                                pass --guest-agent PATH or set HV2_WASM_AGENTD"
+                            .to_string(),
+                    );
+                }
             }
             if opts.guest_agent.is_none() {
                 opts.guest_agent = std::env::var("HV2_GUEST_AGENTD")
@@ -1130,7 +1186,8 @@ struct LiveNetwork {
 
 struct AppState {
     opts: Options,
-    /// Present when `--backend process`: Linux namespaces + overlayfs config.
+    /// Present when `--backend process`: Linux namespaces + overlayfs config;
+    /// or `--backend wasm`, with its `wasm` set.
     process: Option<process_backend::ProcessConfig>,
     /// Signs the leaves the gateway presents when a rule injects headers.
     /// One per server process; its certificate is installed in each guest.
@@ -3517,6 +3574,13 @@ async fn create_sandbox(
         Ok(lifecycle) => lifecycle,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
     };
+    if (lifecycle.pause_on_timeout || lifecycle.idle_pause_secs > 0) && is_wasm(&state) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "autoPause and idleTimeout are not available with --backend wasm: a wasm machine \
+             cannot be paused yet",
+        );
+    }
     if (lifecycle.pause_on_timeout || lifecycle.idle_pause_secs > 0)
         && state.process.is_none()
         && !state.templates.read().contains_key(&template_id)
@@ -3963,6 +4027,11 @@ fn transition_lock(state: &AppState, sandbox_id: &str) -> Arc<tokio::sync::Mutex
     )
 }
 
+/// Whether this node runs `--backend wasm`.
+fn is_wasm(state: &AppState) -> bool {
+    state.process.as_ref().is_some_and(|p| p.wasm.is_some())
+}
+
 /// Suspend a running sandbox to disk: its memory goes back to the host, its
 /// slot to the node, and its ID, token and metadata stay.
 async fn pause_sandbox(
@@ -3982,6 +4051,16 @@ async fn pause_sandbox(
         return Err((
             StatusCode::CONFLICT,
             "pausing needs sandboxes restored from a template, and this node boots them".into(),
+        ));
+    }
+    if is_wasm(state) {
+        // Stopping one keeps nothing: refused, not done at the cost of the
+        // sandbox's files.
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "pausing is not available with --backend wasm: a wasm machine's files are in its \
+             memory, and saving that memory is not built yet"
+                .into(),
         ));
     }
     let live = {
@@ -5971,6 +6050,13 @@ async fn build_from_image(
     credentials: Option<oci::Credentials>,
     sizes: Sizes,
 ) -> Result<(), String> {
+    if is_wasm(state) {
+        return Err(
+            "templates from images are not available with --backend wasm: a wasm machine has \
+             no disk yet; its templates are kernels named by --template NAME=KERNEL.wasm"
+                .into(),
+        );
+    }
     if let Some(proc_cfg) = &state.process {
         let pulled = oci::pull(
             &oci::Policy::new(
@@ -7162,7 +7248,27 @@ async fn main() -> std::process::ExitCode {
         "sandboxes get no network interface (--network to change that)".to_string()
     };
 
-    let process = if opts.backend == Backend::Process {
+    let process = if opts.backend == Backend::Wasm {
+        let agent = std::path::PathBuf::from(
+            opts.guest_agent
+                .as_deref()
+                .expect("validated in parse_options"),
+        );
+        let iu = opts.wasm_iu.clone().expect("validated in parse_options");
+        let root_dir = opts.process_dir.clone().unwrap_or_else(|| {
+            store.as_ref().map_or_else(
+                || std::env::temp_dir().join(format!("hv2-sandboxd-{}-wasm", std::process::id())),
+                |s| s.dir.join("wasm"),
+            )
+        });
+        match process_backend::init_wasm(agent, iu, root_dir) {
+            Ok(cfg) => Some(cfg),
+            Err(e) => {
+                eprintln!("hv2-sandboxd: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else if opts.backend == Backend::Process {
         let agent = std::path::PathBuf::from(
             opts.guest_agent
                 .as_deref()
@@ -7193,7 +7299,21 @@ async fn main() -> std::process::ExitCode {
     // Normally a failed build falls back to cold boot. Operators requiring
     // snapshot latency can refuse that fallback before listening or joining.
     let mut initrds = BTreeMap::new();
-    if opts.backend == Backend::Process {
+    if opts.backend == Backend::Wasm {
+        // A wasm machine's template is its kernel, which bundles its initrd.
+        if let Some(kernel) = &opts.wasm_kernel {
+            initrds.insert("base".to_string(), kernel.clone());
+        }
+        for (name, path) in &opts.templates {
+            initrds.insert(name.clone(), path.clone());
+        }
+        for (name, path) in &initrds {
+            if !std::path::Path::new(path).is_file() {
+                eprintln!("hv2-sandboxd: --backend wasm template {name} ({path}) is not a file");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else if opts.backend == Backend::Process {
         if let Some(rootfs) = &opts.rootfs {
             initrds.insert("base".to_string(), rootfs.clone());
         }
@@ -7243,7 +7363,14 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    let template_line = if let Some(proc_cfg) = &process {
+    let template_line = if process.as_ref().is_some_and(|p| p.wasm.is_some()) {
+        format!(
+            "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
+             software isolation, a weaker boundary than a VM); one vCPU, no disk, no network, \
+             no pause; kernel templates: {}",
+            initrds.keys().cloned().collect::<Vec<_>>().join(", ")
+        )
+    } else if let Some(proc_cfg) = &process {
         let names = if initrds.is_empty() {
             "none (pull OCI images on demand)".to_string()
         } else {

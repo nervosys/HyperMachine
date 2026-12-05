@@ -145,12 +145,61 @@ enum GuestBackend {
     Process(ProcessState),
 }
 
+/// A guest run by a host process and reached over a Unix socket: a
+/// namespace sandbox or a wasm machine.
 #[cfg(target_os = "linux")]
 struct ProcessState {
-    guest: parking_lot::Mutex<Option<crate::process_guest::ProcessGuest>>,
+    guest: parking_lot::Mutex<Option<HostedGuest>>,
     socket: std::path::PathBuf,
+    /// The guest's vsock port behind `socket` (a wasm machine), or none when
+    /// the agent listens on `socket` itself (a namespace sandbox).
+    vsock_port: Option<u32>,
     vcpu_count: u32,
     memory_size: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessState {
+    fn channel(&self) -> ChannelTarget {
+        match self.vsock_port {
+            Some(port) => ChannelTarget::UnixVsock(self.socket.clone(), port),
+            None => ChannelTarget::Unix(self.socket.clone()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+enum HostedGuest {
+    Process(crate::process_guest::ProcessGuest),
+    Wasm(crate::wasm_guest::WasmGuest),
+}
+
+#[cfg(target_os = "linux")]
+impl HostedGuest {
+    fn running(&self) -> bool {
+        match self {
+            Self::Process(guest) => guest.running(),
+            Self::Wasm(guest) => guest.running(),
+        }
+    }
+
+    fn log_text(&self) -> String {
+        match self {
+            Self::Process(guest) => guest.log_text(),
+            Self::Wasm(guest) => guest.log_text(),
+        }
+    }
+
+    fn stop(self) {
+        match self {
+            Self::Process(guest) => {
+                let _ = guest.stop();
+            }
+            Self::Wasm(guest) => {
+                let _ = guest.stop();
+            }
+        }
+    }
 }
 
 /// How to open a fresh connection to the guest agent.
@@ -159,6 +208,9 @@ enum ChannelTarget {
     Vsock(Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>),
     #[cfg(target_os = "linux")]
     Unix(std::path::PathBuf),
+    /// A vsock port behind a Unix socket, by Firecracker's convention.
+    #[cfg(target_os = "linux")]
+    UnixVsock(std::path::PathBuf, u32),
 }
 
 impl ChannelTarget {
@@ -167,11 +219,14 @@ impl ChannelTarget {
             Self::Vsock(device) => GuestAgent::over_vsock(Arc::clone(device), timeout),
             #[cfg(target_os = "linux")]
             Self::Unix(path) => GuestAgent::over_unix(path),
+            #[cfg(target_os = "linux")]
+            Self::UnixVsock(path, port) => GuestAgent::over_unix_vsock(path, *port, timeout),
         }
     }
 }
 
-/// Virtual machine (or namespace process sandbox) with AI agent capabilities.
+/// Virtual machine (or namespace process sandbox, or wasm machine) with AI
+/// agent capabilities.
 pub struct AgentVM {
     backend: GuestBackend,
     script_engine: Arc<ScriptEngine>,
@@ -204,6 +259,45 @@ impl AgentVM {
         memory_size: u64,
     ) -> Self {
         let socket = guest.socket().to_path_buf();
+        Self::hosted(
+            HostedGuest::Process(guest),
+            socket,
+            None,
+            capabilities,
+            vcpu_count,
+            memory_size,
+        )
+    }
+
+    /// Wrap a running [`crate::wasm_guest::WasmGuest`] so every guest agent
+    /// operation drives it the same way as a microVM, without KVM or root.
+    /// One vCPU: a wasm machine is uniprocessor.
+    #[cfg(target_os = "linux")]
+    pub fn from_wasm(
+        guest: crate::wasm_guest::WasmGuest,
+        capabilities: CapabilitySet,
+        memory_size: u64,
+    ) -> Self {
+        let socket = guest.socket().to_path_buf();
+        Self::hosted(
+            HostedGuest::Wasm(guest),
+            socket,
+            Some(hv2_guest_agent::GUEST_AGENT_PORT),
+            capabilities,
+            1,
+            memory_size,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hosted(
+        guest: HostedGuest,
+        socket: std::path::PathBuf,
+        vsock_port: Option<u32>,
+        capabilities: CapabilitySet,
+        vcpu_count: u32,
+        memory_size: u64,
+    ) -> Self {
         let sandbox_config = SandboxConfig::default();
         let script_engine = ScriptEngine::with_limits(capabilities.clone(), &sandbox_config);
         let sandbox = Sandbox::new(sandbox_config);
@@ -211,6 +305,7 @@ impl AgentVM {
             backend: GuestBackend::Process(ProcessState {
                 guest: parking_lot::Mutex::new(Some(guest)),
                 socket,
+                vsock_port,
                 vcpu_count,
                 memory_size,
             }),
@@ -222,7 +317,8 @@ impl AgentVM {
         }
     }
 
-    /// Whether this guest is a Linux namespace process sandbox rather than a VM.
+    /// Whether this guest is run by a host process rather than a VM: a Linux
+    /// namespace sandbox or a wasm machine.
     #[must_use]
     pub fn is_process(&self) -> bool {
         match &self.backend {
@@ -250,7 +346,8 @@ impl AgentVM {
             GuestBackend::Vm(vm) => Ok(vm),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(_) => Err(AgentError::Script(format!(
-                "{what} requires a microVM backend (not available on a process sandbox)"
+                "{what} requires a microVM backend (not available on a process sandbox or \
+                 wasm machine)"
             ))),
         }
     }
@@ -1182,7 +1279,7 @@ impl AgentVM {
                 )
             }),
             #[cfg(target_os = "linux")]
-            GuestBackend::Process(proc) => Ok(ChannelTarget::Unix(proc.socket.clone())),
+            GuestBackend::Process(proc) => Ok(proc.channel()),
         }
     }
 
@@ -1398,7 +1495,7 @@ impl AgentVM {
                 ))
             }),
             #[cfg(target_os = "linux")]
-            GuestBackend::Process(proc) => Ok(ChannelTarget::Unix(proc.socket.clone())),
+            GuestBackend::Process(proc) => Ok(proc.channel()),
         }
     }
 

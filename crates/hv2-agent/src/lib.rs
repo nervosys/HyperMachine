@@ -64,6 +64,8 @@ pub mod planning;
 pub mod policies;
 #[cfg(target_os = "linux")]
 pub mod process_guest;
+#[cfg(target_os = "linux")]
+pub mod wasm_guest;
 pub mod reasoning;
 pub mod runtime;
 pub mod sandbox;
