@@ -1074,7 +1074,7 @@ impl HypervisorBackend for KvmBackend {
         let mut mapped = Vec::new();
         if let LoadedBoot::Multiboot(info) = boot {
             let layout = crate::boot::multiboot::MultibootLayout::default();
-            let starts = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout);
+            let starts = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout)?;
             for (module, start) in info.modules.iter().zip(starts) {
                 if let Some(file) = module.data.file() {
                     if kvm_vm.map_file_into_guest(start, module.data.len() as u64, file)? {
