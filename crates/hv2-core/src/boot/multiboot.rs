@@ -817,10 +817,33 @@ impl MultibootProtocol {
     }
 
     /// The guest physical address each of `info`'s modules is loaded at, in
-    /// order: from `layout.first_module_addr`, each on a 4 KiB boundary after
-    /// the last.
-    pub fn module_starts(info: &MultibootInfo, layout: &MultibootLayout) -> Vec<u64> {
-        let mut next = layout.first_module_addr;
+    /// order: the first on the first 4 KiB boundary after the kernel's highest
+    /// loaded byte, `.bss` included, and never below
+    /// `layout.first_module_addr`; each next one on a 4 KiB boundary after the
+    /// last.
+    ///
+    /// A fixed address for the first module would sit inside any kernel that
+    /// reaches past it: at 2 MiB, any kernel of more than 1 MiB with its
+    /// `.bss`, which is how a Secure Boot hand-off module never reached the
+    /// IronOS kernel. The lower bound keeps every small kernel's layout where
+    /// it always was.
+    ///
+    /// # Errors
+    ///
+    /// If the kernel image cannot be placed; see [`Self::place_kernel`].
+    pub fn module_starts(info: &MultibootInfo, layout: &MultibootLayout) -> Result<Vec<u64>> {
+        let placed = Self::place_kernel(&info.kernel_image, layout)?;
+        Ok(Self::module_starts_after(info, layout, placed.end()))
+    }
+
+    fn module_starts_after(
+        info: &MultibootInfo,
+        layout: &MultibootLayout,
+        kernel_end: u64,
+    ) -> Vec<u64> {
+        let mut next = layout
+            .first_module_addr
+            .max(kernel_end.div_ceil(4096) * 4096);
         info.modules
             .iter()
             .map(|module| {
@@ -846,6 +869,7 @@ impl MultibootProtocol {
         // a caller asks for the cheaper form. Either way it takes part in the
         // overlap check.
         let placed = Self::place_kernel(&info.kernel_image, layout)?;
+        let kernel_end = placed.end();
         regions.extend(
             placed
                 .regions
@@ -864,7 +888,11 @@ impl MultibootProtocol {
         // Module command-line strings are packed together in their own region.
         let mut strings = Vec::new();
 
-        for (module, start) in info.modules.iter().zip(Self::module_starts(info, layout)) {
+        for (module, start) in info
+            .modules
+            .iter()
+            .zip(Self::module_starts_after(info, layout, kernel_end))
+        {
             let end = start + module.data.len() as u64;
             regions.push((start, Cow::Borrowed(module.data.as_slice())));
 
@@ -1011,7 +1039,9 @@ pub struct MultibootLayout {
     pub module_strings_addr: u64,
     /// Where the kernel image is loaded, and where execution begins.
     pub kernel_addr: u64,
-    /// Where the first module's data is loaded.
+    /// The lowest address the first module's data is loaded at: it goes
+    /// after the kernel's end when the kernel reaches past this (see
+    /// [`MultibootProtocol::module_starts`]).
     pub first_module_addr: u64,
 }
 
@@ -1101,6 +1131,18 @@ pub struct KernelPlacement {
     /// a thousand times.
     pub zeroed: Vec<(u64, u64)>,
     pub entry: u64,
+}
+
+impl KernelPlacement {
+    /// One past the image's highest byte in guest memory, `.bss` included.
+    pub fn end(&self) -> u64 {
+        let data = self
+            .regions
+            .iter()
+            .map(|(address, bytes)| address + bytes.len() as u64);
+        let zeros = self.zeroed.iter().map(|&(address, len)| address + len);
+        data.chain(zeros).max().unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -1386,10 +1428,103 @@ mod tests {
     }
 
     #[test]
-    fn a_bss_over_a_module_is_refused_even_when_the_bss_is_not_built() {
+    fn a_module_goes_after_a_bss_that_reaches_past_its_lower_bound() {
+        let layout = MultibootLayout::default();
+        let bss_end = layout.first_module_addr + 0x1234;
+        let info = MultibootInfo {
+            kernel_image: kernel_with_bss(bss_end as u32),
+            modules: vec![MultibootModule {
+                data: vec![1; 4096].into(),
+                cmdline: String::new(),
+            }],
+            ..MultibootInfo::default()
+        };
+        let after = bss_end.div_ceil(4096) * 4096;
+        assert_eq!(
+            MultibootProtocol::module_starts(&info, &layout).unwrap(),
+            vec![after]
+        );
+        for regions in [
+            MultibootProtocol::prepare_guest_memory_borrowed(&info, &layout).unwrap(),
+            MultibootProtocol::prepare_data_regions_borrowed(&info, &layout).unwrap(),
+        ] {
+            let descriptor: Vec<(u64, Vec<u8>)> = regions
+                .iter()
+                .map(|(address, bytes)| (*address, bytes.to_vec()))
+                .collect();
+            assert_eq!(
+                u64::from(read_u32(&descriptor, layout.module_list_addr)),
+                after
+            );
+        }
+    }
+
+    #[test]
+    fn a_3_mib_kernel_gets_its_modules_after_it() {
+        let layout = MultibootLayout::default();
+        // Three MiB of text and data, then half a MiB of .bss.
+        let size = 3 << 20;
+        let info = MultibootInfo {
+            kernel_image: elf32(0x0010_0000, 0x0010_0000, size, size as u32 + 0x8_0000),
+            modules: vec![
+                MultibootModule {
+                    data: vec![0xAB; 5000].into(),
+                    cmdline: "handoff".to_string(),
+                },
+                MultibootModule {
+                    data: vec![0xCD; 10].into(),
+                    cmdline: String::new(),
+                },
+            ],
+            ..MultibootInfo::default()
+        };
+        let kernel_end = 0x0010_0000 + size as u64 + 0x8_0000;
+        let starts = MultibootProtocol::module_starts(&info, &layout).unwrap();
+        assert_eq!(starts, vec![kernel_end, kernel_end + 0x2000]);
+
+        let regions = MultibootProtocol::prepare_guest_memory(&info, &layout).unwrap();
+        assert_eq!(
+            u64::from(read_u32(&regions, layout.module_list_addr)),
+            starts[0]
+        );
+        assert_eq!(
+            u64::from(read_u32(&regions, layout.module_list_addr + 16)),
+            starts[1]
+        );
+        let (_, first) = regions
+            .iter()
+            .find(|(address, _)| *address == starts[0])
+            .expect("the first module's region");
+        assert_eq!(first.len(), 5000);
+        assert!(
+            first.iter().all(|b| *b == 0xAB),
+            "the module, not the kernel"
+        );
+    }
+
+    #[test]
+    fn a_small_kernel_keeps_its_modules_at_the_lower_bound() {
         let layout = MultibootLayout::default();
         let info = MultibootInfo {
-            kernel_image: kernel_with_bss(layout.first_module_addr as u32 + 0x1000),
+            kernel_image: kernel_with_bss(0x0010_0100),
+            modules: vec![MultibootModule {
+                data: vec![1; 10].into(),
+                cmdline: String::new(),
+            }],
+            ..MultibootInfo::default()
+        };
+        assert_eq!(
+            MultibootProtocol::module_starts(&info, &layout).unwrap(),
+            vec![layout.first_module_addr]
+        );
+    }
+
+    #[test]
+    fn a_bss_over_the_boot_information_is_refused_even_when_the_bss_is_not_built() {
+        let layout = MultibootLayout::default();
+        // Loaded below the boot information, with a .bss running over it.
+        let info = MultibootInfo {
+            kernel_image: elf32(0x8000, 0x8000, 64, 0x2000),
             modules: vec![MultibootModule {
                 data: vec![1; 4096].into(),
                 cmdline: String::new(),

@@ -477,7 +477,11 @@ fn module_files_of(loaded: &crate::boot::source::LoadedBoot) -> Vec<ModuleFile> 
         return Vec::new();
     };
     let layout = crate::boot::multiboot::MultibootLayout::default();
-    let starts = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout);
+    // A kernel that cannot be placed never booted, so there is nothing to
+    // describe; the snapshot then keeps module memory as it keeps the rest.
+    let Ok(starts) = crate::boot::multiboot::MultibootProtocol::module_starts(info, &layout) else {
+        return Vec::new();
+    };
     info.modules
         .iter()
         .zip(starts)

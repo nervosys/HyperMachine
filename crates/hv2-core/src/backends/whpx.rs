@@ -5649,7 +5649,7 @@ impl WhpxVcpu {
         let multiboot_info_addr = layout.info_addr;
 
         tracing::debug!(
-            "Memory layout: GDT=0x{:X}, multiboot_info=0x{:X}, kernel=0x{:X}, modules=0x{:X}, stack=0x{:X}",
+            "Memory layout: GDT=0x{:X}, multiboot_info=0x{:X}, kernel=0x{:X}, modules from 0x{:X} or after the kernel, stack=0x{:X}",
             gdt_base,
             multiboot_info_addr,
             layout.kernel_addr,
