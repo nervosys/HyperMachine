@@ -10,6 +10,14 @@
 //! Security boundary: a shared host kernel (filtered by namespaces, dropped
 //! capabilities, `no_new_privs`, and cgroup limits when delegated) is a weaker
 //! boundary than a microVM's guest kernel or gVisor's user-space kernel.
+//!
+//! `--backend wasm` shares this module's paths: every sandbox is a wasm
+//! machine instead ([`hv2_agent::wasm_guest::WasmGuest`]), unkernel's Linux
+//! compiled to WebAssembly and run by IronUnkernel's `iu`, with the agent
+//! inside it on vsock. Its templates are kernel `.wasm` files, not image
+//! directories. Its root is in its memory, so a stopped machine keeps
+//! nothing, and pausing is refused rather than offered as a stop that loses
+//! the sandbox's files.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +49,116 @@ pub(crate) struct ProcessConfig {
     pub(crate) binds: Vec<Bind>,
     /// Whether this host enforces cgroup v2 memory limits for this user.
     pub(crate) enforce_memory: bool,
+    /// Present for `--backend wasm`: sandboxes are wasm machines, and
+    /// `agent` is built for their aarch64 guest.
+    pub(crate) wasm: Option<WasmMachines>,
+}
+
+/// How `--backend wasm` runs its machines.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct WasmMachines {
+    /// IronUnkernel's `iu`.
+    pub(crate) iu: PathBuf,
+    /// Where `iu` keeps compiled kernels, shared by every machine.
+    pub(crate) cache_dir: PathBuf,
+}
+
+/// Whether `bytes` start an ELF executable for aarch64 (`EM_AARCH64`, 183):
+/// the wasm machine's guest runs aarch64 Linux programs whatever the host
+/// is, and an agent built for the host would fail inside every sandbox.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn is_aarch64_elf(bytes: &[u8]) -> bool {
+    bytes.len() >= 20
+        && bytes.starts_with(b"\x7fELF")
+        && bytes[5] == 1 // little-endian
+        && u16::from_le_bytes([bytes[18], bytes[19]]) == 183
+}
+
+/// Probe and prepare `--backend wasm`: `iu`, the aarch64 agent, and the
+/// state directories.
+#[cfg(target_os = "linux")]
+pub(crate) fn init_wasm(
+    agent: PathBuf,
+    iu: PathBuf,
+    root_dir: PathBuf,
+) -> Result<ProcessConfig, String> {
+    for (what, path) in [("guest agent", &agent), ("iu", &iu)] {
+        if !path.is_file() {
+            return Err(format!(
+                "--backend wasm: {what} {} does not exist or is not a file",
+                path.display()
+            ));
+        }
+    }
+    let head = std::fs::read(&agent)
+        .map_err(|e| format!("--backend wasm: guest agent {}: {e}", agent.display()))?;
+    if !is_aarch64_elf(&head) {
+        return Err(format!(
+            "--backend wasm: guest agent {} is not an aarch64 ELF executable: a wasm machine's \
+             guest runs aarch64 Linux (build it with --target aarch64-unknown-linux-musl)",
+            agent.display()
+        ));
+    }
+    let agent = std::fs::canonicalize(&agent)
+        .map_err(|e| format!("--backend wasm: guest agent {}: {e}", agent.display()))?;
+    let iu = std::fs::canonicalize(&iu)
+        .map_err(|e| format!("--backend wasm: iu {}: {e}", iu.display()))?;
+    std::fs::create_dir_all(root_dir.join("sandboxes"))
+        .map_err(|e| format!("{}: {e}", root_dir.join("sandboxes").display()))?;
+    let root_dir =
+        std::fs::canonicalize(&root_dir).map_err(|e| format!("{}: {e}", root_dir.display()))?;
+    let cache_dir = root_dir.join("cache");
+    make_owner_only_dir(&cache_dir)?;
+    let run_root = run_root_for(&root_dir, hv2_agent::wasm_guest::SOCKET_NAME)?;
+    Ok(ProcessConfig {
+        agent,
+        root_dir,
+        run_root,
+        binds: Vec::new(),
+        enforce_memory: false,
+        wasm: Some(WasmMachines { iu, cache_dir }),
+    })
+}
+
+/// Non-Linux hosts: `iu` runs on macOS too, but this backend is Linux's for
+/// now, as the process backend's paths it shares are.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn init_wasm(
+    _agent: PathBuf,
+    _iu: PathBuf,
+    _root_dir: PathBuf,
+) -> Result<ProcessConfig, String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
+/// A directory for per-sandbox socket directories under which
+/// `<dir>/<32-char-id>/<socket>` fits `sun_path`: `<root_dir>/run`, or a
+/// short one in `temp_dir()` when `root_dir` is deeply nested.
+#[cfg(target_os = "linux")]
+fn run_root_for(root_dir: &Path, socket: &str) -> Result<PathBuf, String> {
+    let worst = |dir: &Path| {
+        dir.join("00000000000000000000000000000000")
+            .join(socket)
+            .as_os_str()
+            .len()
+    };
+    let candidate = root_dir.join("run");
+    let run_root = if worst(&candidate) < MAX_UNIX_PATH {
+        candidate
+    } else {
+        std::env::temp_dir().join(format!("hv2-p-{}", std::process::id()))
+    };
+    make_owner_only_dir(&run_root)?;
+    let run_root =
+        std::fs::canonicalize(&run_root).map_err(|e| format!("{}: {e}", run_root.display()))?;
+    if worst(&run_root) >= MAX_UNIX_PATH {
+        return Err(format!(
+            "socket run directory {} is too long for Unix socket paths",
+            run_root.display()
+        ));
+    }
+    Ok(run_root)
 }
 
 /// Parse one `--process-bind HOST:INSIDE` specification (always read-only).
@@ -103,34 +221,8 @@ pub(crate) fn init(
     let root_dir =
         std::fs::canonicalize(&root_dir).map_err(|e| format!("{}: {e}", root_dir.display()))?;
 
-    // Check whether `<root_dir>/run/<32-char-id>/agent.sock` fits `sun_path`.
-    // If `--process-dir` is deeply nested, place sockets under a short directory
-    // in `temp_dir()`.
-    let candidate = root_dir.join("run");
-    let worst_case_len = candidate
-        .join("00000000000000000000000000000000")
-        .join(hv2_agent::process_guest::SOCKET_NAME)
-        .as_os_str()
-        .len();
-    let run_root = if worst_case_len < MAX_UNIX_PATH {
-        candidate
-    } else {
-        std::env::temp_dir().join(format!("hv2-p-{}", std::process::id()))
-    };
-    make_owner_only_dir(&run_root)?;
-    let run_root =
-        std::fs::canonicalize(&run_root).map_err(|e| format!("{}: {e}", run_root.display()))?;
-    let worst_after = run_root
-        .join("00000000000000000000000000000000")
-        .join(hv2_agent::process_guest::SOCKET_NAME)
-        .as_os_str()
-        .len();
-    if worst_after >= MAX_UNIX_PATH {
-        return Err(format!(
-            "--backend process: socket run directory {} is too long for Unix socket paths",
-            run_root.display()
-        ));
-    }
+    let run_root = run_root_for(&root_dir, hv2_agent::process_guest::SOCKET_NAME)
+        .map_err(|e| format!("--backend process: {e}"))?;
 
     Ok(ProcessConfig {
         agent,
@@ -138,6 +230,7 @@ pub(crate) fn init(
         run_root,
         binds,
         enforce_memory,
+        wasm: None,
     })
 }
 
@@ -172,6 +265,10 @@ pub(crate) async fn start_sandbox(
     use hv2_agent::CapabilitySet;
     use hv2_sandbox::NetworkPolicy;
 
+    if let Some(wasm) = &cfg.wasm {
+        return start_wasm_machine(cfg, wasm, sandbox_id, image_dir, memory_mb, ready_timeout)
+            .await;
+    }
     let base = sandbox_dir(cfg, sandbox_id);
     let changes = base.join("changes");
     let work = base.join("work");
@@ -211,6 +308,41 @@ pub(crate) async fn start_sandbox(
     })
     .await
     .map_err(|e| format!("starting process sandbox task failed: {e}"))?
+}
+
+/// Start a wasm machine of the kernel `kernel` (a template's `.wasm`), wait
+/// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU.
+#[cfg(target_os = "linux")]
+async fn start_wasm_machine(
+    cfg: &ProcessConfig,
+    wasm: &WasmMachines,
+    sandbox_id: &str,
+    kernel: &Path,
+    memory_mb: u64,
+    ready_timeout: Duration,
+) -> Result<AgentVM, String> {
+    use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
+    use hv2_agent::CapabilitySet;
+
+    let mut config =
+        WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, cfg.run_root.join(sandbox_id));
+    config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
+    config.cache_dir = Some(wasm.cache_dir.clone());
+    let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
+    tokio::task::spawn_blocking(move || {
+        let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
+        if let Err(e) = guest.wait_ready(ready_timeout) {
+            let _ = guest.stop();
+            return Err(format!("wasm machine never became ready: {e}"));
+        }
+        Ok(AgentVM::from_wasm(
+            guest,
+            CapabilitySet::all(),
+            memory_bytes,
+        ))
+    })
+    .await
+    .map_err(|e| format!("starting wasm machine task failed: {e}"))?
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -505,6 +637,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_aarch64_elf_is_a_wasm_machines_agent() {
+        let mut elf = vec![0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little-endian
+        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
+        assert!(is_aarch64_elf(&elf));
+        let mut x86 = elf.clone();
+        x86[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        assert!(!is_aarch64_elf(&x86), "an agent built for the host");
+        let mut big = elf.clone();
+        big[5] = 2;
+        assert!(!is_aarch64_elf(&big), "big-endian");
+        assert!(!is_aarch64_elf(b"#!/bin/sh\n"), "a script");
+        assert!(!is_aarch64_elf(&elf[..19]), "too short");
+    }
+
+    #[test]
     fn parse_bind_requires_colon_and_absolute_paths() {
         assert!(parse_bind("/usr:/usr").is_ok());
         let bind = parse_bind("/opt/data:/data").unwrap();
@@ -539,6 +689,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            wasm: None,
         };
         let mut entries = BTreeMap::new();
         entries.insert("usr".to_string(), Entry::Dir { mode: 0o755 });
@@ -614,6 +765,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            wasm: None,
         };
         let mut entries = BTreeMap::new();
         // `s` is a file, so `s/passwd` resolves through nothing ...

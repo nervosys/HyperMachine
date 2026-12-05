@@ -1,0 +1,554 @@
+//! A wasm machine: a Linux kernel compiled to WebAssembly, run in a host
+//! process by IronUnkernel's `iu`, with the guest agent inside it, reached
+//! over vsock through a Unix socket. No KVM, no root.
+//!
+//! The guest is unkernel's Linux (`unkernel.wasm`), run unmodified: its own
+//! busybox, its own `/init`. This host appends one cpio archive to the
+//! kernel's bundled initrd, holding the agent and a short init of ours that
+//! starts the agent and then runs the guest's `/init`; nothing of the
+//! guest's is replaced. `iu` gives the guest a vsock device whose host side
+//! is a Unix socket, by Firecracker's convention (`CONNECT <port>`), and the
+//! agent listens on [`hv2_guest_agent::GUEST_AGENT_PORT`] there as in a
+//! microVM.
+//!
+//! # The boundary
+//!
+//! Software isolation. The guest's kernel and programs run as WebAssembly
+//! that Wasmtime's Cranelift compiles, in the `iu` process, so Wasmtime's
+//! validator and compiler are in the trusted base: weaker than a hardware
+//! VM, which has the CPU's own isolation under it. Unlike a namespace
+//! sandbox ([`crate::process_guest`]), the workload's system calls never
+//! reach the host's kernel: they reach the guest's, inside the wasm
+//! machine, and only `iu`'s own host calls reach the host. The `iu`
+//! process runs as the server's user, with that user's reach.
+//!
+//! # What it cannot do yet
+//!
+//! One vCPU; no disk (the guest's root is its initrd, in memory, and is lost
+//! when it stops); no network; no snapshots. Each is a milestone of
+//! IronUnkernel's.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::guest_agent::GuestAgent;
+use crate::{AgentError, Result};
+
+/// Where the agent is in the guest.
+pub const AGENT_INSIDE: &str = "/hv2/agentd";
+/// Our init in the guest: starts the agent, then runs the guest's `/init`.
+pub const INIT_INSIDE: &str = "/hv2/init";
+/// The vsock device's Unix socket's name in the run directory.
+pub const SOCKET_NAME: &str = "vsock.sock";
+/// The archive of the agent and our init, in the run directory.
+pub const ARCHIVE_NAME: &str = "agent.cpio";
+/// The guest's kernel command line: unkernel's console, and our init.
+pub const CMDLINE: &str = "console=hvc0 rdinit=/hv2/init";
+
+/// The most of the machine's console kept, for when it fails to start.
+const LOG_BYTES: usize = 64 * 1024;
+
+/// Our init. The agent waits for `/proc`, which the guest's `/init` mounts,
+/// so the guest's init runs exactly as it would without us. Written for
+/// unkernel's base, which has `/bin/busybox` and `/init`.
+const INIT: &str = "#!/bin/busybox sh
+# HyperMachine: the guest agent, once the guest's init has mounted /proc.
+(
+\twhile [ ! -e /proc/self/stat ]; do /bin/busybox sleep 0.05; done
+\texec /hv2/agentd
+) < /dev/null > /dev/console 2>&1 &
+exec /init \"$@\"
+";
+
+/// How to start a [`WasmGuest`].
+#[derive(Debug, Clone)]
+pub struct WasmGuestConfig {
+    /// IronUnkernel's `iu` on the host.
+    pub iu: PathBuf,
+    /// The guest kernel: an unkernel `.wasm` with its initrd bundled.
+    pub kernel: PathBuf,
+    /// `hv2-guest-agentd` built static for aarch64 Linux, the guest's
+    /// architecture.
+    pub agent: PathBuf,
+    /// A host directory for the vsock socket and the agent's archive, made
+    /// if missing, owner-only. The socket's path must fit a Unix socket
+    /// address.
+    pub run_dir: PathBuf,
+    /// Guest memory in MiB.
+    pub memory_mib: u32,
+    /// Where `iu` keeps compiled kernels (`IU_CACHE`); none, its default.
+    /// One compile serves every machine of a kernel: 26 ms to a ready
+    /// machine instead of 2.4 s.
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl WasmGuestConfig {
+    /// A machine of `kernel` run by `iu`, with `agent` in it and its socket
+    /// in `run_dir`; 256 MiB, `iu`'s default cache.
+    pub fn new(
+        iu: impl Into<PathBuf>,
+        kernel: impl Into<PathBuf>,
+        agent: impl Into<PathBuf>,
+        run_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            iu: iu.into(),
+            kernel: kernel.into(),
+            agent: agent.into(),
+            run_dir: run_dir.into(),
+            memory_mib: 256,
+            cache_dir: None,
+        }
+    }
+}
+
+/// A running wasm machine. Stopped when dropped.
+pub struct WasmGuest {
+    child: Mutex<Child>,
+    /// Held open and never written: the console's input. At end of input
+    /// the guest's console shell would exit, and init start it again, over
+    /// and over.
+    _console: Option<ChildStdin>,
+    socket: PathBuf,
+    archive: PathBuf,
+    log: Arc<Mutex<VecDeque<u8>>>,
+    stopped: bool,
+}
+
+impl std::fmt::Debug for WasmGuest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasmGuest")
+            .field("socket", &self.socket)
+            .field("running", &self.running())
+            .finish()
+    }
+}
+
+impl WasmGuest {
+    /// Start the machine. Returns once `iu` is started, not once the agent
+    /// listens: see [`Self::wait_ready`].
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] when a file is missing, the run directory
+    /// cannot be made, or `iu` cannot be started.
+    pub fn start(config: &WasmGuestConfig) -> Result<Self> {
+        for (what, path) in [
+            ("iu", &config.iu),
+            ("the guest kernel", &config.kernel),
+            ("the guest agent", &config.agent),
+        ] {
+            if !path.is_file() {
+                return Err(AgentError::Script(format!(
+                    "{what} {} does not exist or is not a file",
+                    path.display()
+                )));
+            }
+        }
+        let agent = std::fs::read(&config.agent).map_err(|e| {
+            AgentError::Script(format!("reading the agent {}: {e}", config.agent.display()))
+        })?;
+
+        make_private_dir(&config.run_dir)?;
+        let socket = config.run_dir.join(SOCKET_NAME);
+        // sun_path is 108 bytes with its NUL.
+        if socket.as_os_str().len() >= 108 {
+            return Err(AgentError::Script(format!(
+                "the machine's socket {} is too long for a Unix socket address; use a shorter \
+                 run directory",
+                socket.display()
+            )));
+        }
+        let archive = config.run_dir.join(ARCHIVE_NAME);
+        std::fs::write(&archive, agent_archive(&agent))
+            .map_err(|e| AgentError::Script(format!("writing {}: {e}", archive.display())))?;
+
+        let mut command = Command::new(&config.iu);
+        command
+            .arg("run")
+            .arg(&config.kernel)
+            .arg("--vsock")
+            .arg(&socket)
+            .arg("--initrd-append")
+            .arg(&archive)
+            .arg("--cmdline")
+            .arg(CMDLINE)
+            .arg("--mem")
+            .arg(config.memory_mib.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = &config.cache_dir {
+            command.env("IU_CACHE", dir);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| AgentError::Script(format!("starting {}: {e}", config.iu.display())))?;
+
+        let log = Arc::new(Mutex::new(VecDeque::new()));
+        let console = child.stdin.take();
+        if let Some(out) = child.stdout.take() {
+            keep_tail(out, Arc::clone(&log));
+        }
+        if let Some(err) = child.stderr.take() {
+            keep_tail(err, Arc::clone(&log));
+        }
+        Ok(Self {
+            child: Mutex::new(child),
+            _console: console,
+            socket,
+            archive,
+            log,
+            stopped: false,
+        })
+    }
+
+    /// The vsock device's Unix socket on the host.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Whether the machine is still running.
+    pub fn running(&self) -> bool {
+        self.exit_status().is_none()
+    }
+
+    fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.try_wait().ok().flatten()
+    }
+
+    /// Wait until the agent answers, at most `timeout`. Returns its version.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] if the machine ended first, with what its
+    /// console printed; [`AgentError::Timeout`] if the agent never answered.
+    pub fn wait_ready(&self, timeout: Duration) -> Result<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.exit_status() {
+                return Err(AgentError::Script(format!(
+                    "the wasm machine ended ({status}); it printed: {}",
+                    self.log_text()
+                )));
+            }
+            if let Ok(mut agent) = self.agent_within(Duration::from_secs(2)) {
+                if let Ok(version) = agent.ping(Duration::from_secs(2)) {
+                    return Ok(version);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(AgentError::Timeout(format!(
+                    "the wasm machine's agent did not answer on {} within {timeout:?}; it \
+                     printed: {}",
+                    self.socket.display(),
+                    self.log_text()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A connection to the agent.
+    ///
+    /// # Errors
+    ///
+    /// The machine or its agent is not listening.
+    pub fn agent(&self) -> Result<GuestAgent> {
+        self.agent_within(Duration::from_secs(10))
+    }
+
+    fn agent_within(&self, timeout: Duration) -> Result<GuestAgent> {
+        GuestAgent::over_unix_vsock(&self.socket, hv2_guest_agent::GUEST_AGENT_PORT, timeout)
+    }
+
+    /// Stop the machine, and wait for that. Its memory, which holds its
+    /// root, is gone.
+    ///
+    /// Returns how `iu` ended.
+    pub fn stop(mut self) -> std::result::Result<std::process::ExitStatus, String> {
+        self.end()
+    }
+
+    fn end(&mut self) -> std::result::Result<std::process::ExitStatus, String> {
+        self.stopped = true;
+        let status = {
+            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            // Our own child, by its handle: never anything found by name.
+            let _ = child.kill();
+            child.wait().map_err(|e| format!("waiting for iu: {e}"))
+        };
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(&self.archive);
+        status
+    }
+
+    /// The last of what the machine's console printed, for an operator.
+    pub fn log_text(&self) -> String {
+        let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes: Vec<u8> = log.iter().copied().collect();
+        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+        if text.is_empty() {
+            "nothing".to_string()
+        } else {
+            text
+        }
+    }
+}
+
+impl Drop for WasmGuest {
+    fn drop(&mut self) {
+        if !self.stopped {
+            let _ = self.end();
+        }
+    }
+}
+
+/// Keep the last [`LOG_BYTES`] of `stream` in `log`, on a thread of its own.
+fn keep_tail(mut stream: impl Read + Send + 'static, log: Arc<Mutex<VecDeque<u8>>>) {
+    let _ = std::thread::Builder::new()
+        .name("hv2-wasm-console".to_string())
+        .spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => {
+                        let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+                        log.extend(&chunk[..n]);
+                        let excess = log.len().saturating_sub(LOG_BYTES);
+                        log.drain(..excess);
+                    }
+                }
+            }
+        });
+}
+
+/// The archive appended to the guest's initrd: the agent and our init.
+pub fn agent_archive(agent: &[u8]) -> Vec<u8> {
+    newc(&[
+        ("hv2", 0o040_755, &[]),
+        (&AGENT_INSIDE[1..], 0o100_755, agent),
+        (&INIT_INSIDE[1..], 0o100_755, INIT.as_bytes()),
+    ])
+}
+
+/// A cpio archive in the "newc" format the kernel unpacks into its initial
+/// root: per entry, a 110-byte header of hexadecimal fields, the name with
+/// its NUL, the data, each padded to 4 bytes; then a `TRAILER!!!` entry.
+fn newc(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let trailer: (&str, u32, &[u8]) = ("TRAILER!!!", 0, &[]);
+    for (ino, (name, mode, data)) in entries.iter().chain([&trailer]).enumerate() {
+        let name_len = name.len() + 1;
+        // ino, mode, uid, gid, nlink, mtime, filesize, devmajor, devminor,
+        // rdevmajor, rdevminor, namesize, check.
+        let fields = [
+            ino as u64 + 1,
+            u64::from(*mode),
+            0,
+            0,
+            1,
+            0,
+            data.len() as u64,
+            0,
+            0,
+            0,
+            0,
+            name_len as u64,
+            0,
+        ];
+        out.extend_from_slice(b"070701");
+        for field in fields {
+            out.extend_from_slice(format!("{field:08X}").as_bytes());
+        }
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// Make `dir` if missing, owner-only either way.
+fn make_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let failed =
+        |e: std::io::Error| AgentError::Script(format!("the run directory {}: {e}", dir.display()));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(failed)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+
+    /// Walk a newc archive: (name, mode, data) per entry, trailer excluded.
+    fn entries(archive: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        loop {
+            let header = &archive[at..at + 110];
+            assert_eq!(&header[..6], b"070701", "a newc header at {at}");
+            let field = |i: usize| {
+                u32::from_str_radix(
+                    std::str::from_utf8(&header[6 + 8 * i..14 + 8 * i]).unwrap(),
+                    16,
+                )
+                .unwrap()
+            };
+            let (mode, size, name_len) = (field(1), field(6) as usize, field(11) as usize);
+            let name = std::str::from_utf8(&archive[at + 110..at + 110 + name_len - 1])
+                .unwrap()
+                .to_string();
+            assert_eq!(
+                archive[at + 110 + name_len - 1],
+                0,
+                "the name ends in a NUL"
+            );
+            at = (at + 110 + name_len).next_multiple_of(4);
+            let data = archive[at..at + size].to_vec();
+            at = (at + size).next_multiple_of(4);
+            if name == "TRAILER!!!" {
+                assert_eq!(at, archive.len(), "nothing after the trailer");
+                return found;
+            }
+            found.push((name, mode, data));
+        }
+    }
+
+    #[test]
+    fn the_archive_holds_the_agent_and_an_init_that_runs_the_guests() {
+        let agent = b"\x7fELF not really, five bytes over a boundary";
+        let archive = agent_archive(agent);
+        assert_eq!(archive.len() % 4, 0);
+        let found = entries(&archive);
+        let names: Vec<&str> = found.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(names, ["hv2", "hv2/agentd", "hv2/init"]);
+        assert_eq!(found[0].1, 0o040_755, "a directory");
+        assert_eq!((found[1].1, found[1].2.as_slice()), (0o100_755, &agent[..]));
+        let init = String::from_utf8(found[2].2.clone()).unwrap();
+        assert!(init.starts_with("#!/bin/busybox sh\n"));
+        assert!(init.contains("exec /hv2/agentd"), "{init}");
+        assert!(
+            init.trim_end().ends_with("exec /init \"$@\""),
+            "the guest's own init runs last, as PID 1: {init}"
+        );
+        assert!(CMDLINE.contains(&format!("rdinit={INIT_INSIDE}")));
+    }
+
+    /// A stand-in for `iu`'s side of the socket: answers one handshake as
+    /// `reply`, then echoes.
+    fn device(dir: &Path, reply: &'static [u8]) -> (PathBuf, std::thread::JoinHandle<String>) {
+        let path = dir.join("v.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while line.last() != Some(&b'\n') {
+                stream.read_exact(&mut byte).unwrap();
+                line.push(byte[0]);
+            }
+            stream.write_all(reply).unwrap();
+            let mut rest = [0u8; 5];
+            if reply.starts_with(b"OK ") {
+                stream.read_exact(&mut rest).unwrap();
+                stream.write_all(&rest).unwrap();
+            }
+            String::from_utf8(line).unwrap()
+        });
+        (path, thread)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hv2-wasm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_connection_asks_for_the_port_and_then_carries_bytes() {
+        use crate::guest_agent::{GuestChannel, UnixChannel};
+        let dir = scratch("ok");
+        // The agent's bytes may follow the answer at once; none may be lost.
+        let (path, device) = device(&dir, b"OK 49152\n");
+        let mut channel =
+            UnixChannel::connect_vsock_port(&path, 1024, Duration::from_secs(5)).unwrap();
+        let mut sent = 0;
+        while sent < 5 {
+            sent += channel.send(&b"hello"[sent..]).unwrap();
+        }
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got.len() < 5 && Instant::now() < deadline {
+            channel.wait(Duration::from_millis(100));
+            got.extend(channel.recv().unwrap());
+        }
+        assert_eq!(got, b"hello");
+        assert_eq!(device.join().unwrap(), "CONNECT 1024\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_listening_on_the_port_is_said_so() {
+        use crate::guest_agent::UnixChannel;
+        let dir = scratch("refused");
+        let (path, device) = device(&dir, b"");
+        let error = UnixChannel::connect_vsock_port(&path, 1024, Duration::from_secs(5))
+            .err()
+            .expect("refused");
+        assert!(
+            error
+                .to_string()
+                .contains("nothing in the guest is listening"),
+            "{error}"
+        );
+        device.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_that_is_not_ok_is_refused() {
+        use crate::guest_agent::UnixChannel;
+        let dir = scratch("bad");
+        let (path, device) = device(&dir, b"NO 1\n");
+        let error = UnixChannel::connect_vsock_port(&path, 1024, Duration::from_secs(5))
+            .err()
+            .expect("refused");
+        assert!(error.to_string().contains("NO 1"), "{error}");
+        device.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_iu_is_refused_before_anything_starts() {
+        let dir = scratch("missing");
+        let config = WasmGuestConfig::new(
+            dir.join("no-iu"),
+            dir.join("no-kernel"),
+            dir.join("no-agent"),
+            dir.join("run"),
+        );
+        let error = WasmGuest::start(&config).expect_err("refused");
+        assert!(error.to_string().contains("iu"), "{error}");
+        assert!(
+            !dir.join("run").exists(),
+            "nothing made for a machine that cannot start"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

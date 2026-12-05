@@ -5391,6 +5391,45 @@ impl HyperMachineOntology {
                     .to_string(),
                 reference: "docs/PROCESS_BACKEND.md#the-boundary".to_string(),
             },
+            Guardrail {
+                id: "wasm-backend-is-software-isolation".to_string(),
+                severity: GuardrailSeverity::Warning,
+                title: "Wasm-backend sandboxes rest on software isolation and keep nothing \
+                    when stopped"
+                    .to_string(),
+                description: "A node started with `--backend wasm` runs each sandbox as a \
+                    wasm machine: unkernel's Linux compiled to WebAssembly, run by \
+                    IronUnkernel's `iu` as the daemon's own host uid. The workload's system \
+                    calls reach the guest's kernel, not the host's, but the boundary is \
+                    Wasmtime's validator and Cranelift compiler, not the CPU's \
+                    virtualization: a bug in either escapes every sandbox on the node. The \
+                    node trusts `iu` and the kernel files it was given. Each machine has one \
+                    vCPU, no network and no disk; its root is in its memory and is gone when \
+                    it stops. Pausing, autoPause, idleTimeout, memory snapshots, fork, \
+                    checkpoints, templates from images, 9P volumes and block disks are \
+                    refused."
+                    .to_string(),
+                applies_to: [
+                    "node_create_sandbox",
+                    "node_create_sandbox_v2",
+                    "node_daytona_create_sandbox",
+                    "node_daytona_v2_create_sandbox",
+                    "node_exec_in_sandbox",
+                    "node_connect_sandbox",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+                condition: "The node runs `--backend wasm` and its sandboxes run code from \
+                    parties who must not reach the host or each other, or keep files that \
+                    must outlive the sandbox."
+                    .to_string(),
+                mitigation: "Use the microVM backend for mutually untrusted tenants. Read a \
+                    wasm sandbox's results out before it stops. Give the node `iu`, the \
+                    kernels and the agent from paths only its operator can write."
+                    .to_string(),
+                reference: "docs/WASM_BACKEND.md#the-boundary".to_string(),
+            },
         ]
         .into_iter()
         .chain(template_operations::template_guardrails())
@@ -8852,6 +8891,7 @@ mod tests {
             "daytona-node-main-api-is-every-tenants",
             "daytona-records-and-lifecycle",
             "process-backend-shares-the-host-kernel",
+            "wasm-backend-is-software-isolation",
         ];
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for id in ids {

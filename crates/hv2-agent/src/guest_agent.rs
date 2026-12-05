@@ -290,6 +290,80 @@ impl UnixChannel {
         stream.set_nonblocking(true).map_err(failed)?;
         Ok(Self { stream, open: true })
     }
+
+    /// Connect to `port` in a guest whose vsock device's host side is the
+    /// Unix socket at `path` (a wasm machine), by Firecracker's convention:
+    /// write `CONNECT <port>\n`, read `OK <host port>\n`. A guest with
+    /// nothing listening on `port` closes the connection instead.
+    ///
+    /// The answer is read a byte at a time, so the guest's first bytes,
+    /// which may follow it at once, stay in the socket for the channel.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Timeout`] if no answer came within `timeout`;
+    /// [`AgentError::Script`] if the socket could not be reached, nothing is
+    /// listening on `port`, or the answer was not `OK`.
+    pub fn connect_vsock_port(
+        path: &std::path::Path,
+        port: u32,
+        timeout: Duration,
+    ) -> Result<Self> {
+        use std::io::{Read, Write};
+        let failed = |e: std::io::Error| {
+            AgentError::Script(format!("vsock port {port} at {}: {e}", path.display()))
+        };
+        let mut stream = std::os::unix::net::UnixStream::connect(path).map_err(failed)?;
+        let bound = Some(timeout.max(Duration::from_millis(1)));
+        stream.set_read_timeout(bound).map_err(failed)?;
+        stream.set_write_timeout(bound).map_err(failed)?;
+        stream
+            .write_all(format!("CONNECT {port}\n").as_bytes())
+            .map_err(failed)?;
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while line.last() != Some(&b'\n') {
+            if line.len() > 64 {
+                return Err(AgentError::Script(format!(
+                    "vsock port {port} at {}: the answer to CONNECT is too long",
+                    path.display()
+                )));
+            }
+            match stream.read(&mut byte) {
+                Ok(0) => {
+                    return Err(AgentError::Script(format!(
+                        "nothing in the guest is listening on vsock port {port} (at {})",
+                        path.display()
+                    )))
+                }
+                Ok(_) => line.push(byte[0]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(AgentError::Timeout(format!(
+                        "vsock port {port} at {}: no answer to CONNECT within {timeout:?}",
+                        path.display()
+                    )))
+                }
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        if !line.starts_with(b"OK ") {
+            return Err(AgentError::Script(format!(
+                "vsock port {port} at {}: the device answered {:?} to CONNECT",
+                path.display(),
+                String::from_utf8_lossy(&line).trim()
+            )));
+        }
+        stream.set_read_timeout(None).map_err(failed)?;
+        stream.set_write_timeout(None).map_err(failed)?;
+        stream.set_nonblocking(true).map_err(failed)?;
+        Ok(Self { stream, open: true })
+    }
 }
 
 #[cfg(unix)]
@@ -669,6 +743,20 @@ impl GuestAgent {
     #[cfg(unix)]
     pub fn over_unix(path: &std::path::Path) -> Result<Self> {
         Ok(Self::new(Box::new(UnixChannel::connect(path)?)))
+    }
+
+    /// Connect to an agent on vsock `port` of a guest whose vsock device's
+    /// host side is the Unix socket at `path`: a wasm machine (see
+    /// [`UnixChannel::connect_vsock_port`]).
+    ///
+    /// # Errors
+    ///
+    /// The socket could not be reached, or nothing answered on `port`.
+    #[cfg(unix)]
+    pub fn over_unix_vsock(path: &std::path::Path, port: u32, timeout: Duration) -> Result<Self> {
+        Ok(Self::new(Box::new(UnixChannel::connect_vsock_port(
+            path, port, timeout,
+        )?)))
     }
 
     /// Ask the agent to identify itself.

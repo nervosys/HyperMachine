@@ -2276,8 +2276,15 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The type of `setrlimit`'s resource: glibc gives it a name of its own,
+/// musl (the static guest agent's libc) a plain `int`.
+#[cfg(target_env = "gnu")]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(not(target_env = "gnu"))]
+type RlimitResource = libc::c_int;
+
 /// `setrlimit`, both soft and hard.
-fn set_rlimit(resource: libc::__rlimit_resource_t, value: u64) -> std::io::Result<()> {
+fn set_rlimit(resource: RlimitResource, value: u64) -> std::io::Result<()> {
     let limit = libc::rlimit {
         rlim_cur: value,
         rlim_max: value,

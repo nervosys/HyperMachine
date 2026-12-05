@@ -74,6 +74,8 @@ pub mod tasks;
 pub mod telemetry;
 pub mod tools;
 pub mod vm_host;
+#[cfg(target_os = "linux")]
+pub mod wasm_guest;
 
 pub use actions::{
     ActionCategory, ActionError, ActionExecutor, ActionQueue, ActionRequest, ActionResponse,
