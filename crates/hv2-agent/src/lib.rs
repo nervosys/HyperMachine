@@ -64,8 +64,6 @@ pub mod planning;
 pub mod policies;
 #[cfg(target_os = "linux")]
 pub mod process_guest;
-#[cfg(target_os = "linux")]
-pub mod wasm_guest;
 pub mod reasoning;
 pub mod runtime;
 pub mod sandbox;
@@ -76,6 +74,8 @@ pub mod tasks;
 pub mod telemetry;
 pub mod tools;
 pub mod vm_host;
+#[cfg(target_os = "linux")]
+pub mod wasm_guest;
 
 pub use actions::{
     ActionCategory, ActionError, ActionExecutor, ActionQueue, ActionRequest, ActionResponse,
