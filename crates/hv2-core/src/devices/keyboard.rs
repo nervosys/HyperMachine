@@ -10,7 +10,7 @@
 //! - 0x60: Data port (read/write)
 //! - 0x64: Status register (read) / Command register (write)
 
-use crate::input::ps2_mouse::{MouseButtons, Ps2Mouse};
+use crate::input::ps2_mouse::{MouseButtons, MouseProtocol, Ps2Mouse};
 use crate::interrupt::Pic8259;
 use crate::{Device, DeviceType, Result};
 use async_trait::async_trait;
@@ -193,6 +193,22 @@ impl KeyboardState {
             // interrupt controller (it never reads the PIC).
             self.raise_irq(aux);
         }
+    }
+
+    /// Whether host pointer input can reach the guest now: the guest has the
+    /// mouse port enabled and has turned reporting on.
+    fn mouse_listening(&self) -> Result<()> {
+        if (self.ccb & CCB_DISABLE_AUX) != 0 {
+            return Err(crate::Error::Device(
+                "the mouse port is disabled by the guest".to_string(),
+            ));
+        }
+        if !self.mouse.is_reporting_enabled() {
+            return Err(crate::Error::Device(
+                "the guest has not enabled mouse reporting (0xF4)".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Move what the mouse has to say into the output buffer, as far as there
@@ -512,16 +528,7 @@ impl Device for KeyboardDevice {
             )));
         }
         let mut state = self.state.lock();
-        if (state.ccb & CCB_DISABLE_AUX) != 0 {
-            return Err(crate::Error::Device(
-                "the mouse port is disabled by the guest".to_string(),
-            ));
-        }
-        if !state.mouse.is_reporting_enabled() {
-            return Err(crate::Error::Device(
-                "the guest has not enabled mouse reporting (0xF4)".to_string(),
-            ));
-        }
+        state.mouse_listening()?;
         let changed = buttons != state.mouse.buttons().to_byte();
         if dx == 0 && dy == 0 && !changed {
             return Ok(());
@@ -547,6 +554,54 @@ impl Device for KeyboardDevice {
             state.mouse.move_with_buttons(sx as i16, sy as i16, held);
             rx -= sx;
             ry -= sy;
+        }
+        state.pump_aux();
+        Ok(())
+    }
+
+    /// Host wheel notches as the fourth byte of IntelliMouse packets, with
+    /// the buttons as they are and no motion.
+    ///
+    /// The byte counts the other way from `notches`: a PS/2 wheel reports a
+    /// notch towards the user as positive. A guest's mouse speaks 3-byte
+    /// packets until it is switched to the IntelliMouse protocol (sample
+    /// rates 200, 100, 80); until then a wheel is refused, as there is no
+    /// byte to carry it. More notches than a packet carries (127, or 7 under
+    /// the Explorer protocol) become several packets, all or none, as
+    /// [`Self::pointer_input`] does.
+    fn wheel_input(&mut self, notches: i32) -> Result<()> {
+        let mut state = self.state.lock();
+        state.mouse_listening()?;
+        let step: i64 = match state.mouse.protocol() {
+            MouseProtocol::Standard => {
+                return Err(crate::Error::Device(
+                    "the guest's mouse sends 3-byte packets, which carry no wheel: it has not \
+                     switched on the IntelliMouse protocol (sample rates 200, 100, 80)"
+                        .to_string(),
+                ))
+            }
+            MouseProtocol::Intellimouse => 127,
+            MouseProtocol::Explorer => 7,
+        };
+        if notches == 0 {
+            return Ok(());
+        }
+        let mut left = -i64::from(notches);
+        let packets = left.unsigned_abs().div_ceil(step as u64) as usize;
+        let size = state.mouse.protocol().packet_size();
+        let room = OUTPUT_LIMIT
+            .saturating_sub(state.output_buffer.len())
+            .saturating_sub(state.mouse.output_len());
+        if packets.saturating_mul(size) > room {
+            return Err(crate::Error::Device(format!(
+                "the mouse buffer has room for {room} more byte(s), {} were needed",
+                packets.saturating_mul(size)
+            )));
+        }
+        while left != 0 {
+            let notch = left.clamp(-step, step);
+            state.mouse.scroll(notch as i8);
+            left -= notch;
         }
         state.pump_aux();
         Ok(())
@@ -828,6 +883,56 @@ mod tests {
         assert_eq!(kbd.pending_interrupt(), Some(AUX_IRQ));
     }
 
+    /// Switch the mouse to IntelliMouse the way a guest does, reading each
+    /// ACK, and confirm it with the device ID.
+    fn knock(kbd: &KeyboardDevice) {
+        for byte in [0xF3, 200, 0xF3, 100, 0xF3, 80] {
+            to_mouse(kbd, byte);
+            assert_eq!(poll_byte(kbd), (0xFA, true));
+        }
+        to_mouse(kbd, 0xF2);
+        assert_eq!(poll_byte(kbd), (0xFA, true));
+        assert_eq!(poll_byte(kbd), (0x03, true), "IntelliMouse's device ID");
+    }
+
+    #[tokio::test]
+    async fn a_wheel_needs_the_intellimouse_protocol_and_counts_the_other_way() {
+        let mut kbd = KeyboardDevice::new();
+        to_mouse(&kbd, 0xF4);
+        poll_byte(&kbd);
+        let refused = kbd.wheel_input(1).unwrap_err().to_string();
+        assert!(refused.contains("3-byte packets"), "{refused}");
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "nothing was queued");
+
+        knock(&kbd);
+        // One notch away from the user: the fourth byte says -1.
+        kbd.wheel_input(1).unwrap();
+        let packet: Vec<_> = (0..4).map(|_| poll_byte(&kbd)).collect();
+        assert!(packet.iter().all(|&(_, aux)| aux));
+        assert_eq!(
+            packet.iter().map(|&(b, _)| b).collect::<Vec<_>>(),
+            [0x08, 0, 0, 0xFF]
+        );
+        // Motion packets grow a fourth byte too, with no wheel in it.
+        kbd.pointer_input(2, 0, 0b010).unwrap();
+        let bytes: Vec<u8> = (0..4).map(|_| poll_byte(&kbd).0).collect();
+        assert_eq!(bytes, [0x08 | 0x02, 2, 0, 0]);
+        // The buttons stay held through a wheel, and 200 notches towards the
+        // user are two packets: 127 and 73.
+        kbd.wheel_input(-200).unwrap();
+        let bytes: Vec<u8> = (0..8).map(|_| poll_byte(&kbd).0).collect();
+        assert_eq!(bytes, [0x0A, 0, 0, 127, 0x0A, 0, 0, 73]);
+        // Sixteen bytes hold four packets, not five; refused whole.
+        assert!(kbd.wheel_input(5 * 127).is_err());
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "nothing was queued");
+        assert!(
+            kbd.wheel_input(i32::MIN).is_err(),
+            "far too many, no overflow"
+        );
+        kbd.wheel_input(0).unwrap();
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "no notches, no packet");
+    }
+
     #[tokio::test]
     async fn a_disabled_mouse_port_takes_no_pointer_input() {
         let mut kbd = KeyboardDevice::new();
@@ -836,6 +941,7 @@ mod tests {
         kbd.write_command(CMD_DISABLE_AUX);
         assert!(kbd.pointer_input(1, 1, 0).is_err());
         assert!(kbd.pointer_input(0, 0, 8).is_err(), "no fourth button");
+        assert!(kbd.wheel_input(1).is_err());
     }
 
     #[tokio::test]

@@ -3768,6 +3768,31 @@ impl VM {
         result
     }
 
+    /// Turn the guest's PS/2 mouse wheel by `notches`: positive away from
+    /// the user (scrolling up), as Windows' `WM_MOUSEWHEEL` counts them, one
+    /// per 120 of its delta.
+    ///
+    /// The wheel reaches the guest only once it has switched its mouse to
+    /// the IntelliMouse protocol: `0xF3` sample rates 200, 100 and 80, after
+    /// which `0xF2` reads device ID 3 and every packet has a fourth byte, the
+    /// wheel's movement (positive towards the user). A guest that has not is
+    /// sent nothing. The buttons stay as the last [`Self::send_pointer`] left
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_pointer`]; also a guest whose mouse still sends 3-byte
+    /// packets.
+    pub async fn send_wheel(&self, notches: i32) -> Result<()> {
+        let controller = self
+            .devices
+            .get_device("i8042")
+            .await
+            .ok_or_else(|| Error::Device("this VM has no keyboard controller".to_string()))?;
+        let result = controller.write().await.wheel_input(notches);
+        result
+    }
+
     /// Give the guest a linear framebuffer: `width` x `height` pixels of
     /// `XRGB8888` (bytes B, G, R, X in memory), rows packed, at guest address
     /// `gpa`. It is host memory mapped into the guest outside RAM, so the guest
