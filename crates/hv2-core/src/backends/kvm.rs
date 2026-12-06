@@ -878,6 +878,31 @@ impl HypervisorBackend for KvmBackend {
         Ok(())
     }
 
+    async fn map_host_region(&self, region: crate::hypervisor::HostRegion) -> Result<()> {
+        let kvm_vm = self
+            .vm
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                Error::Hypervisor("create_vm must run before host memory is mapped".into())
+            })?;
+        if !region.writable {
+            // SAFETY: `KVM_CHECK_EXTENSION` is a system ioctl on `/dev/kvm`
+            // with no side effects.
+            let read_only_supported =
+                unsafe { kvm_check_extension(self.kvm_fd, KVM_CAP_READONLY_MEM) }
+                    .map(|v| v > 0)
+                    .unwrap_or(false);
+            if !read_only_supported {
+                return Err(Error::NotSupported(
+                    "this KVM does not support read-only memory slots".into(),
+                ));
+            }
+        }
+        kvm_vm.map_host_region(region)
+    }
+
     async fn map_shared_rom(&self, guest_addr: u64, host_addr: u64, len: u64) -> Result<()> {
         let kvm_vm = self
             .vm
@@ -1437,6 +1462,18 @@ pub struct KvmVm {
     /// [`Self::discard_guest_memory`] puts anonymous memory back over them,
     /// since discarding a file page brings back the file, not zeros.
     file_backed: std::sync::Mutex<Vec<(usize, usize, u64)>>,
+    /// Host memory other owners map into the guest, outside RAM: each with
+    /// its slot and what keeps the memory alive, which is released only
+    /// after the VM fd is closed (fields drop after `Drop::drop`).
+    host_regions: std::sync::Mutex<Vec<KvmHostRegion>>,
+}
+
+/// One mapping made by [`KvmVm::map_host_region`].
+struct KvmHostRegion {
+    gpa: u64,
+    len: u64,
+    slot: u32,
+    _owner: Arc<dyn std::any::Any + Send + Sync>,
 }
 
 /// Transparent huge page size on x86-64.
@@ -1657,6 +1694,7 @@ impl KvmVm {
                 irqchip_in_kernel,
                 framebuffer: std::sync::Mutex::new(None),
                 file_backed: std::sync::Mutex::new(Vec::new()),
+                host_regions: std::sync::Mutex::new(Vec::new()),
             })
         }
     }
@@ -2152,6 +2190,78 @@ impl KvmVm {
 
     /// Memory slot for the framebuffer: slots 0 and 1 are RAM.
     const FRAMEBUFFER_SLOT: u32 = 2;
+
+    /// The first slot for host regions: 0 and 1 are RAM, 2 the framebuffer
+    /// or a shared ROM; the rest below this are left for those to grow.
+    const FIRST_HOST_REGION_SLOT: u32 = 8;
+
+    /// Map host memory the caller owns into the guest outside RAM, or, for a
+    /// `gpa` and `len` already mapped this way, change whether the guest may
+    /// write it.
+    ///
+    /// KVM cannot change a slot's flags in place, so a remap deletes the slot
+    /// and adds it again with the new flags; a vCPU touching the range in
+    /// between takes an MMIO exit, which the region's owner handles.
+    ///
+    /// # Errors
+    ///
+    /// A range that is not page aligned, overlaps RAM or another region (or
+    /// overlaps one without matching it), or that KVM refuses.
+    pub fn map_host_region(&self, region: crate::hypervisor::HostRegion) -> Result<()> {
+        let page = 4096;
+        if region.len == 0
+            || !region.gpa.is_multiple_of(page)
+            || !region.host_addr.is_multiple_of(page)
+            || !region.len.is_multiple_of(page)
+        {
+            return Err(Error::Memory(format!(
+                "host region {:#x}+{:#x} must be page aligned and non-empty",
+                region.gpa, region.len
+            )));
+        }
+        let end = region.gpa.saturating_add(region.len);
+        if crate::memory::ram_ranges(self.memory_size)
+            .iter()
+            .any(|(start, len)| region.gpa < start + len && end > *start)
+        {
+            return Err(Error::Memory(format!(
+                "host region at {:#x} overlaps RAM",
+                region.gpa
+            )));
+        }
+        let flags = if region.writable { 0 } else { KVM_MEM_READONLY };
+        let mut regions = self.host_regions.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = regions
+            .iter()
+            .position(|r| region.gpa < r.gpa + r.len && end > r.gpa);
+        let slot = match existing {
+            Some(index) => {
+                let old = &regions[index];
+                if old.gpa != region.gpa || old.len != region.len {
+                    return Err(Error::Memory(format!(
+                        "host region {:#x}+{:#x} overlaps {:#x}+{:#x} without matching it",
+                        region.gpa, region.len, old.gpa, old.len
+                    )));
+                }
+                let slot = old.slot;
+                // A slot of size zero is deleted.
+                self.map_memory_with_flags(slot, region.gpa, 0, 0, 0)?;
+                regions.remove(index);
+                slot
+            }
+            None => (Self::FIRST_HOST_REGION_SLOT..)
+                .find(|s| regions.iter().all(|r| r.slot != *s))
+                .unwrap_or(Self::FIRST_HOST_REGION_SLOT),
+        };
+        self.map_memory_with_flags(slot, region.gpa, region.len, region.host_addr, flags)?;
+        regions.push(KvmHostRegion {
+            gpa: region.gpa,
+            len: region.len,
+            slot,
+            _owner: region.owner,
+        });
+        Ok(())
+    }
 
     /// Map `size` bytes of fresh anonymous host memory into the guest at
     /// `gpa`, outside RAM, so the guest draws without exits and

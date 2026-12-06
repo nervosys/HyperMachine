@@ -190,6 +190,34 @@ pub struct HypervisorCapabilities {
 /// whole run is the difference between a diagnostic and an out-of-memory.
 pub const TRACE_TAIL: usize = 64;
 
+/// Host memory the caller owns, to be shown to the guest outside RAM.
+///
+/// See [`HypervisorBackend::map_host_region`].
+pub struct HostRegion {
+    /// Where the guest sees it: page aligned, outside RAM.
+    pub gpa: u64,
+    /// Where it is in this process: page aligned.
+    pub host_addr: u64,
+    /// How long it is: a whole number of pages.
+    pub len: u64,
+    /// Whether the guest may write it. When not, a guest write exits as an
+    /// MMIO write at that address rather than reaching the memory.
+    pub writable: bool,
+    /// What keeps `host_addr` valid. The backend holds it for as long as it
+    /// maps the region, so the memory cannot be freed under the guest.
+    pub owner: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for HostRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostRegion")
+            .field("gpa", &format_args!("{:#x}", self.gpa))
+            .field("len", &format_args!("{:#x}", self.len))
+            .field("writable", &self.writable)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a single-step trace saw.
 #[derive(Debug, Clone)]
 pub struct SingleStepTrace {
@@ -306,6 +334,26 @@ pub trait HypervisorBackend: Send + Sync {
     /// allocation path and should say what.
     fn guest_memory_starts_zeroed(&self) -> bool {
         false
+    }
+
+    /// Show the guest host memory the caller owns, outside RAM: a
+    /// persistent store, say, whose pages are a shared mapping of a file.
+    ///
+    /// Mapping the same `gpa` and `len` again replaces the earlier mapping,
+    /// which is how a region becomes read-only mid-run. Must follow
+    /// `create_vm`.
+    ///
+    /// # Errors
+    ///
+    /// A range that is not page aligned, overlaps RAM or another region, or
+    /// that the hypervisor refuses; and the default, for a backend that
+    /// cannot map host memory into a guest.
+    async fn map_host_region(&self, region: HostRegion) -> Result<()> {
+        let _ = region;
+        Err(Error::NotSupported(format!(
+            "the {} backend cannot map host memory into a guest",
+            self.platform()
+        )))
     }
 
     /// Show the guest a region of host memory it may read but not write.

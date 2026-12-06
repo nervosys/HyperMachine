@@ -17,6 +17,7 @@ pub mod pci_config_io;
 pub mod rtc;
 pub mod serial;
 pub mod timer;
+pub mod varstore;
 pub mod vga;
 pub mod virtio;
 pub mod virtio_blk;

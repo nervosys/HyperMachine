@@ -493,6 +493,14 @@ impl HypervisorBackend for WhpxBackend {
             .map(|ptr| ptr as u64)
     }
 
+    async fn map_host_region(&self, region: crate::hypervisor::HostRegion) -> Result<()> {
+        let vm =
+            self.vm.read().clone().ok_or_else(|| {
+                Error::VM("create_vm must run before host memory is mapped".into())
+            })?;
+        vm.map_host_region(region)
+    }
+
     async fn attach_framebuffer(&self, gpa: u64, size: u64) -> Result<()> {
         let vm =
             self.vm.read().clone().ok_or_else(|| {
@@ -687,6 +695,10 @@ pub struct WhpxVm {
     /// A linear framebuffer mapped outside RAM: host pointer (as an address),
     /// guest address and size. Freed after the partition, like RAM.
     framebuffer: RwLock<Option<(usize, u64, u64)>>,
+    /// Host memory other owners map into the guest, outside RAM: guest
+    /// address, length, and what keeps the memory alive. Unmapped in Drop
+    /// before the partition goes; the owners are released after.
+    host_regions: RwLock<Vec<(u64, u64, Arc<dyn std::any::Any + Send + Sync>)>>,
 }
 
 impl WhpxVm {
@@ -861,6 +873,7 @@ impl WhpxVm {
                 io_handlers: RwLock::new(std::collections::HashMap::new()),
                 mmio_handlers: RwLock::new(std::collections::BTreeMap::new()),
                 framebuffer: RwLock::new(None),
+                host_regions: RwLock::new(Vec::new()),
             })
         }
     }
@@ -928,6 +941,93 @@ impl WhpxVm {
             *slot = Some((ptr as usize, gpa, size));
         }
         Ok(())
+    }
+
+    /// Map host memory the caller owns into the guest outside RAM, or, for a
+    /// `gpa` and `len` already mapped this way, change whether the guest may
+    /// write it: the range is unmapped and mapped again with the new access,
+    /// and a vCPU touching it in between takes a memory-access exit, which
+    /// the region's owner handles.
+    ///
+    /// # Errors
+    ///
+    /// A range that is not page aligned, overlaps RAM or another region (or
+    /// overlaps one without matching it), or that the hypervisor refuses.
+    #[cfg(target_os = "windows")]
+    pub fn map_host_region(&self, region: crate::hypervisor::HostRegion) -> Result<()> {
+        let page = 4096;
+        if region.len == 0
+            || !region.gpa.is_multiple_of(page)
+            || !region.host_addr.is_multiple_of(page)
+            || !region.len.is_multiple_of(page)
+        {
+            return Err(Error::Memory(format!(
+                "host region {:#x}+{:#x} must be page aligned and non-empty",
+                region.gpa, region.len
+            )));
+        }
+        let end = region.gpa.saturating_add(region.len);
+        if crate::memory::ram_ranges(self.memory_size)
+            .iter()
+            .any(|(start, len)| region.gpa < start + len && end > *start)
+        {
+            return Err(Error::Memory(format!(
+                "host region at {:#x} overlaps RAM",
+                region.gpa
+            )));
+        }
+        let mut regions = self.host_regions.write();
+        if let Some(index) = regions
+            .iter()
+            .position(|(gpa, len, _)| region.gpa < gpa + len && end > *gpa)
+        {
+            let (gpa, len, _) = regions[index];
+            if gpa != region.gpa || len != region.len {
+                return Err(Error::Memory(format!(
+                    "host region {:#x}+{:#x} overlaps {gpa:#x}+{len:#x} without matching it",
+                    region.gpa, region.len
+                )));
+            }
+            // SAFETY: a range this VM mapped, unmapped once.
+            let hr = unsafe { WHvUnmapGpaRange(self.partition, gpa, len) };
+            if hr != S_OK {
+                return Err(Error::VM(format!(
+                    "failed to unmap the host region at {gpa:#x}: HRESULT 0x{hr:08X}"
+                )));
+            }
+            regions.remove(index);
+        }
+        let flags = if region.writable {
+            WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite
+        } else {
+            WHvMapGpaRangeFlagRead
+        };
+        // SAFETY: page-aligned host memory that `region.owner` keeps alive,
+        // held below for as long as the range is mapped.
+        let hr = unsafe {
+            WHvMapGpaRange(
+                self.partition,
+                region.host_addr as *const VOID,
+                region.gpa,
+                region.len,
+                flags,
+            )
+        };
+        if hr != S_OK {
+            return Err(Error::VM(format!(
+                "failed to map the host region at {:#x}: HRESULT 0x{hr:08X}",
+                region.gpa
+            )));
+        }
+        regions.push((region.gpa, region.len, region.owner));
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn map_host_region(&self, _region: crate::hypervisor::HostRegion) -> Result<()> {
+        Err(Error::VM(
+            "WHPX backend is only available on Windows".into(),
+        ))
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1391,6 +1491,16 @@ impl Drop for WhpxVm {
                     if hr != 0 {
                         tracing::warn!(hresult = hr, "WHvUnmapGpaRange failed during Drop");
                     }
+                }
+            }
+
+            for (gpa, len, _) in self.host_regions.read().iter() {
+                let hr = WHvUnmapGpaRange(self.partition, *gpa, *len);
+                if hr != 0 {
+                    tracing::warn!(
+                        hresult = hr,
+                        "WHvUnmapGpaRange (host region) failed during Drop"
+                    );
                 }
             }
 
