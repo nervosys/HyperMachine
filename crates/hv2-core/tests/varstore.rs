@@ -220,7 +220,18 @@ async fn a_restored_guest_finds_its_store_locked_and_not_rolled_back() {
     let console = console_when(&first, |c| c.contains('L')).await;
     assert_eq!(console, "L", "the guest locked its store and is waiting");
     first.pause().await.expect("pause");
-    first.snapshot(&snapshot).await.expect("snapshot");
+    match first.snapshot(&snapshot).await {
+        Ok(_) => {}
+        // Some GitHub Windows runners refuse a vCPU register read that a
+        // snapshot needs (whpx_state's `round_trip` skips on it too); the
+        // error names the register.
+        Err(e) if e.to_string().contains("0xC0350005") => {
+            eprintln!("skipping: this host cannot snapshot a vCPU: {e}");
+            let _ = first.stop().await;
+            return;
+        }
+        Err(e) => panic!("snapshot: {e}"),
+    }
     first.stop().await.expect("stop");
     drop(first);
 
