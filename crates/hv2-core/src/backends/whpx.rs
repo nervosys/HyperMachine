@@ -619,9 +619,7 @@ impl HypervisorBackend for WhpxBackend {
                 let ip = (*entry & 0xF) as u16;
                 whpx_vcpu.setup_real_mode_boot(cs, ip)
             }
-            crate::boot::source::LoadedBoot::Pvh(_) => Err(Error::NotSupported(
-                "PVH firmware boot is implemented on KVM only".into(),
-            )),
+            crate::boot::source::LoadedBoot::Pvh(_) => whpx_vcpu.boot_pvh(&whpx_vm, boot),
         }
     }
 
@@ -5720,6 +5718,63 @@ impl WhpxVcpu {
         );
 
         Ok(())
+    }
+
+    /// Enter an image by the PVH boot protocol (see [`crate::boot::pvh`]).
+    ///
+    /// The machine state is Multiboot's -- 32-bit protected mode, paging
+    /// off, flat segments -- with EBX pointing at `hvm_start_info` and no
+    /// magic in EAX: the image knows it was PVH-booted because that is its
+    /// only entry. The ACPI tables, when there are any, are among the boot
+    /// regions, at the address `hvm_start_info` names.
+    #[cfg(target_os = "windows")]
+    pub fn boot_pvh(&self, vm: &WhpxVm, boot: &crate::boot::source::LoadedBoot) -> Result<()> {
+        use crate::boot::pvh::START_INFO_ADDR;
+        let entry_point = boot.entry_point()?;
+
+        for (addr, data) in boot.data_regions_borrowed()? {
+            vm.write_guest_memory(addr, &data)?;
+        }
+        // The `.bss`, written as the Multiboot path writes it, rather than
+        // trusting that this memory is still as fresh as `alloc_zeroed` made
+        // it.
+        for (addr, len) in boot.zero_ranges()? {
+            vm.write_guest_memory(addr, &vec![0u8; len as usize])?;
+        }
+
+        let (gdt_base, _idt_base, _page_table_base, stack_pointer) =
+            BootSetup::allocate_standard_tables();
+        let gdt = GdtBuilder::new()
+            .add_null()
+            .add_code_32bit(0, 0xFFFFFFFF, 0)
+            .add_data_32bit(0, 0xFFFFFFFF, 0)
+            .build();
+        let (cs_selector, ds_selector) = self.load_gdt(vm, &gdt, gdt_base)?;
+
+        self.enable_protected_mode()?;
+        self.configure_boot_segments(cs_selector, ds_selector, false)?;
+        self.set_instruction_pointer(entry_point)?;
+        // Only these registers: a full register-set write would reset the
+        // flat segments configured above.
+        self.set_registers_64(&[
+            (WHV_REGISTER_NAME::WHvX64RegisterRbx, START_INFO_ADDR),
+            (WHV_REGISTER_NAME::WHvX64RegisterRsp, stack_pointer),
+        ])?;
+
+        tracing::info!(
+            "vCPU {}: PVH image entered at {:#x}, start info at {:#x}",
+            self.vp_index,
+            entry_point,
+            START_INFO_ADDR
+        );
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn boot_pvh(&self, _vm: &WhpxVm, _boot: &crate::boot::source::LoadedBoot) -> Result<()> {
+        Err(Error::VM(
+            "WHPX backend is only available on Windows".into(),
+        ))
     }
 
     #[cfg(not(target_os = "windows"))]
