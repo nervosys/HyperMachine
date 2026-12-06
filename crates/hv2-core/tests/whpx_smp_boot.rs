@@ -176,6 +176,20 @@ async fn run_image(cpus: u32, image: Vec<u8>) -> Option<String> {
 
 async fn run_image_with(cpus: u32, image: Vec<u8>, osk: Option<[u8; 64]>) -> Option<String> {
     let _only = ONE_VM.lock().await;
+    let vm = start_image(cpus, image, osk).await?;
+    let deadline = Instant::now() + BOUND;
+    let mut console = String::new();
+    while Instant::now() < deadline && !console.contains('\n') {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        console = vm.console_output().await;
+    }
+    let _ = vm.stop().await;
+    Some(console)
+}
+
+/// Provision and launch a VM booting `image`, or `None` where none can run.
+/// The caller holds [`ONE_VM`].
+async fn start_image(cpus: u32, image: Vec<u8>, osk: Option<[u8; 64]>) -> Option<Arc<VM>> {
     let dir = std::env::temp_dir().join("hv2-whpx-smp-test");
     std::fs::create_dir_all(&dir).expect("temp dir");
     // A name of its own, so no other run can overwrite the image.
@@ -219,14 +233,58 @@ async fn run_image_with(cpus: u32, image: Vec<u8>, osk: Option<[u8; 64]>) -> Opt
         }
     };
     vm.launch().await.expect("launch");
-    let deadline = Instant::now() + BOUND;
-    let mut console = String::new();
-    while Instant::now() < deadline && !console.contains('\n') {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        console = vm.console_output().await;
+    Some(vm)
+}
+
+/// Follow the RSDP at 0xF0000 to the RSDT and its first entry, the FADT;
+/// write S5 (`SLP_TYP` 5 with `SLP_EN`) to the PM1a control port the FADT
+/// names; and, if that did not turn the machine off, print `X` and halt.
+fn power_off_probe() -> Vec<u8> {
+    let mut code = vec![0xA1]; // mov eax, [0xF0010]  ; RsdtAddress
+    code.extend_from_slice(&le(0x000F_0010));
+    code.extend_from_slice(&[0x8B, 0x40, 0x24]); // mov eax, [eax+36] ; Entry[0]
+    code.extend_from_slice(&[0x8B, 0x50, 0x40]); // mov edx, [eax+64] ; PM1a_CNT_BLK
+    code.extend_from_slice(&[0x66, 0xB8, 0x00, 0x34]); // mov ax, 0x3400
+    code.extend_from_slice(&[0x66, 0xEF]); // out dx, ax
+    code.extend_from_slice(&[0xBA, 0xF8, 0x03, 0x00, 0x00]); // mov edx, COM1
+    code.extend_from_slice(&[0xB0, b'X', 0xEE, 0xB0, 0x0A, 0xEE, 0xF4]);
+    code
+}
+
+/// A guest given the SMP tables turns itself off the way its FADT says to,
+/// and the VM stops as powered off. The FADT used to name PM1a at 0x404,
+/// where the write was kept and the guest ran on.
+///
+/// And the VM lets go of its partition: a second one is provisioned after it.
+/// The application processor used to stay blocked in the hypervisor after the
+/// boot processor's S5 exit, holding the partition, so every later VM failed
+/// to map its memory (HRESULT 0xC0370008).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_powers_off_through_the_port_its_fadt_names() {
+    let _only = ONE_VM.lock().await;
+    for round in 0..2 {
+        let Some(vm) = start_image(2, flat(power_off_probe()), None).await else {
+            assert_eq!(round, 0, "the powered-off VM kept its partition");
+            return;
+        };
+        let deadline = Instant::now() + BOUND;
+        while Instant::now() < deadline && vm.state() != hv2_core::VMState::Stopped {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (state, console) = (vm.state(), vm.console_output().await);
+        vm.stop().await.expect("reap the stopped guest");
+        assert_eq!(state, hv2_core::VMState::Stopped, "COM1: {console:?}");
+        assert!(
+            vm.powered_off(),
+            "stopped, but not by S5; COM1: {console:?}"
+        );
+        assert_eq!(
+            vm.stop_reason(),
+            Some(hv2_core::VmStopReason::PoweredOff),
+            "COM1: {console:?}"
+        );
+        assert!(!console.contains('X'), "the guest ran on: {console:?}");
     }
-    let _ = vm.stop().await;
-    Some(console)
 }
 
 #[tokio::test(flavor = "multi_thread")]

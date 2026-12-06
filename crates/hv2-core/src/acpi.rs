@@ -628,12 +628,15 @@ impl Fadt {
             acpi_disable: 0,
             s4bios_req: 0,
             pstate_cnt: 0,
-            pm1a_evt_blk: 0x400, // PM1a event block
+            // The ports the ACPI PM device answers and the run loop watches
+            // for S5, as the PVH tables name them. These said 0x400 and 0x404,
+            // where a guest's S5 write was kept and nothing stopped.
+            pm1a_evt_blk: crate::boot::acpi_tables::PM1A_EVT_PORT as u32,
             pm1b_evt_blk: 0,
-            pm1a_cnt_blk: 0x404, // PM1a control block
+            pm1a_cnt_blk: crate::boot::acpi_tables::PM1A_CNT_PORT as u32,
             pm1b_cnt_blk: 0,
             pm2_cnt_blk: 0,
-            pm_tmr_blk: 0x408, // PM timer block
+            pm_tmr_blk: crate::devices::acpi_pm::ACPI_PM_TIMER_PORT as u32,
             gpe0_blk: 0,
             gpe1_blk: 0,
             pm1_evt_len: 4,
@@ -1189,6 +1192,47 @@ mod tests {
         // Verify checksum
         let sum: u8 = bytes.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
         assert_eq!(sum, 0, "FADT checksum failed");
+    }
+
+    /// The FADT the SMP tables give a guest names the power registers the
+    /// device answers and the run loop watches for S5, and the timer the
+    /// timer device answers. Read from the bytes the guest reads.
+    #[test]
+    fn the_fadt_names_the_ports_the_devices_answer() {
+        use crate::boot::acpi_tables::{is_power_off, PM1A_CNT_PORT, PM1A_EVT_PORT};
+        use crate::devices::acpi_pm::{ACPI_PM_BASE, ACPI_PM_LAST, ACPI_PM_TIMER_PORT};
+
+        let tables = AcpiTableBuilder::new().with_cpus(2).build();
+        let fadt = tables
+            .iter()
+            .map(|(_, bytes)| bytes)
+            .find(|bytes| bytes.starts_with(FADT_SIGNATURE))
+            .expect("the SMP tables carry a FADT");
+        let field = |at: usize| u32::from_le_bytes(fadt[at..at + 4].try_into().unwrap());
+        let (evt, cnt, tmr) = (field(56), field(64), field(76));
+        let (evt_len, cnt_len) = (fadt[88], fadt[89]);
+
+        assert_eq!(evt, u32::from(PM1A_EVT_PORT));
+        assert_eq!(cnt, u32::from(PM1A_CNT_PORT));
+        assert_eq!(tmr, u32::from(ACPI_PM_TIMER_PORT));
+        // Both blocks lie inside what the one device answers.
+        assert_eq!(evt, u32::from(ACPI_PM_BASE));
+        assert!(cnt + u32::from(cnt_len) - 1 <= u32::from(ACPI_PM_LAST));
+        assert!(evt + u32::from(evt_len) <= cnt);
+        // And the sleep type the DSDT gives S5 is one the run loop stops on:
+        // `_S5_`, PackageOp, its length, 4 elements, BytePrefix, SLP_TYPa.
+        let dsdt = tables
+            .iter()
+            .map(|(_, bytes)| bytes)
+            .find(|bytes| bytes.starts_with(DSDT_SIGNATURE))
+            .expect("the SMP tables carry a DSDT");
+        let s5 = dsdt
+            .windows(4)
+            .position(|name| name == b"_S5_")
+            .expect("the DSDT names S5");
+        assert_eq!(&dsdt[s5 + 6..s5 + 8], &[0x04, 0x0A]);
+        let slp_typ = u16::from(dsdt[s5 + 8]);
+        assert!(is_power_off((slp_typ << 10) | (1 << 13)));
     }
 
     #[test]
