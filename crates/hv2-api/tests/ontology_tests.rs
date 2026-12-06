@@ -534,7 +534,7 @@ async fn test_served_ontology_carries_guardrails_and_key_interface() {
     };
     let (operations, capabilities) = (ids("operations"), ids("capabilities"));
     let guardrails = json["guardrails"].as_array().expect("guardrails list");
-    assert_eq!(guardrails.len(), 49);
+    assert_eq!(guardrails.len(), 51);
     for id in ["redis-shared-user-revocation", "pre-tombstone-revocations"] {
         let g = guardrails
             .iter()
@@ -1491,6 +1491,7 @@ fn remaining_routes_are_described_for_every_component() {
         ("jobs_queue", "hv2-jobs", 5),
         ("jobs_schedules", "hv2-jobs", 6),
         ("jobs_vm_receipts", "hv2-jobs", 2),
+        ("hm_cli_varstore", "hm-cli", 0),
     ];
     for (cap_id, component, count) in caps {
         let cap = onto

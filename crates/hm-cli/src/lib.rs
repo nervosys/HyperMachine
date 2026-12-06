@@ -19,4 +19,5 @@ pub mod sandbox_cmd;
 pub mod sandbox_vm;
 pub mod shield_cmd;
 pub mod t1_manager;
+pub mod varstore_cmd;
 pub mod vm_manager;
