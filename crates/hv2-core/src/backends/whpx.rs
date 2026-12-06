@@ -2105,9 +2105,10 @@ impl WhpxVcpu {
                 }
             },
 
-            WHvRunVpExitReasonUnrecoverableException => {
-                Err(Error::VM("Unrecoverable exception".into()))
-            }
+            // The processor shut down: the guest triple faulted. That is a
+            // stop the guest caused, as KVM's shutdown exit is, and not a
+            // failure of the hypervisor.
+            WHvRunVpExitReasonUnrecoverableException => Ok(VmExit::Shutdown),
 
             WHvRunVpExitReasonInvalidVpRegisterValue => {
                 Err(Error::VM("Invalid vCPU register value".into()))
