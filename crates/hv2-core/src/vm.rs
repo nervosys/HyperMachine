@@ -96,6 +96,96 @@ impl std::fmt::Display for VMState {
     }
 }
 
+/// Why a guest stopped, as [`VM::stop_reason`] reports it.
+///
+/// An embedder that restarts guests needs this to tell a guest that asked to
+/// be restarted from one that crashed: both leave the VM
+/// [`VMState::Stopped`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum VmStopReason {
+    /// The guest turned itself off. It entered ACPI S5 by writing its PM1a
+    /// control register, which also sets [`VM::powered_off`], or the
+    /// hypervisor reported a shutdown system event.
+    PoweredOff,
+    /// The guest asked to be restarted. It pulsed the reset line through the
+    /// i8042 (`0xFE` to port `0x64`), or the hypervisor reported a reset
+    /// system event. Nothing here restarts it: that is the embedder's to do.
+    Reset,
+    /// The processor shut down without being asked to: the guest triple
+    /// faulted.
+    TripleFault,
+    /// A processor exception reached the VMM, which cannot deliver one to the
+    /// guest, so it stopped the guest rather than re-run the instruction.
+    Exception {
+        /// The exception's vector (0-31 on x86-64).
+        vector: u8,
+    },
+    /// The host stopped it, with [`VM::stop`].
+    Host,
+    /// Running the guest failed: the hypervisor returned an error, an exit
+    /// could not be handled, or the hypervisor reported that the guest
+    /// crashed. The VM may be in [`VMState::Error`].
+    Failed,
+}
+
+impl VmStopReason {
+    /// The reason a hypervisor's system-event exit gives: the KVM codes, which
+    /// are also the ones Arm's PSCI `SYSTEM_OFF` and `SYSTEM_RESET` arrive as.
+    fn from_system_event(type_: u32) -> Self {
+        const SHUTDOWN: u32 = 1;
+        const RESET: u32 = 2;
+        match type_ {
+            SHUTDOWN => Self::PoweredOff,
+            RESET => Self::Reset,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl std::fmt::Display for VmStopReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PoweredOff => write!(f, "powered off"),
+            Self::Reset => write!(f, "reset"),
+            Self::TripleFault => write!(f, "triple fault"),
+            Self::Exception { vector } => write!(f, "exception {vector}"),
+            Self::Host => write!(f, "stopped by the host"),
+            Self::Failed => write!(f, "failed"),
+        }
+    }
+}
+
+/// Why the guest stopped, shared between a VM and its vCPU threads.
+#[derive(Debug, Default)]
+struct StopCause {
+    reason: parking_lot::Mutex<Option<VmStopReason>>,
+    /// Set only by an ACPI S5 write. See [`VM::powered_off`].
+    powered_off: AtomicBool,
+}
+
+impl StopCause {
+    /// Record why the guest stopped, unless a reason is already recorded.
+    ///
+    /// The first reason is the cause, and what follows is its effect: the
+    /// other vCPUs being told to stop, the host reaping them, the shutdown
+    /// exit a reset pulse was turned into.
+    fn record(&self, reason: VmStopReason) {
+        self.reason.lock().get_or_insert(reason);
+    }
+
+    fn reason(&self) -> Option<VmStopReason> {
+        *self.reason.lock()
+    }
+
+    /// Forget the last stop, when the VM starts again.
+    fn clear(&self) {
+        *self.reason.lock() = None;
+        self.powered_off.store(false, Ordering::SeqCst);
+    }
+}
+
 /// VM configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VMConfig {
@@ -782,9 +872,9 @@ pub struct VM {
     /// Each PCI device attached and the interrupt input it raises, for the
     /// routing table a firmware-booted guest is given.
     pci_intx: parking_lot::Mutex<Vec<crate::boot::acpi_tables::PciIntx>>,
-    /// Set when the guest turned itself off, as distinct from restarting or
-    /// being stopped. See [`VM::powered_off`].
-    powered_off: Arc<AtomicBool>,
+    /// Why the guest last stopped, and whether it turned itself off. See
+    /// [`VM::stop_reason`] and [`VM::powered_off`].
+    stop_cause: Arc<StopCause>,
     /// Interrupts devices raised on their own, waiting to be delivered.
     ///
     /// Taken by [`VM::launch`], which spawns the task that drains it, and
@@ -1073,7 +1163,7 @@ impl VM {
             hw_reduced_acpi: std::sync::atomic::AtomicBool::new(false),
             framebuffer: parking_lot::Mutex::new(None),
             pci_intx: parking_lot::Mutex::new(Vec::new()),
-            powered_off: Arc::new(AtomicBool::new(false)),
+            stop_cause: Arc::new(StopCause::default()),
             pci_root: Arc::new(parking_lot::RwLock::new(crate::pci::PciRootComplex::new())),
             interrupt_queue: parking_lot::Mutex::new(Some(interrupt_rx)),
             pic,
@@ -1123,9 +1213,22 @@ impl VM {
     /// A guest that stops for any other reason -- a reset pulse, a triple
     /// fault, a stop from outside -- leaves this false. A caller that
     /// restarts stopped guests reads it to tell "turn me off" from "restart
-    /// me". Cleared when the VM is started again.
+    /// me". Cleared when the VM is started again. [`VM::stop_reason`] says
+    /// more.
     pub fn powered_off(&self) -> bool {
-        self.powered_off.load(Ordering::SeqCst)
+        self.stop_cause.powered_off.load(Ordering::SeqCst)
+    }
+
+    /// Why the guest last stopped: it turned itself off, asked to be
+    /// restarted, triple faulted, took an exception the VMM cannot deliver,
+    /// was stopped by the host, or could not be run.
+    ///
+    /// `None` until it stops, and again once the VM is started again. The
+    /// first reason is the one kept: a reset pulse stays [`VmStopReason::Reset`]
+    /// when the host then calls [`VM::stop`].
+    #[must_use]
+    pub fn stop_reason(&self) -> Option<VmStopReason> {
+        self.stop_cause.reason()
     }
 
     /// Provision this VM on its hypervisor backend and load its boot source.
@@ -1780,7 +1883,7 @@ impl VM {
 
         // Set running flag
         self.running.store(true, Ordering::SeqCst);
-        self.powered_off.store(false, Ordering::SeqCst);
+        self.stop_cause.clear();
 
         tracing::info!(
             "Starting VM '{}' with {} vCPUs and {} GB memory (parallel={})",
@@ -3304,6 +3407,8 @@ impl VM {
                 return Ok(());
             }
         }
+
+        self.stop_cause.record(VmStopReason::Host);
 
         // Clear running flag first to signal vCPU tasks to stop
         self.running.store(false, Ordering::SeqCst);
@@ -5025,7 +5130,11 @@ impl VM {
 
             // Run vCPU until exit
             let start = std::time::Instant::now();
-            let exit = self.backend.run_vcpu(&vcpu).await?;
+            let exit = self
+                .backend
+                .run_vcpu(&vcpu)
+                .await
+                .inspect_err(|_| self.stop_cause.record(VmStopReason::Failed))?;
             stats
                 .run_time_ns
                 .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -5042,6 +5151,7 @@ impl VM {
                 }
                 Err(e) => {
                     tracing::error!("Error handling VM exit: {}", e);
+                    self.stop_cause.record(VmStopReason::Failed);
                     *self.state.write() = VMState::Error;
                     return Err(e);
                 }
@@ -5094,7 +5204,7 @@ impl VM {
         let running = self.running.clone();
         let state = self.state.clone();
         let exit_notify = self.exit_notify.clone();
-        let powered_off = self.powered_off.clone();
+        let stop_cause = self.stop_cause.clone();
         let devices = self.devices.clone();
         let pic = self.pic.clone();
         let memory = self.memory.clone();
@@ -5186,7 +5296,7 @@ impl VM {
                     running,
                     state,
                     exit_notify,
-                    powered_off,
+                    stop_cause,
                     devices,
                     pic,
                     memory,
@@ -5244,7 +5354,7 @@ impl VM {
         running: Arc<AtomicBool>,
         state: Arc<RwLock<VMState>>,
         exit_notify: Arc<Notify>,
-        powered_off: Arc<AtomicBool>,
+        stop_cause: Arc<StopCause>,
         devices: Arc<DeviceManager>,
         pic: Arc<Pic8259>,
         memory: Arc<GuestMemory>,
@@ -5356,6 +5466,7 @@ impl VM {
                 Ok(exit) => exit,
                 Err(e) => {
                     tracing::error!("vCPU {} run error: {}", vcpu.id(), e);
+                    stop_cause.record(VmStopReason::Failed);
                     *state.write() = VMState::Error;
                     exit_notify.notify_waiters();
                     return Err(e);
@@ -5425,9 +5536,10 @@ impl VM {
                 &event_bus,
                 &state,
                 &exit_notify,
-                &powered_off,
+                &stop_cause,
             )
-            .await?;
+            .await
+            .inspect_err(|_| stop_cause.record(VmStopReason::Failed))?;
 
             if !should_continue {
                 running.store(false, Ordering::SeqCst);
@@ -5449,15 +5561,16 @@ impl VM {
     /// memory and never exits. Firecracker treats it the same way. What
     /// happens after the stop -- a fresh guest, or none -- is the caller's.
     fn i8042_reset_as_shutdown(exit: VmExit) -> VmExit {
-        Self::guest_stop_as_shutdown(exit, &AtomicBool::new(false))
+        Self::guest_stop_as_shutdown(exit, &StopCause::default())
     }
 
     /// [`Self::i8042_reset_as_shutdown`], and the write that enters ACPI S5:
     /// a guest whose tables name fixed power hardware turns itself off by
-    /// writing its PM1a control register. That stops the VM as a reset does,
-    /// and sets `powered_off` so that whoever restarts stopped guests can
-    /// tell the two apart.
-    fn guest_stop_as_shutdown(exit: VmExit, powered_off: &AtomicBool) -> VmExit {
+    /// writing its PM1a control register. That stops the VM as a reset does.
+    /// Each records its [`VmStopReason`], and S5 also sets `powered_off`, so
+    /// that whoever restarts stopped guests can tell the two apart, and both
+    /// from a crash.
+    fn guest_stop_as_shutdown(exit: VmExit, cause: &StopCause) -> VmExit {
         match exit {
             VmExit::Io {
                 port: crate::boot::acpi_tables::PM1A_CNT_PORT,
@@ -5466,7 +5579,8 @@ impl VM {
                 ..
             } if crate::boot::acpi_tables::is_power_off(data as u16) => {
                 tracing::info!("Guest turned itself off through ACPI");
-                powered_off.store(true, Ordering::SeqCst);
+                cause.powered_off.store(true, Ordering::SeqCst);
+                cause.record(VmStopReason::PoweredOff);
                 VmExit::Shutdown
             }
             VmExit::Io {
@@ -5476,6 +5590,7 @@ impl VM {
                 ..
             } if data & 0xff == 0xfe => {
                 tracing::info!("Guest pulsed the reset line through the i8042");
+                cause.record(VmStopReason::Reset);
                 VmExit::Shutdown
             }
             other => other,
@@ -5495,9 +5610,9 @@ impl VM {
         event_bus: &EventBus,
         state: &RwLock<VMState>,
         exit_notify: &Notify,
-        powered_off: &AtomicBool,
+        stop_cause: &StopCause,
     ) -> Result<bool> {
-        match Self::guest_stop_as_shutdown(exit, powered_off) {
+        match Self::guest_stop_as_shutdown(exit, stop_cause) {
             VmExit::Mmio {
                 phys_addr,
                 mut data,
@@ -5555,6 +5670,10 @@ impl VM {
 
             VmExit::Shutdown => {
                 tracing::info!("Guest initiated shutdown");
+                // A reset pulse or an S5 write recorded its own reason on the
+                // way in, so this records only a shutdown the processor
+                // itself took: a triple fault.
+                stop_cause.record(VmStopReason::TripleFault);
                 *state.write() = VMState::Stopped;
                 exit_notify.notify_waiters();
                 Ok(false)
@@ -5593,6 +5712,7 @@ impl VM {
                 tracing::error!(
                     "Guest exception vector={vector} error_code={error_code:?}: it cannot be emulated, and the only injection path here delivers an interrupt rather than a fault, so stopping instead of re-executing it forever"
                 );
+                stop_cause.record(VmStopReason::Exception { vector });
                 *state.write() = VMState::Stopped;
                 exit_notify.notify_waiters();
                 Ok(false)
@@ -5620,6 +5740,7 @@ impl VM {
 
             VmExit::SystemEvent { type_, flags } => {
                 tracing::info!("System event: type={} flags={:#x}", type_, flags);
+                stop_cause.record(VmStopReason::from_system_event(type_));
                 *state.write() = VMState::Stopped;
                 exit_notify.notify_waiters();
                 Ok(false)
@@ -5931,7 +6052,7 @@ impl VM {
     ///
     /// Returns Ok(true) if execution should continue, Ok(false) if VM should stop.
     async fn handle_exit(&self, vcpu: &VCpu, stats: &VCpuStats, exit: VmExit) -> Result<bool> {
-        match Self::guest_stop_as_shutdown(exit, &self.powered_off) {
+        match Self::guest_stop_as_shutdown(exit, &self.stop_cause) {
             VmExit::Mmio {
                 phys_addr,
                 mut data,
@@ -5972,6 +6093,10 @@ impl VM {
 
             VmExit::Shutdown => {
                 tracing::info!("Guest initiated shutdown");
+                // A reset pulse or an S5 write recorded its own reason on the
+                // way in, so this records only a shutdown the processor
+                // itself took: a triple fault.
+                self.stop_cause.record(VmStopReason::TripleFault);
                 self.stop().await?;
                 Ok(false)
             }
@@ -6008,6 +6133,7 @@ impl VM {
                 tracing::error!(
                     "Guest exception vector={vector} error_code={error_code:?}: it cannot be emulated, and the only injection path here delivers an interrupt rather than a fault, so stopping instead of re-executing it forever"
                 );
+                self.stop_cause.record(VmStopReason::Exception { vector });
                 Ok(false)
             }
 
@@ -6033,6 +6159,8 @@ impl VM {
 
             VmExit::SystemEvent { type_, flags } => {
                 tracing::info!("System event: type={} flags={:#x}", type_, flags);
+                self.stop_cause
+                    .record(VmStopReason::from_system_event(type_));
                 self.stop().await?;
                 Ok(false)
             }
@@ -6492,22 +6620,49 @@ mod tests {
         assert!(!VM::i8042_reset_as_shutdown(io(0x64, IoDirection::In, 0xfe)).is_shutdown());
 
         // The write that enters S5 stops the VM too, and says it was that.
-        let off = AtomicBool::new(false);
-        let reset = VM::guest_stop_as_shutdown(io(0x64, IoDirection::Out, 0xfe), &off);
+        let cause = StopCause::default();
+        let off = &cause.powered_off;
+        let reset = VM::guest_stop_as_shutdown(io(0x64, IoDirection::Out, 0xfe), &cause);
         assert!(reset.is_shutdown() && !off.load(Ordering::SeqCst));
+        assert_eq!(cause.reason(), Some(VmStopReason::Reset));
+        cause.clear();
         // Another sleep state, or the sleep type without the enable: neither.
         for value in [0x2400, 0x1400, 0x0001] {
-            let other = VM::guest_stop_as_shutdown(io(0x604, IoDirection::Out, value), &off);
+            let other = VM::guest_stop_as_shutdown(io(0x604, IoDirection::Out, value), &cause);
             assert!(
                 !other.is_shutdown() && !off.load(Ordering::SeqCst),
                 "{value:#x}"
             );
         }
         // A read of the register is not a write to it.
-        let read = VM::guest_stop_as_shutdown(io(0x604, IoDirection::In, 0x3400), &off);
+        let read = VM::guest_stop_as_shutdown(io(0x604, IoDirection::In, 0x3400), &cause);
         assert!(!read.is_shutdown() && !off.load(Ordering::SeqCst));
-        let s5 = VM::guest_stop_as_shutdown(io(0x604, IoDirection::Out, 0x3401), &off);
+        assert_eq!(cause.reason(), None);
+        let s5 = VM::guest_stop_as_shutdown(io(0x604, IoDirection::Out, 0x3401), &cause);
         assert!(s5.is_shutdown() && off.load(Ordering::SeqCst));
+        assert_eq!(cause.reason(), Some(VmStopReason::PoweredOff));
+    }
+
+    /// The first reason recorded is the one kept, until the VM starts again.
+    #[test]
+    fn the_first_stop_reason_is_the_cause() {
+        let cause = StopCause::default();
+        cause.record(VmStopReason::Reset);
+        cause.record(VmStopReason::TripleFault);
+        cause.record(VmStopReason::Host);
+        assert_eq!(cause.reason(), Some(VmStopReason::Reset));
+        cause.clear();
+        assert_eq!(cause.reason(), None);
+        cause.record(VmStopReason::Exception { vector: 6 });
+        assert_eq!(cause.reason(), Some(VmStopReason::Exception { vector: 6 }));
+
+        assert_eq!(VmStopReason::from_system_event(1), VmStopReason::PoweredOff);
+        assert_eq!(VmStopReason::from_system_event(2), VmStopReason::Reset);
+        assert_eq!(VmStopReason::from_system_event(3), VmStopReason::Failed);
+        assert_eq!(
+            serde_json::to_value(VmStopReason::Exception { vector: 13 }).unwrap(),
+            serde_json::json!({"kind": "exception", "vector": 13})
+        );
     }
 
     #[tokio::test]
