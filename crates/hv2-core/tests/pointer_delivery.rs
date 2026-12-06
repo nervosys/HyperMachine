@@ -7,6 +7,10 @@
 //! port, and for each byte at `0x60` writes the byte and then `'1'` or `'0'`
 //! (status bit 5, "this byte came from the mouse") to COM1.
 //!
+//! A second guest also switches the mouse to the IntelliMouse protocol
+//! (sample rates 200, 100, 80) before it is ready, so its packets are four
+//! bytes and `VM::send_wheel` reaches it.
+//!
 //! Backend independent: it skips, rather than fails, when the host has no
 //! backend that executes guest code.
 
@@ -20,6 +24,10 @@ const AOUT_KLUDGE: u32 = 1 << 16;
 const BASE: u32 = 0x0030_0000;
 const GDTR: u32 = 0x200;
 const GDT: u32 = 0x220;
+
+/// One VM at a time: the tests run in parallel, and two partitions mapping
+/// their memory together can fail on a host short of it.
+static ONE_VM: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn le(v: u32) -> [u8; 4] {
     v.to_le_bytes()
@@ -44,8 +52,9 @@ fn wait_for_byte(c: &mut Vec<u8>) {
     c.extend_from_slice(&[0x74, rel as i8 as u8]); // jz top
 }
 
-/// The 32-bit code, entered right after the Multiboot header.
-fn main_code(entry: u32) -> Vec<u8> {
+/// The 32-bit code, entered right after the Multiboot header. With
+/// `intellimouse`, the guest knocks for the wheel before it says it is ready.
+fn main_code(entry: u32, intellimouse: bool) -> Vec<u8> {
     let mut c = Vec::new();
     // lgdt [GDTR]
     c.extend_from_slice(&[0x0F, 0x01, 0x15]);
@@ -63,7 +72,13 @@ fn main_code(entry: u32) -> Vec<u8> {
     c.extend_from_slice(&le(0x001F_0000));
 
     out(&mut c, 0x64, 0xA8); // enable the mouse port
-    for command in [0xF6u8, 0xF4] {
+    let knock: &[u8] = if intellimouse {
+        &[0xF3, 200, 0xF3, 100, 0xF3, 80]
+    } else {
+        &[]
+    };
+    let commands = [&[0xF6u8][..], knock, &[0xF4]].concat();
+    for command in commands {
         out(&mut c, 0x64, 0xD4); // the next byte is for the mouse
         out(&mut c, 0x60, command);
         wait_for_byte(&mut c);
@@ -95,7 +110,7 @@ fn main_code(entry: u32) -> Vec<u8> {
     c
 }
 
-fn image() -> Vec<u8> {
+fn image(intellimouse: bool) -> Vec<u8> {
     let flags = AOUT_KLUDGE;
     let checksum = 0u32.wrapping_sub(MULTIBOOT_MAGIC).wrapping_sub(flags);
     let entry = BASE + 32;
@@ -105,7 +120,7 @@ fn image() -> Vec<u8> {
     }
     assert_eq!(img.len(), 32);
 
-    img.extend_from_slice(&main_code(entry));
+    img.extend_from_slice(&main_code(entry, intellimouse));
     assert!(img.len() < GDTR as usize, "code overruns the data tables");
 
     let put = |img: &mut Vec<u8>, at: u32, bytes: &[u8]| {
@@ -155,10 +170,11 @@ fn echoed(packet: &[u8]) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
+    let _one = ONE_VM.lock().await;
     let dir = std::env::temp_dir().join("hv2-pointer-delivery-test");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("pointer.mb");
-    std::fs::write(&path, image()).expect("write image");
+    std::fs::write(&path, image(false)).expect("write image");
 
     let config = VMConfig {
         name: "pointer-delivery".into(),
@@ -217,6 +233,7 @@ async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
     // Too many packets for the 16-byte buffer: refused whole. A marker move
     // after it shows nothing of the refused one was queued.
     let refused = vm.send_pointer(6 * 255, 0, 0).await;
+    let no_wheel = vm.send_wheel(1).await;
     vm.send_pointer(1, 0, 0b100).await.expect("marker move");
     expected.extend(echoed(&[0x08 | 0x04, 1, 0]));
     let (out, got) = wait_for(&vm, |o| o.len() >= expected.len()).await;
@@ -228,6 +245,65 @@ async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
         panic!("{message}");
     }
     assert!(refused.is_err(), "six packets cannot fit sixteen bytes");
+    assert!(no_wheel.is_err(), "3-byte packets carry no wheel");
     assert!(got, "the marker never arrived; COM1 tail: {out:?}");
     assert_eq!(after, expected, "the refused move must queue nothing");
+}
+
+/// A guest that switched its mouse to the IntelliMouse protocol gets wheel
+/// notches as the fourth byte of each packet, counted towards the user, and
+/// motion with a fourth byte of zero.
+#[tokio::test(flavor = "multi_thread")]
+async fn wheel_notches_reach_an_intellimouse_guest() {
+    let _one = ONE_VM.lock().await;
+    let dir = std::env::temp_dir().join("hv2-pointer-wheel-test");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("wheel.mb");
+    std::fs::write(&path, image(true)).expect("write image");
+
+    let config = VMConfig {
+        name: "pointer-wheel".into(),
+        vcpu_count: 1,
+        memory_size: 64 * 1024 * 1024,
+        boot: Some(BootSource::multiboot(&path)),
+        ..Default::default()
+    };
+    let Ok(vm) = VM::new(config) else {
+        eprintln!("wheel delivery: VM could not be created here; skipped");
+        return;
+    };
+    if !vm.executes_guest_code() {
+        eprintln!("wheel delivery: no hardware backend on this host; skipped");
+        return;
+    }
+    let vm = Arc::new(vm);
+    vm.provision().await.expect("provision");
+    vm.launch().await.expect("launch");
+
+    let (out, ready) = wait_for(&vm, |o| o.contains(&b'R')).await;
+    if !ready {
+        let _ = vm.stop().await;
+        panic!("the guest never announced readiness; COM1: {out:?}");
+    }
+
+    let mut expected = b"R".to_vec();
+    // One notch up, two down, then a move with the middle button.
+    vm.send_wheel(1).await.expect("a notch up");
+    expected.extend(echoed(&[0x08, 0, 0, 0xFF]));
+    vm.send_wheel(-2).await.expect("two notches down");
+    expected.extend(echoed(&[0x08, 0, 0, 2]));
+    let (out, got) = wait_for(&vm, |o| o.len() >= expected.len()).await;
+    let wheel = (got, out.clone());
+    vm.send_pointer(3, 0, 0b100).await.expect("a move");
+    expected.extend(echoed(&[0x08 | 0x04, 3, 0, 0]));
+    let (out, got) = wait_for(&vm, |o| o.len() >= expected.len()).await;
+    let _ = vm.stop().await;
+
+    assert!(
+        wheel.0,
+        "the wheel packets never arrived; COM1: {:?}",
+        wheel.1
+    );
+    assert!(got, "the move never arrived; COM1: {out:?}");
+    assert_eq!(out, expected);
 }

@@ -138,6 +138,21 @@ pub trait Device: Send + Sync {
         )))
     }
 
+    /// Deliver wheel notches from the host: positive away from the user
+    /// (scrolling up), as Windows' `WM_MOUSEWHEEL` counts them. Refuses,
+    /// like [`Self::pointer_input`], rather than dropping.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Device`] when this device has no wheel.
+    fn wheel_input(&mut self, notches: i32) -> Result<()> {
+        let _ = notches;
+        Err(Error::Device(format!(
+            "device '{}' accepts no wheel input",
+            self.name()
+        )))
+    }
+
     /// Console bytes this device has buffered for the host to read, if it is
     /// the kind of device a guest writes a console to.
     ///
