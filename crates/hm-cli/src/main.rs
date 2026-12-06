@@ -115,6 +115,10 @@ enum Commands {
     /// Signed, approved, expiring rules laid over running sandboxes
     Shield(hm_cli::shield_cmd::ShieldArgs),
 
+    /// A guest's persistent variable store: inspect, export, erase, import.
+    /// For a store no VM has open; erase and import ask for --yes
+    Varstore(hm_cli::varstore_cmd::VarstoreArgs),
+
     /// Generate shell completions
     Completions {
         /// Shell to generate completions for
@@ -359,6 +363,10 @@ async fn main() -> Result<()> {
         }
         Commands::Shield(args) => {
             let code = hm_cli::shield_cmd::run(args).await?;
+            std::process::exit(code);
+        }
+        Commands::Varstore(args) => {
+            let code = hm_cli::varstore_cmd::run(args)?;
             std::process::exit(code);
         }
         Commands::Jobs { store, command } => {

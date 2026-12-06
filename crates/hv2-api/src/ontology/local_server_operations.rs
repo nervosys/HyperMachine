@@ -1447,6 +1447,29 @@ impl HyperMachineOntology {
                 &["a schedule with a `vm` target and a claimed occurrence"],
                 &[jobs_token],
             ),
+            capability(
+                "hm_cli_varstore",
+                "Guest Variable Store (hm varstore, operator CLI)",
+                "A VM given a variable store (`VM::attach_varstore`) sees a 4 MiB file as \
+                 memory at 0xFE000000, and a control page at 0xFE400000 that flushes it to disk \
+                 and locks its first half read-only until the VM ends: where a guest's firmware \
+                 keeps its Secure Boot variables. `hm varstore inspect` prints a store's SHA-256 \
+                 and how much of each half is still erased; `export --to` copies it to a new \
+                 file only its owner can read; `erase --yes` resets it to 0xFF; `import --from \
+                 --yes` replaces it with a 4 MiB file. Each works only on a store no VM has \
+                 open, and none creates one. These are host commands for the operator: no \
+                 route, tool or transport serves them, so this capability has no operations. \
+                 If one ever serves the store, reading it is an observation and exporting it \
+                 needs a grant; erasing and importing stay with the operator. See \
+                 docs/VARSTORE.md",
+                CapabilityCategory::Security,
+                &[],
+                &[
+                    "a shell on the host, as a user who can open the store file",
+                    "no VM running with the store",
+                ],
+                &["the host account's own access to the file"],
+            ),
         ]
     }
 
@@ -1598,6 +1621,53 @@ impl HyperMachineOntology {
                     claimer's own record, not from the API."
                     .to_string(),
                 reference: "docs/JOBS.md".to_string(),
+            },
+            Guardrail {
+                id: "varstore-erase-and-import-are-operator-only".to_string(),
+                severity: GuardrailSeverity::Critical,
+                title: "Erasing or importing a variable store rewrites a guest's Secure Boot \
+                    state"
+                    .to_string(),
+                description: "A guest's firmware keeps its Secure Boot variables in its \
+                    variable store: keys, revocations and the counters that stop an old, \
+                    vulnerable image from being booted again. `hm varstore erase` returns the \
+                    store to 0xFF, as if the guest had never run; `hm varstore import` replaces \
+                    it with any 4 MiB file, an older export included, which rolls those \
+                    revocations and counters back. The guest cannot tell either happened. Both \
+                    are host commands only, refuse a store a VM has open, and ask for `--yes`; \
+                    an import is written in place, so one that fails part way leaves part of \
+                    each."
+                    .to_string(),
+                applies_to: strings(&["hm_cli_varstore"]),
+                condition: "Someone with the host's access to a store file runs erase or \
+                    import, or would serve either to an agent."
+                    .to_string(),
+                mitigation: "Keep both operator-only: never expose them through a route, tool \
+                    or agent transport. Export the store before changing it, keep exports \
+                    readable by the operator alone, and import only an export of the same \
+                    guest that is known to be current. Inspect the SHA-256 after either."
+                    .to_string(),
+                reference: "docs/VARSTORE.md#operator-commands".to_string(),
+            },
+            Guardrail {
+                id: "varstore-is-never-restored-from-snapshots".to_string(),
+                severity: GuardrailSeverity::Info,
+                title: "Restoring a snapshot leaves the variable store as it is".to_string(),
+                description: "A snapshot never contains the variable store, so a guest \
+                    restored from one finds the store as it is now, not as it was: a counter or \
+                    revocation recorded since is kept. The snapshot records the store's SHA-256 \
+                    and whether it was locked. A restore reports whether the store differs \
+                    (`VM::varstore_restore_report`) and puts the lock back before the guest \
+                    runs, and is refused by a VM without a store. A restored guest may hold \
+                    copies of variables that are no longer true."
+                    .to_string(),
+                applies_to: strings(&["hm_cli_varstore"]),
+                condition: "A VM with a variable store is restored from a snapshot.".to_string(),
+                mitigation: "Read the restore report and tell the guest's owner when the store \
+                    differs. To return a store to an earlier state on purpose, import an \
+                    export; never expect a snapshot to do it."
+                    .to_string(),
+                reference: "docs/VARSTORE.md#snapshots".to_string(),
             },
         ]
     }
