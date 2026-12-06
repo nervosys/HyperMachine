@@ -58,14 +58,63 @@ fn code() -> Vec<u8> {
     out
 }
 
+/// Where the guest restored from a snapshot waits for the host's go-ahead:
+/// guest RAM, zero until the host writes it.
+const FLAG: u64 = 0x50_0000;
+
+/// Firmware that writes a variable, flushes and locks, says `L`, then waits
+/// for [`FLAG`]: the point at which it is snapshotted. Restored, it tries to
+/// overwrite the variable and reports `D` if the read-back saw the original,
+/// `X` if the overwrite got through.
+fn locking_then_waiting() -> Vec<u8> {
+    let base = varstore::DEFAULT_BASE;
+    let control = varstore::DEFAULT_CONTROL;
+    let mut out = Vec::new();
+    store(&mut out, base, VARIABLE);
+    store(&mut out, control + varstore::reg::FLUSH, 1);
+    store(&mut out, control + varstore::reg::LOCK, LOCK_KEY);
+    out.push(0xBA); // mov edx, COM1
+    out.extend_from_slice(&0x3F8u32.to_le_bytes());
+    out.extend_from_slice(&[0xB0, b'L', 0xEE]); // mov al, 'L'; out dx, al
+    out.extend_from_slice(&[0x83, 0x3D]); // wait: cmp dword [FLAG], 0
+    out.extend_from_slice(&(FLAG as u32).to_le_bytes());
+    out.push(0);
+    out.extend_from_slice(&[0x74, 0xF7]); // je wait
+    store(&mut out, base, OVERWRITE);
+    out.push(0xA1); // mov eax, [base]
+    out.extend_from_slice(&(base as u32).to_le_bytes());
+    out.push(0x3D); // cmp eax, VARIABLE
+    out.extend_from_slice(&VARIABLE.to_le_bytes());
+    out.extend_from_slice(&[0xB0, b'D']); // mov al, 'D'
+    out.extend_from_slice(&[0x74, 0x02]); // je over the next
+    out.extend_from_slice(&[0xB0, b'X']); // mov al, 'X'
+    out.push(0xEE); // out dx, al (edx is still COM1)
+    out.push(0xF4); // hlt
+    out
+}
+
 /// A flat Multiboot image: a jump over the header, the header, the code.
-fn image() -> Vec<u8> {
+fn image(code: &[u8]) -> Vec<u8> {
     let mut image = vec![0xEB, 0x0E, 0x90, 0x90];
     image.extend_from_slice(&MULTIBOOT_MAGIC.to_le_bytes());
     image.extend_from_slice(&0u32.to_le_bytes());
     image.extend_from_slice(&0u32.wrapping_sub(MULTIBOOT_MAGIC).to_le_bytes());
-    image.extend_from_slice(&code());
+    image.extend_from_slice(code);
     image
+}
+
+/// The console once it satisfies `done`, or as it is at the deadline.
+async fn console_when(vm: &VM, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + BOUND;
+    let mut console = String::new();
+    while Instant::now() < deadline {
+        console = vm.console_output().await;
+        if done(&console) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    console
 }
 
 fn word(bytes: &[u8], at: u64) -> u32 {
@@ -79,7 +128,7 @@ async fn a_locked_variable_survives_the_guest_and_the_queue_stays_writable() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let kernel = dir.join("guest.mb");
     let file = dir.join("varstore.img");
-    std::fs::write(&kernel, image()).expect("write image");
+    std::fs::write(&kernel, image(&code())).expect("write image");
 
     let config = VMConfig {
         name: "varstore".into(),
@@ -103,15 +152,7 @@ async fn a_locked_variable_survives_the_guest_and_the_queue_stays_writable() {
     vm.provision().await.expect("provision");
     vm.launch().await.expect("launch");
 
-    let deadline = Instant::now() + BOUND;
-    let mut console = String::new();
-    while Instant::now() < deadline {
-        console = vm.console_output().await;
-        if !console.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let console = console_when(&vm, |c| !c.is_empty()).await;
     let store = vm.varstore().expect("the store");
     vm.stop().await.expect("stop");
 
@@ -136,5 +177,105 @@ async fn a_locked_variable_survives_the_guest_and_the_queue_stays_writable() {
     assert_eq!(word(&again.contents(), 0), VARIABLE);
     assert!(!again.locked());
     drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A snapshot never holds the store, so restoring one rolls nothing back;
+/// it records enough to say whether the store has changed since and to put
+/// the guest's lock back.
+///
+/// The guest locks its store and is snapshotted waiting. The store is then
+/// written, as a later boot would write it. A VM with no store refuses the
+/// snapshot; one with the store restores it, says the store differs, and
+/// has it locked again before the guest runs, so the guest's next write to
+/// the locked half is dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_guest_finds_its_store_locked_and_not_rolled_back() {
+    use hv2_core::devices::varstore::RestoreReport;
+    use hv2_core::snapshot::machine::ClockOnRestore;
+
+    let dir = std::env::temp_dir().join(format!("hv2-varstore-snap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let kernel = dir.join("guest.mb");
+    let file = dir.join("varstore.img");
+    let snapshot = dir.join("guest.snap");
+    std::fs::write(&kernel, image(&locking_then_waiting())).expect("write image");
+    let config = |name: &str| VMConfig {
+        name: name.into(),
+        vcpu_count: 1,
+        memory_size: 64 * 1024 * 1024,
+        boot: Some(BootSource::multiboot(&kernel)),
+        ..Default::default()
+    };
+
+    let first = VM::new(config("varstore-before")).expect("vm");
+    if !first.executes_guest_code() {
+        eprintln!("skipping: no backend on this host executes guest code");
+        return;
+    }
+    first.attach_varstore(&file).expect("attach");
+    let first = Arc::new(first);
+    first.provision().await.expect("provision");
+    first.launch().await.expect("launch");
+    let console = console_when(&first, |c| c.contains('L')).await;
+    assert_eq!(console, "L", "the guest locked its store and is waiting");
+    first.pause().await.expect("pause");
+    first.snapshot(&snapshot).await.expect("snapshot");
+    first.stop().await.expect("stop");
+    drop(first);
+
+    // Written since the snapshot, in the half that stays writable.
+    let mut bytes = std::fs::read(&file).expect("the store");
+    assert_eq!(word(&bytes, 0), VARIABLE);
+    bytes[LOCKED_SIZE as usize..][..4].copy_from_slice(&QUEUE_FIRST.to_le_bytes());
+    std::fs::write(&file, &bytes).expect("written since");
+
+    let bare = Arc::new(VM::new(config("varstore-none")).expect("vm"));
+    let refused = bare
+        .launch_from_snapshot(&snapshot, ClockOnRestore::Fresh)
+        .await
+        .expect_err("a guest that had a store, restored without one");
+    assert!(refused.to_string().contains("variable store"), "{refused}");
+    let _ = bare.stop().await;
+    drop(bare);
+
+    let second = VM::new(config("varstore-after")).expect("vm");
+    second.attach_varstore(&file).expect("attach");
+    let second = Arc::new(second);
+    second
+        .launch_from_snapshot(&snapshot, ClockOnRestore::Fresh)
+        .await
+        .expect("restore");
+    assert_eq!(
+        second.varstore_restore_report(),
+        Some(RestoreReport {
+            differs: true,
+            relocked: true
+        })
+    );
+    let store = second.varstore().expect("the store");
+    assert!(store.locked(), "locked before the guest ran again");
+    second
+        .memory()
+        .write_bytes(FLAG, &1u32.to_le_bytes())
+        .expect("the go-ahead");
+    let console = console_when(&second, |c| c.contains('D') || c.contains('X')).await;
+    let dropped = store.dropped();
+    second.stop().await.expect("stop");
+    assert!(
+        console.ends_with('D'),
+        "the overwrite got through: {console:?}"
+    );
+    assert_eq!(dropped, 1);
+
+    drop(store);
+    drop(second);
+    let on_disk = std::fs::read(&file).expect("the VM let go of the file");
+    assert_eq!(word(&on_disk, 0), VARIABLE);
+    assert_eq!(
+        word(&on_disk, LOCKED_SIZE),
+        QUEUE_FIRST,
+        "what was written since the snapshot is still there"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
