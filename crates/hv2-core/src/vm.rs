@@ -1407,8 +1407,16 @@ impl VM {
         if let Some(boot) = &self.config.boot {
             let mut machine =
                 crate::machine::Machine::legacy_pc_with_pci_root(Arc::clone(&self.pci_root));
-            // Only where the tables name them: see the PVH branch above.
-            if boot.protocol() == "pvh" {
+            // The SMP tables (`acpi.rs`): several vCPUs on an emulated local
+            // APIC, so on a backend other than KVM.
+            let smp_tables = self.config.vcpu_count > 1
+                && self.backend.executes_guest_code()
+                && self.backend.platform() != crate::hypervisor::HypervisorPlatform::Kvm;
+            // Only where the tables name them: see the PVH branch above. The
+            // SMP tables name the same ports, so one device answers both, and
+            // the S5 write the run loop recognises is the one either guest
+            // makes.
+            if boot.protocol() == "pvh" || smp_tables {
                 use crate::devices::acpi_pm::{AcpiPm, ACPI_PM_BASE, ACPI_PM_LAST};
                 machine = machine.with_device(crate::machine::MachineDevice::new(
                     "ACPI PM",
@@ -1428,20 +1436,8 @@ impl VM {
             // The ACPI PM timer, where the SMP tables name one (several
             // vCPUs on an emulated local APIC): the guest calibrates that
             // APIC's timer against it.
-            if self.config.vcpu_count > 1
-                && self.backend.executes_guest_code()
-                && self.backend.platform() != crate::hypervisor::HypervisorPlatform::Kvm
-            {
-                use crate::devices::acpi_pm::{AcpiPm, AcpiPmTimer, ACPI_PM_TIMER_PORT};
-                // The PM1 event and control registers the same tables name at
-                // 0x400: absent, they read as every event pending.
-                machine = machine.with_device(crate::machine::MachineDevice::new(
-                    "ACPI PM1",
-                    Arc::new(tokio::sync::RwLock::new(AcpiPm::new())),
-                    0x400,
-                    0x405,
-                    "a guest reads an absent PM1 block as every status bit set",
-                ));
+            if smp_tables {
+                use crate::devices::acpi_pm::{AcpiPmTimer, ACPI_PM_TIMER_PORT};
                 machine = machine.with_device(crate::machine::MachineDevice::new(
                     "ACPI PM timer",
                     Arc::new(tokio::sync::RwLock::new(AcpiPmTimer::new())),
@@ -3477,18 +3473,16 @@ impl VM {
         )
     }
 
-    /// Stop the VM
-    pub async fn stop(&self) -> Result<()> {
-        // Check if already stopped (don't hold guard across await)
-        {
-            let state = self.state.read();
-            if *state == VMState::Stopped {
-                return Ok(());
-            }
-        }
-
-        self.stop_cause.record(VmStopReason::Host);
-
+    /// Stop every vCPU and wait for its thread: clear the running flag, tell
+    /// each vCPU task to stop, kick each vCPU out of the guest, and join the
+    /// tasks.
+    ///
+    /// [`VM::stop`] does this, and so does the run loop when the guest stopped
+    /// itself. A guest's reset pulse, S5 write or triple fault ends the loop
+    /// of only the vCPU that took the exit; the others went on running the
+    /// guest, or stayed blocked in the hypervisor, each holding the backend.
+    /// On WHPX that kept the partition, so no later VM could map its memory.
+    async fn halt_vcpus(&self) -> Result<()> {
         // Clear running flag first to signal vCPU tasks to stop
         self.running.store(false, Ordering::SeqCst);
 
@@ -3556,6 +3550,30 @@ impl VM {
         for vcpu in &self.vcpus {
             vcpu.stop()?;
         }
+        Ok(())
+    }
+
+    /// Stop the VM
+    pub async fn stop(&self) -> Result<()> {
+        // Nothing to do once stopped with nothing left to reap (don't hold a
+        // guard across await). A guest that stopped itself leaves the state
+        // `Stopped` before its run loop has stopped the other vCPUs, so the
+        // state alone does not end it here.
+        {
+            let reaped = self.vcpu_tasks.read().is_empty()
+                && self
+                    .run_task
+                    .read()
+                    .as_ref()
+                    .is_none_or(JoinHandle::is_finished);
+            if *self.state.read() == VMState::Stopped && reaped {
+                return Ok(());
+            }
+        }
+
+        self.stop_cause.record(VmStopReason::Host);
+
+        self.halt_vcpus().await?;
 
         // Update state (brief lock acquisition)
         {
@@ -5253,6 +5271,13 @@ impl VM {
             self.vcpus.len()
         );
 
+        // Listen for the exit before any vCPU can cause one: a guest that stops
+        // itself at once would otherwise notify before this waits, and the
+        // loop would wait for ever.
+        let exited = self.exit_notify.notified();
+        tokio::pin!(exited);
+        exited.as_mut().enable();
+
         // Create channels and spawn tasks for each vCPU
         let mut task_handles = Vec::with_capacity(self.vcpus.len());
 
@@ -5270,7 +5295,11 @@ impl VM {
         }
 
         // Wait for the exit notification
-        self.exit_notify.notified().await;
+        exited.await;
+
+        // A guest that stopped itself stopped only the vCPU that took the
+        // exit. After a stop from the host, this finds the tasks already gone.
+        self.halt_vcpus().await?;
 
         tracing::info!("VM parallel execution completed for '{}'", self.config.name);
 
