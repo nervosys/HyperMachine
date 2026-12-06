@@ -10,6 +10,7 @@ pub mod host_credentials;
 pub mod nat;
 pub mod network_policy;
 pub mod secret_substitution;
+pub mod stream_link;
 pub mod tap;
 pub mod virtio;
 pub mod vswitch;
