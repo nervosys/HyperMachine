@@ -101,108 +101,35 @@ pub fn cmdline_token(base: u64, control: u64) -> String {
 /// The file, mapped shared into this process.
 struct Mapping {
     file: File,
+    map: memmap2::MmapRaw,
     ptr: *mut u8,
-    #[cfg(windows)]
-    section: windows_sys::Win32::Foundation::HANDLE,
 }
 
-// SAFETY: `ptr` is a shared mapping of `SIZE` bytes owned by this value and
-// released only in Drop. Every access through it is a volatile-free byte
-// copy from either side; the guest writes the same pages concurrently, which
-// is the device's purpose, and nothing here assumes they hold still.
+// SAFETY: `ptr` is the start of `map`, a shared mapping of `SIZE` bytes
+// owned by this value and released only when it drops. Every access through
+// it is a byte copy from either side; the guest writes the same pages
+// concurrently, which is the device's purpose, and nothing here assumes
+// they hold still.
 unsafe impl Send for Mapping {}
 // SAFETY: as above.
 unsafe impl Sync for Mapping {}
 
 impl Mapping {
-    #[cfg(unix)]
     fn new(file: File) -> Result<Mapping> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: a shared mapping of the whole file, which is `SIZE` bytes
-        // (checked by the caller); the result is checked.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                SIZE as usize,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(Error::Memory(format!(
-                "mapping the variable store: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(Mapping {
-            file,
-            ptr: ptr.cast(),
-        })
-    }
-
-    #[cfg(windows)]
-    fn new(file: File) -> Result<Mapping> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::Memory::{
-            CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE, PAGE_READWRITE,
-        };
-        // SAFETY: a read-write section over the whole file, which is `SIZE`
-        // bytes, and one view of all of it; each result is checked.
-        unsafe {
-            let section = CreateFileMappingW(
-                file.as_raw_handle(),
-                std::ptr::null(),
-                PAGE_READWRITE,
-                0,
-                0,
-                std::ptr::null(),
-            );
-            if section.is_null() {
-                return Err(Error::Memory(format!(
-                    "mapping the variable store: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-            let view = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SIZE as usize);
-            if view.Value.is_null() {
-                let e = std::io::Error::last_os_error();
-                windows_sys::Win32::Foundation::CloseHandle(section);
-                return Err(Error::Memory(format!("mapping the variable store: {e}")));
-            }
-            Ok(Mapping {
-                file,
-                ptr: view.Value.cast(),
-                section,
-            })
-        }
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    fn new(_file: File) -> Result<Mapping> {
-        Err(Error::NotSupported(
-            "a variable store needs a Unix or Windows host".into(),
-        ))
+        // Shared and writable: a store to these pages is a store to the
+        // file's. The caller has checked the file is `SIZE` bytes.
+        let map = memmap2::MmapOptions::new()
+            .len(SIZE as usize)
+            .map_raw(&file)
+            .map_err(|e| Error::Memory(format!("mapping the variable store: {e}")))?;
+        let ptr = map.as_mut_ptr();
+        Ok(Mapping { file, map, ptr })
     }
 
     /// Write the region back to the file and the file to its disk.
     fn flush(&self) -> u32 {
-        #[cfg(unix)]
-        // SAFETY: the whole mapping, which is live.
-        let written = unsafe { libc::msync(self.ptr.cast(), SIZE as usize, libc::MS_SYNC) == 0 };
-        #[cfg(windows)]
-        // SAFETY: the whole view, which is live.
-        let written = unsafe {
-            windows_sys::Win32::System::Memory::FlushViewOfFile(self.ptr.cast(), SIZE as usize) != 0
-        };
-        #[cfg(not(any(unix, windows)))]
-        let written = false;
-        if !written {
-            tracing::warn!(
-                "variable store write-back failed: {}",
-                std::io::Error::last_os_error()
-            );
+        if let Err(e) = self.map.flush() {
+            tracing::warn!("variable store write-back failed: {e}");
             return status::WRITEBACK_FAILED;
         }
         match self.file.sync_data() {
@@ -217,26 +144,6 @@ impl Mapping {
     fn bytes(&self) -> &[u8] {
         // SAFETY: `SIZE` bytes, mapped for as long as `self` lives.
         unsafe { std::slice::from_raw_parts(self.ptr, SIZE as usize) }
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the mapping made in `new`, released once.
-        unsafe {
-            #[cfg(unix)]
-            libc::munmap(self.ptr.cast(), SIZE as usize);
-            #[cfg(windows)]
-            {
-                use windows_sys::Win32::System::Memory::{
-                    UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS,
-                };
-                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
-                    Value: self.ptr.cast(),
-                });
-                windows_sys::Win32::Foundation::CloseHandle(self.section);
-            }
-        }
     }
 }
 
@@ -274,12 +181,10 @@ fn open_file(path: &Path) -> Result<File> {
     };
     #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd;
-        // SAFETY: a valid descriptor, owned by `file`.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        // Advisory, as `flock`: every VM opening a store takes it.
+        if let Err(e) = file.try_lock() {
             return Err(refuse(format!(
-                "it is in use ({}): a variable store is open in one VM at a time",
-                std::io::Error::last_os_error()
+                "it is in use ({e}): a variable store is open in one VM at a time"
             )));
         }
     }
