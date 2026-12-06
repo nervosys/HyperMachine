@@ -47,8 +47,23 @@ cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
 Pausing (and so autoPause, idleTimeout and `--idle-pause-after`), standby,
 memory snapshots, fork, checkpoints (`--auto-checkpoint-every`), templates
 from OCI images, Dockerfile builds, machines, 9P volumes, block disks and
-`--network`. Each needs a part of IronUnkernel that is not built yet: snapshots
-(the guest's parking protocol), a block device, a network device.
+`--network`. Snapshots need a part of IronUnkernel that is not built yet (the
+guest's parking protocol). IronUnkernel now has a block device (`iu --disk`)
+and a network device (`iu --net`), which this backend does not use yet.
+
+## Toward `--network`
+
+`iu --net SOCKET` hands the guest's Ethernet frames to a Unix socket in
+QEMU's stream framing. `hv2_net::stream_link::carry` joins such a socket to
+the same [`Gateway`](../crates/hv2-net/src/gateway/mod.rs) a VM sandbox gets,
+so a wasm machine's egress would be decided by the same policy, DNS and
+audit log. `tools/check-wasm-gateway.py` shows it end to end with
+`hv2-net`'s `stream_gateway` example: the guest configures itself by the
+gateway's DHCP, fetches an allowed name over TCP both ways (a 4 MiB download
+at about 33 MiB/s in WSL), and a name and an address the policy refuses are
+refused, each in the gateway's decision log. What is left is sandboxd: start
+a gateway per wasm sandbox from its network spec, on a socket in the
+sandbox's run directory, and pass `--net` to `iu`.
 
 ## The boundary
 
