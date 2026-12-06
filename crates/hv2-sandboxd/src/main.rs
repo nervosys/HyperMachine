@@ -823,7 +823,7 @@ fn parse_options() -> Result<Options, String> {
             })?;
         }
         Backend::Process | Backend::Wasm => {
-            if opts.network {
+            if opts.network && opts.backend == Backend::Process {
                 return Err(
                     "--network is not yet supported with --backend process (process sandboxes \
                      run in an isolated loopback-only network namespace)"
@@ -2396,18 +2396,47 @@ async fn bring_up(
                     format!("template {template_id:?} not found"),
                 )
             })?;
-        let vm = process_backend::start_sandbox(
+        // A wasm machine's network: its gateway listens before the machine
+        // starts, so the guest's DHCP at boot is answered.
+        let wasm_network = match network {
+            Some(spec) => Some(
+                start_wasm_network(state, proc_cfg, sandbox_id, spec, team).map_err(internal)?,
+            ),
+            None => None,
+        };
+        let started = process_backend::start_sandbox(
             proc_cfg,
             sandbox_id,
             std::path::Path::new(&image_dir),
             sizes.cpus,
             sizes.memory_mb,
             state.opts.ready_timeout,
+            wasm_network.as_ref().map(|(socket, _)| socket.as_path()),
         )
-        .await
-        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+        .await;
+        let vm = match started {
+            Ok(vm) => vm,
+            Err(e) => {
+                if let Some((_, network)) = &wasm_network {
+                    network.bridge.abort();
+                }
+                return Err((StatusCode::SERVICE_UNAVAILABLE, e));
+            }
+        };
         let vm = Arc::new(vm);
         let mut startup_cleanup = StartupVmCleanup::new(Arc::clone(&vm));
+        let network = wasm_network.map(|(_, network)| network);
+        startup_cleanup.network_abort = network
+            .as_ref()
+            .map(|network| network.bridge.abort_handle());
+        if let Some(network) = &network {
+            if let Err(e) =
+                configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
+            {
+                startup_cleanup.stop().await;
+                return Err(internal(e));
+            }
+        }
         let answered = t0.elapsed();
         if let Err(e) = env_vars::apply(&vm, env).await {
             startup_cleanup.stop().await;
@@ -2464,7 +2493,7 @@ async fn bring_up(
             startup_cleanup,
             process_shutdown,
             process_addr,
-            network: None,
+            network,
         });
     }
     let cold_boot_permit = if snapshot.is_none() {
@@ -5448,22 +5477,31 @@ impl HostGit {
     }
 }
 
-/// Put a gateway behind a sandbox's NIC, and point the guest at it.
-async fn start_network(
+/// Which private sandbox networks a gateway routes to.
+#[derive(Clone, Copy)]
+enum PrivateNetworks<'a> {
+    /// None: a machine is not a sandbox the networks know.
+    Neither,
+    /// This node's own (`/networks`), which need nothing of the guest's.
+    /// Only wasm machines, which are Linux only, have just these.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Local,
+    /// This node's, then the cluster's, which reach back into this VM.
+    LocalAndCluster(&'a Arc<AgentVM>),
+}
+
+/// A sandbox's gateway, configured from its network spec and this node:
+/// policy, shields, secrets, Git credentials, egress proxy and workload
+/// tokens, and the private networks it may reach.
+fn build_gateway(
     state: &Arc<AppState>,
     sandbox_id: &str,
-    vm: &Arc<AgentVM>,
-    device: Arc<parking_lot::Mutex<hv2_core::devices::virtio_net_mmio::VirtioNetMmio>>,
+    private: PrivateNetworks<'_>,
     spec: NetworkSpec,
-    configure_guest: bool,
-    // Whether it may join private sandbox networks. A machine is not a
-    // sandbox the cluster knows, so it does not.
-    private: bool,
-    // Whose sandbox it is, for the Git credentials its own `git` is given.
     team: Option<&hv2_cluster::ownership::TeamId>,
-) -> Result<LiveNetwork, String> {
+) -> Result<Gateway, String> {
     let mut builder = Gateway::builder(spec.policy).config(GatewayConfig::default());
-    if private {
+    if !matches!(private, PrivateNetworks::Neither) {
         // This node's own networks (no cluster or mTLS needed) are always
         // installed when the sandbox has a network at all: membership can
         // be granted or revoked after boot through `/networks`, and the
@@ -5475,8 +5513,13 @@ async fn start_network(
                 state,
                 sandbox_id.to_string(),
             ));
-        let cluster = private_source::for_gateway(state, sandbox_id, vm)
-            .map_err(|_| "configuring private gateway failed".to_string())?;
+        let cluster = match private {
+            PrivateNetworks::LocalAndCluster(vm) => {
+                private_source::for_gateway(state, sandbox_id, vm)
+                    .map_err(|_| "configuring private gateway failed".to_string())?
+            }
+            _ => None,
+        };
         builder = builder.private_network(match cluster {
             // Cross-node (cluster) membership layers on top of same-node
             // membership; neither path's `owns_*` claims the other's names
@@ -5532,6 +5575,31 @@ async fn start_network(
         })));
     }
 
+    Ok(gateway)
+}
+
+/// Put a gateway behind a sandbox's NIC, and point the guest at it.
+async fn start_network(
+    state: &Arc<AppState>,
+    sandbox_id: &str,
+    vm: &Arc<AgentVM>,
+    device: Arc<parking_lot::Mutex<hv2_core::devices::virtio_net_mmio::VirtioNetMmio>>,
+    spec: NetworkSpec,
+    configure_guest: bool,
+    // Whether it may join private sandbox networks. A machine is not a
+    // sandbox the cluster knows, so it does not.
+    private: bool,
+    // Whose sandbox it is, for the Git credentials its own `git` is given.
+    team: Option<&hv2_cluster::ownership::TeamId>,
+) -> Result<LiveNetwork, String> {
+    let private = if private {
+        PrivateNetworks::LocalAndCluster(vm)
+    } else {
+        PrivateNetworks::Neither
+    };
+    let gateway = build_gateway(state, sandbox_id, private, spec, team)?;
+    let handle = gateway.handle();
+
     // `allow_all` on the bridge because the gateway is the enforcement point:
     // it sees the guest's ARP, which a frame-level policy refuses by design,
     // and it decides every connection with more than a frame to go on.
@@ -5559,6 +5627,102 @@ async fn start_network(
         gateway: handle,
         bridge,
     })
+}
+
+/// Put a gateway at the far end of a wasm machine's network link: a Unix
+/// socket in the sandbox's run directory, bound now so that `iu --net` (started
+/// next) connects at once, and the guest's DHCP at boot is answered. Returns
+/// the socket to give `iu`.
+///
+/// It reaches this node's private networks (`/networks`), as a VM sandbox
+/// does, but not the cluster's: their router reaches back into a VM.
+#[cfg(target_os = "linux")]
+fn start_wasm_network(
+    state: &Arc<AppState>,
+    proc_cfg: &process_backend::ProcessConfig,
+    sandbox_id: &str,
+    spec: NetworkSpec,
+    team: Option<&hv2_cluster::ownership::TeamId>,
+) -> Result<(std::path::PathBuf, LiveNetwork), String> {
+    let run_dir = proc_cfg.run_root.join(sandbox_id);
+    process_backend::make_owner_only_dir(&run_dir)?;
+    let socket = run_dir.join("net.sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| {
+        format!(
+            "binding the sandbox's network socket {}: {e}",
+            socket.display()
+        )
+    })?;
+    let gateway = build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team)?;
+    let handle = gateway.handle();
+    let id = sandbox_id.to_string();
+    let carrier = tokio::spawn(async move {
+        // One link: the machine's. Nothing else is accepted on it.
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                tracing::warn!("{id}: accepting the wasm machine's network link: {e}");
+                return;
+            }
+        };
+        drop(listener);
+        match hv2_net::stream_link::carry(stream, &gateway).await {
+            Ok(stats) => tracing::debug!("{id}: network link closed: {stats:?}"),
+            Err(e) => tracing::warn!("{id}: network link stopped: {e}"),
+        }
+    });
+    Ok((
+        socket,
+        LiveNetwork {
+            gateway: handle,
+            bridge: carrier,
+        },
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_wasm_network(
+    _state: &Arc<AppState>,
+    _proc_cfg: &process_backend::ProcessConfig,
+    _sandbox_id: &str,
+    _spec: NetworkSpec,
+    _team: Option<&hv2_cluster::ownership::TeamId>,
+) -> Result<(std::path::PathBuf, LiveNetwork), String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
+/// Wait for a wasm machine's own DHCP client to configure `eth0` from its
+/// gateway, and give the guest the gateway's CA when it intercepts. The
+/// guest's init starts the client at boot; its agent can answer first.
+async fn configure_wasm_guest_network(vm: &AgentVM, ca: Option<&str>) -> Result<(), String> {
+    let mut script = String::from(
+        "i=0; until ip -4 addr show eth0 2>/dev/null | grep -q 'inet '; do \
+         i=$((i+1)); [ $i -ge 100 ] && exit 3; sleep 0.1; done",
+    );
+    if let Some(ca) = ca {
+        script.push_str(&format!(
+            " && mkdir -p /etc/ssl/certs && printf '%s' '{ca}' >> /etc/ssl/certs/ca-certificates.crt"
+        ));
+    }
+    let setup = vm
+        .exec_in_guest(
+            "/bin/sh",
+            &["-c".to_string(), script],
+            Duration::from_secs(20),
+        )
+        .await
+        .map_err(|e| format!("configuring the guest's network: {e}"))?;
+    match setup.exit_code {
+        Some(0) => Ok(()),
+        Some(3) => {
+            Err("the guest's eth0 had no address from its gateway's DHCP within 10 s".to_string())
+        }
+        code => Err(format!(
+            "configuring the guest's network exited {code:?}: {}",
+            setup.stderr
+        )),
+    }
 }
 
 /// Tries this node's own [`local_network::LocalNetwork`] first and falls

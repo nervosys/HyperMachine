@@ -5404,10 +5404,15 @@ impl HyperMachineOntology {
                     Wasmtime's validator and Cranelift compiler, not the CPU's \
                     virtualization: a bug in either escapes every sandbox on the node. The \
                     node trusts `iu` and the kernel files it was given. Each machine has one \
-                    vCPU, no network and no disk; its root is in its memory and is gone when \
-                    it stops. Pausing, autoPause, idleTimeout, memory snapshots, fork, \
-                    checkpoints, templates from images, 9P volumes and block disks are \
-                    refused."
+                    vCPU and no disk; its root is in its memory and is gone when it stops. \
+                    On a `--network` node its `eth0` is behind its own sandbox gateway, \
+                    with the same policy, DNS and decision log as a VM sandbox; it reaches \
+                    this node's private networks but not the cluster's. That policy holds \
+                    only while the \
+                    wasm boundary does: a guest that escaped into `iu` has the daemon's \
+                    uid and can open host sockets directly. Pausing, autoPause, \
+                    idleTimeout, memory snapshots, fork, checkpoints, templates from \
+                    images, 9P volumes and block disks are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5416,6 +5421,7 @@ impl HyperMachineOntology {
                     "node_daytona_v2_create_sandbox",
                     "node_exec_in_sandbox",
                     "node_connect_sandbox",
+                    "get_sandbox_network_decisions",
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -5426,7 +5432,10 @@ impl HyperMachineOntology {
                     .to_string(),
                 mitigation: "Use the microVM backend for mutually untrusted tenants. Read a \
                     wasm sandbox's results out before it stops. Give the node `iu`, the \
-                    kernels and the agent from paths only its operator can write."
+                    kernels and the agent from paths only its operator can write. Do not \
+                    take a wasm sandbox's decision log as proof of what it could not \
+                    reach: it records what crossed the gateway, not what an escaped \
+                    guest did around it."
                     .to_string(),
                 reference: "docs/WASM_BACKEND.md#the-boundary".to_string(),
             },
