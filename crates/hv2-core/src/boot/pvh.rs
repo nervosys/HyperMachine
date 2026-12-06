@@ -72,6 +72,9 @@ pub struct PvhBoot {
     /// Empty, no command line: the field is zero, as it always was for
     /// firmware, which finds its own.
     pub cmdline: String,
+    /// Ranges outside RAM the memory map names as reserved: device memory
+    /// the guest is told about, such as a variable store.
+    pub reserved: Vec<(u64, u64)>,
 }
 
 /// Where an image's bytes go and where it is entered.
@@ -131,6 +134,7 @@ impl PvhBoot {
             rsdp_addr: 0,
             acpi_tables: None,
             cmdline: String::new(),
+            reserved: Vec::new(),
         }
     }
 
@@ -284,6 +288,12 @@ impl PvhBoot {
                 entries.push((start, end - start, E820_RAM));
             }
         }
+        entries.extend(
+            self.reserved
+                .iter()
+                .map(|(start, len)| (*start, *len, E820_RESERVED)),
+        );
+        entries.sort_by_key(|(start, _, _)| *start);
         entries
     }
 
@@ -491,6 +501,31 @@ mod tests {
         );
         assert_eq!(u64_at(info, 24).unwrap(), 0, "no command line, none named");
         assert_eq!(regions.len(), 2);
+    }
+
+    #[test]
+    fn a_reserved_range_is_in_the_memory_map_in_address_order() {
+        use crate::boot::source::LoadedBoot;
+        let mut boot = LoadedBoot::Pvh(Box::new(PvhBoot::new(firmware(0x10_0020, b"Xen\0"))));
+        boot.set_memory_size(64 << 20);
+        boot.reserve_range(0xFE40_0000, 0x1000);
+        boot.reserve_range(0xFE00_0000, 0x40_0000);
+        let LoadedBoot::Pvh(pvh) = &boot else {
+            unreachable!()
+        };
+        let map = pvh.memory_map();
+        assert_eq!(
+            &map[map.len() - 2..],
+            &[
+                (0xFE00_0000, 0x40_0000, E820_RESERVED),
+                (0xFE40_0000, 0x1000, E820_RESERVED)
+            ]
+        );
+        assert!(map.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(
+            u32_at(&pvh.start_info()[0].1, 48).unwrap(),
+            map.len() as u32
+        );
     }
 
     #[test]

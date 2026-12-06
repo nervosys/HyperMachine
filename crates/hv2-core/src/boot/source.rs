@@ -486,6 +486,18 @@ impl LoadedBoot {
         }
     }
 
+    /// Name `len` bytes at `start` as reserved in the guest's memory map:
+    /// device memory outside RAM that the guest is told about.
+    ///
+    /// Only PVH carries reserved entries here; for the other protocols a
+    /// range outside RAM is simply absent from the map, and this does
+    /// nothing.
+    pub fn reserve_range(&mut self, start: u64, len: u64) {
+        if let Self::Pvh(boot) = self {
+            boot.reserved.push((start, len));
+        }
+    }
+
     /// Tell PVH firmware where the ACPI RSDP is, for it to hand to the
     /// operating system it starts.
     ///

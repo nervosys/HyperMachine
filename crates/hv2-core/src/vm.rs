@@ -779,6 +779,9 @@ pub struct VM {
     /// The linear framebuffer to map at provisioning, if one was asked for
     /// with [`VM::attach_framebuffer`].
     framebuffer: parking_lot::Mutex<Option<crate::boot::multiboot::FramebufferInfo>>,
+    /// The persistent variable store to map at provisioning, if one was
+    /// attached with [`VM::attach_varstore`].
+    varstore: parking_lot::Mutex<Option<Arc<crate::devices::varstore::VarStore>>>,
     /// Each PCI device attached and the interrupt input it raises, for the
     /// routing table a firmware-booted guest is given.
     pci_intx: parking_lot::Mutex<Vec<crate::boot::acpi_tables::PciIntx>>,
@@ -1072,6 +1075,7 @@ impl VM {
             virtio_mmio_windows: parking_lot::Mutex::new(Vec::new()),
             hw_reduced_acpi: std::sync::atomic::AtomicBool::new(false),
             framebuffer: parking_lot::Mutex::new(None),
+            varstore: parking_lot::Mutex::new(None),
             pci_intx: parking_lot::Mutex::new(Vec::new()),
             powered_off: Arc::new(AtomicBool::new(false)),
             pci_root: Arc::new(parking_lot::RwLock::new(crate::pci::PciRootComplex::new())),
@@ -1208,6 +1212,13 @@ impl VM {
                         self.config.vcpu_count,
                         &self.pci_intx.lock(),
                     ));
+                }
+                // The variable store is not RAM; a memory map that can say
+                // so does.
+                if let Some(store) = self.varstore.lock().as_ref() {
+                    use crate::devices::varstore::{CONTROL_SIZE, SIZE};
+                    loaded.reserve_range(store.base(), SIZE);
+                    loaded.reserve_range(store.control(), CONTROL_SIZE);
                 }
                 let acpi = self
                     .hw_reduced_acpi
@@ -1505,6 +1516,40 @@ impl VM {
                 .await?;
         }
 
+        // The variable store likewise: mapped as memory, then its control
+        // page and its lockable half registered, the half's writes arriving
+        // only once it is locked.
+        let varstore = self.varstore.lock().clone();
+        if let Some(store) = varstore {
+            use crate::devices::varstore::{
+                VarStoreControl, VarStoreLockedHalf, CONTROL_DEVICE, CONTROL_SIZE, LOCKED_DEVICE,
+                LOCKED_SIZE,
+            };
+            store.map(Arc::clone(&self.backend)).await?;
+            self.devices
+                .register_device(
+                    CONTROL_DEVICE,
+                    Arc::new(tokio::sync::RwLock::new(VarStoreControl(Arc::clone(
+                        &store,
+                    )))),
+                )
+                .await?;
+            self.devices
+                .register_mmio_region(CONTROL_DEVICE.to_string(), store.control(), CONTROL_SIZE)
+                .await?;
+            self.devices
+                .register_device(
+                    LOCKED_DEVICE,
+                    Arc::new(tokio::sync::RwLock::new(VarStoreLockedHalf(Arc::clone(
+                        &store,
+                    )))),
+                )
+                .await?;
+            self.devices
+                .register_mmio_region(LOCKED_DEVICE.to_string(), store.base(), LOCKED_SIZE)
+                .await?;
+        }
+
         tracing::info!(
             "Provisioned VM '{}' on the {} backend ({} vCPUs, {} MiB)",
             self.config.name,
@@ -1589,6 +1634,40 @@ impl VM {
     /// The installed image registry, if any.
     pub fn image_registry(&self) -> Option<Arc<crate::security::image_registry::ImageRegistry>> {
         self.image_registry.read().clone()
+    }
+
+    /// Give the guest a persistent variable store backed by the file at
+    /// `path`, created full of `0xFF` if there is none (see
+    /// [`crate::devices::varstore`]). The guest is told where it is by the
+    /// kernel command-line token `hv2.varstore=<base>,<size>,<control>`.
+    ///
+    /// Must precede [`Self::provision`]. The file is locked to this VM until
+    /// the VM is dropped. A snapshot never contains it.
+    ///
+    /// # Errors
+    ///
+    /// The VM is already provisioned or already has a store; the file
+    /// cannot be created, opened or mapped, is in use, or is not a store.
+    pub fn attach_varstore(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
+        if self.hv_vm.read().is_some() {
+            return Err(Error::VM(
+                "a variable store must be attached before the VM is provisioned".into(),
+            ));
+        }
+        let mut slot = self.varstore.lock();
+        if slot.is_some() {
+            return Err(Error::VM("this VM already has a variable store".into()));
+        }
+        let store = crate::devices::varstore::VarStore::open(path.as_ref())?;
+        self.extra_cmdline.lock().push(store.cmdline_token());
+        *slot = Some(Arc::new(store));
+        Ok(())
+    }
+
+    /// The variable store attached with [`Self::attach_varstore`], if any:
+    /// its registers and contents, for an operator or a test to read.
+    pub fn varstore(&self) -> Option<Arc<crate::devices::varstore::VarStore>> {
+        self.varstore.lock().clone()
     }
 
     /// Whether this VM backend actually executes guest instructions.
@@ -3535,8 +3614,13 @@ impl VM {
         }
         let fb = FramebufferInfo::xrgb8888(gpa, width, height);
         let end = gpa.saturating_add(fb.size_bytes());
-        let windows: [(u64, u64, &str); 3] = [
+        let windows: [(u64, u64, &str); 4] = [
             (0xD000_0000, 0xE000_0000, "the virtio and PCI windows"),
+            (
+                crate::devices::varstore::DEFAULT_BASE,
+                crate::devices::varstore::DEFAULT_CONTROL + crate::devices::varstore::CONTROL_SIZE,
+                "the variable store",
+            ),
             (0xFEC0_0000, 0xFEC0_1000, "the I/O APIC"),
             (0xFEE0_0000, 0xFEE0_1000, "the local APIC"),
         ];
