@@ -782,6 +782,8 @@ pub struct VM {
     /// The persistent variable store to map at provisioning, if one was
     /// attached with [`VM::attach_varstore`].
     varstore: parking_lot::Mutex<Option<Arc<crate::devices::varstore::VarStore>>>,
+    /// What the last restore found of the variable store.
+    varstore_on_restore: parking_lot::Mutex<Option<crate::devices::varstore::RestoreReport>>,
     /// Each PCI device attached and the interrupt input it raises, for the
     /// routing table a firmware-booted guest is given.
     pci_intx: parking_lot::Mutex<Vec<crate::boot::acpi_tables::PciIntx>>,
@@ -1076,6 +1078,7 @@ impl VM {
             hw_reduced_acpi: std::sync::atomic::AtomicBool::new(false),
             framebuffer: parking_lot::Mutex::new(None),
             varstore: parking_lot::Mutex::new(None),
+            varstore_on_restore: parking_lot::Mutex::new(None),
             pci_intx: parking_lot::Mutex::new(Vec::new()),
             powered_off: Arc::new(AtomicBool::new(false)),
             pci_root: Arc::new(parking_lot::RwLock::new(crate::pci::PciRootComplex::new())),
@@ -1642,7 +1645,8 @@ impl VM {
     /// kernel command-line token `hv2.varstore=<base>,<size>,<control>`.
     ///
     /// Must precede [`Self::provision`]. The file is locked to this VM until
-    /// the VM is dropped. A snapshot never contains it.
+    /// the VM is dropped. A snapshot never contains it, only its digest and
+    /// whether it was locked: see [`Self::varstore_restore_report`].
     ///
     /// # Errors
     ///
@@ -1668,6 +1672,57 @@ impl VM {
     /// its registers and contents, for an operator or a test to read.
     pub fn varstore(&self) -> Option<Arc<crate::devices::varstore::VarStore>> {
         self.varstore.lock().clone()
+    }
+
+    /// What the last restore found of the variable store: whether it
+    /// differs from when the snapshot was taken, and whether the restore put
+    /// the guest's lock back. `None` before any restore, or after one whose
+    /// snapshot recorded no store.
+    pub fn varstore_restore_report(&self) -> Option<crate::devices::varstore::RestoreReport> {
+        *self.varstore_on_restore.lock()
+    }
+
+    /// Before a restore touches memory: compare this VM's store with what
+    /// the snapshot recorded of its own, and put the guest's lock back.
+    ///
+    /// The store itself is never restored, so that a counter or revocation
+    /// in it survives; a difference is reported, not refused. The lock is
+    /// put back because the restored guest may be past the point where its
+    /// firmware locked the store, and must not find it writable. A lock is
+    /// never taken away: a store this VM has locked stays locked.
+    async fn reconcile_varstore(
+        &self,
+        recorded: Option<&snapshot_file::VarStoreRecord>,
+    ) -> Result<()> {
+        let (recorded, store) = match (recorded, self.varstore()) {
+            (None, _) => {
+                *self.varstore_on_restore.lock() = None;
+                return Ok(());
+            }
+            (Some(_), None) => {
+                return Err(Error::InvalidState(
+                    "that snapshot's guest had a variable store and this VM has none; attach \
+                     one before restoring"
+                        .into(),
+                ))
+            }
+            (Some(recorded), Some(store)) => (recorded, store),
+        };
+        let differs = store.digest() != recorded.sha256;
+        if differs {
+            tracing::warn!(
+                "VM '{}': variable store {} differs from snapshot",
+                self.config.name,
+                store.path().display()
+            );
+        }
+        let relocked = recorded.locked && !store.locked();
+        if relocked {
+            store.lock().await?;
+        }
+        *self.varstore_on_restore.lock() =
+            Some(crate::devices::varstore::RestoreReport { differs, relocked });
+        Ok(())
     }
 
     /// Whether this VM backend actually executes guest instructions.
@@ -2187,6 +2242,10 @@ impl VM {
             memory_image: image_name,
             memory_base,
             file_ranges,
+            varstore: self.varstore().map(|store| snapshot_file::VarStoreRecord {
+                sha256: store.digest(),
+                locked: store.locked(),
+            }),
         };
 
         let mut file = std::io::BufWriter::new(snapshot_file::create_new(path)?);
@@ -2262,7 +2321,8 @@ impl VM {
     /// # Errors
     ///
     /// As [`Self::restore`]; also a snapshot whose machine state this
-    /// backend cannot restore.
+    /// backend cannot restore, and one of a guest that had a variable store
+    /// restored into a VM without one, or whose lock cannot be put back.
     pub async fn restore_with(
         &self,
         path: &std::path::Path,
@@ -2315,6 +2375,9 @@ impl VM {
                 )));
             }
         }
+
+        self.reconcile_varstore(snapshot.header.varstore.as_ref())
+            .await?;
 
         // The files a snapshot names are checked before memory is touched: a
         // model replaced since the snapshot is refused here, not found by a

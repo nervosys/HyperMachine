@@ -35,7 +35,10 @@
 //!   reserved entries in its memory map.
 //! - **Snapshots** never contain the region: they save RAM, and this is not
 //!   RAM. Restoring one leaves the file as it is, so a counter or a
-//!   revocation stored here cannot be rolled back by restoring.
+//!   revocation stored here cannot be rolled back by restoring. A snapshot
+//!   records the region's SHA-256 and whether it was locked. A restore
+//!   reports whether the store differs (a [`RestoreReport`]), puts a lock
+//!   back, and is refused by a VM that has no store.
 //!
 //! One VM at a time: the file is locked for as long as it is open.
 
@@ -197,6 +200,20 @@ fn open_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// What a restore found of the variable store, which the snapshot does not
+/// contain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestoreReport {
+    /// The store is not what it was when the snapshot was taken: written
+    /// since, by the guest or by another VM. Expected rather than an error,
+    /// since it is why the store is never restored, but the restored guest
+    /// may hold copies of variables that are no longer true.
+    pub differs: bool,
+    /// The snapshot's guest had locked the store, this VM had not, and the
+    /// restore locked it.
+    pub relocked: bool,
+}
+
 /// A variable store: its file, where the guest sees it, and its registers.
 pub struct VarStore {
     path: PathBuf,
@@ -295,6 +312,16 @@ impl VarStore {
         self.mapping.bytes().to_vec()
     }
 
+    /// Lower-case hex SHA-256 of the region as the guest sees it now.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        use ic_core::traits::Digest;
+        ic_hash::Sha256::digest(self.mapping.bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
     /// The token that tells the guest where the store is.
     #[must_use]
     pub fn cmdline_token(&self) -> String {
@@ -336,13 +363,23 @@ impl VarStore {
         }
     }
 
-    async fn lock(&self) {
+    /// Lock the first half, as the guest does by writing [`LOCK_KEY`]: it is
+    /// remapped read-only until the VM ends. Already locked is success.
+    /// `STATUS` records the result either way.
+    ///
+    /// # Errors
+    ///
+    /// The store is not mapped yet, or the backend cannot remap it.
+    pub async fn lock(&self) -> Result<()> {
         if self.locked() {
-            return;
+            return Ok(());
         }
         let Some(backend) = self.backend.lock().clone() else {
             self.status.store(status::LOCK_FAILED, Ordering::SeqCst);
-            return;
+            return Err(Error::InvalidState(format!(
+                "variable store {} is not mapped, so it cannot be locked",
+                self.path.display()
+            )));
         };
         let remapped = backend
             .map_host_region(HostRegion {
@@ -358,10 +395,12 @@ impl VarStore {
                 self.locked.store(true, Ordering::SeqCst);
                 self.status.store(status::OK, Ordering::SeqCst);
                 tracing::info!("variable store {}: first half locked", self.path.display());
+                Ok(())
             }
             Err(e) => {
                 tracing::warn!("variable store {}: lock failed: {e}", self.path.display());
                 self.status.store(status::LOCK_FAILED, Ordering::SeqCst);
+                Err(e)
             }
         }
     }
@@ -379,7 +418,10 @@ impl VarStore {
     async fn write_register(&self, offset: u64, value: u32) {
         match (offset, value) {
             (reg::FLUSH, 1) => self.flush(),
-            (reg::LOCK, LOCK_KEY) => self.lock().await,
+            (reg::LOCK, LOCK_KEY) => {
+                // A failure is in STATUS, for the guest to read.
+                let _ = self.lock().await;
+            }
             _ => {}
         }
     }
@@ -505,6 +547,27 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_is_the_sha256_of_what_the_guest_sees() {
+        let path = scratch("digest");
+        let store = VarStore::open(&path).unwrap();
+        // SHA-256 of 4 MiB of 0xFF, computed independently.
+        assert_eq!(
+            store.digest(),
+            "cd3517473707d59c3d915b52a3e16213cadce80d9ffb2b4371958fb7acb51a08"
+        );
+        // SAFETY: the mapping is live and `SIZE` bytes long; this stands in
+        // for a guest store.
+        unsafe { store.mapping.ptr.add(SIZE as usize - 1).write(0) };
+        assert_ne!(
+            store.digest(),
+            "cd3517473707d59c3d915b52a3e16213cadce80d9ffb2b4371958fb7acb51a08",
+            "the last byte counts"
+        );
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_file_of_another_size_is_refused_and_left_alone() {
         let path = scratch("size");
         std::fs::write(&path, b"not a store").unwrap();
@@ -578,6 +641,7 @@ mod tests {
             .unwrap();
         assert!(!store.locked(), "never mapped, so nothing to remap");
         assert_eq!(store.status(), status::LOCK_FAILED);
+        assert!(store.lock().await.is_err(), "and the host is told so too");
         drop((control, store));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

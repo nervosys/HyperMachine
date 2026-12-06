@@ -203,6 +203,7 @@ mod tests {
             memory_image: None,
             memory_base: None,
             file_ranges: Vec::new(),
+            varstore: None,
         };
         let path = dir.join(name);
         let mut file = std::fs::File::create(&path).unwrap();

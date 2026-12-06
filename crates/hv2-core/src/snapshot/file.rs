@@ -91,6 +91,17 @@ pub struct RegionRecord {
     pub readonly: bool,
 }
 
+/// What a snapshot records of a variable store it does not contain (see
+/// [`crate::devices::varstore`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VarStoreRecord {
+    /// Lower-case hex SHA-256 of the whole region when the snapshot was
+    /// taken.
+    pub sha256: String,
+    /// Whether the guest had locked the first half.
+    pub locked: bool,
+}
+
 /// What a snapshot says about itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Header {
@@ -150,6 +161,12 @@ pub struct Header {
     /// [`super::file_backed`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_ranges: Vec<super::file_backed::FileRange>,
+    /// The VM's variable store, if it had one. Never its contents, which a
+    /// restore must not roll back: their digest, so a restore can say
+    /// whether the store has changed since, and whether the guest had
+    /// locked it, so a restore puts the lock back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub varstore: Option<VarStoreRecord>,
 }
 
 /// Which pages a snapshot carries.
@@ -425,6 +442,7 @@ mod tests {
             memory_image: None,
             memory_base: None,
             file_ranges: Vec::new(),
+            varstore: None,
         }
     }
 
