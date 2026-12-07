@@ -203,7 +203,17 @@ impl WhpxVcpu {
     /// Read this vCPU's state. The vCPU must not be running.
     pub fn capture_snapshot(&self, id: u32) -> Result<VCpuSnapshot> {
         let names = capture_names();
-        let v = self.get_registers(&names)?;
+        // Some hosts (GitHub's Windows runners, on some hardware) refuse one
+        // of these as a whole read with 0xC0350005. Which one is not known:
+        // the error names it, read alone, so the next failure says.
+        let v = self.get_registers(&names).map_err(|e| {
+            let refused: Vec<String> = names
+                .iter()
+                .filter(|n| self.get_registers(&[**n]).is_err())
+                .map(|n| format!("{n:?}"))
+                .collect();
+            crate::error::Error::VM(format!("{e}; refused when read alone: {refused:?}"))
+        })?;
         // SAFETY: each value is read through the union member that matches the
         // register name it was requested with.
         unsafe {
