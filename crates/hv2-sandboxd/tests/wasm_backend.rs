@@ -43,7 +43,13 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn daemon(scratch: &Scratch, iu: &Path, kernel: &Path, agent: &Path) -> (Child, u16, PathBuf) {
+fn daemon(
+    scratch: &Scratch,
+    iu: &Path,
+    kernel: &Path,
+    agent: &Path,
+    extra: &[&str],
+) -> (Child, u16, PathBuf) {
     let api_port = free_port();
     let log_path = scratch.base.join("daemon.log");
     let log_file = std::fs::File::create(&log_path).expect("log file");
@@ -71,6 +77,7 @@ fn daemon(scratch: &Scratch, iu: &Path, kernel: &Path, agent: &Path) -> (Child, 
             "--proxy-port",
             &free_port().to_string(),
         ])
+        .args(extra)
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err))
         .spawn()
@@ -87,7 +94,8 @@ fn an_agent_not_built_for_aarch64_is_refused_at_startup() {
     std::fs::write(&kernel, b"\0asm\x01\0\0\0").expect("kernel");
     // The test binary itself: an ELF for the host, not for aarch64.
     let host_elf = std::env::current_exe().expect("current_exe");
-    let (mut child, _, log_path) = daemon(&scratch, Path::new("/bin/true"), &kernel, &host_elf);
+    let (mut child, _, log_path) =
+        daemon(&scratch, Path::new("/bin/true"), &kernel, &host_elf, &[]);
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -138,7 +146,7 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
         return;
     };
     let scratch = Scratch::new("e2b");
-    let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent);
+    let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &[]);
     let base = format!("http://127.0.0.1:{api_port}");
     let client = reqwest::Client::new();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -208,6 +216,18 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
     assert_eq!(exec["exit_code"], 0, "{exec}");
     assert_eq!(exec["stdout"], "aarch64\nfrom-e2b\n42\n", "{exec}");
 
+    // A node without --network gives its machines no network device.
+    let nic: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(&json!({ "cmd": "[ -e /sys/class/net/eth0 ] && echo eth0 || echo none" }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(nic["stdout"], "none\n", "{nic}");
+
     let put = client
         .post(format!(
             "http://127.0.0.1:{process_port}/files?path=/root/envd.txt"
@@ -267,6 +287,133 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
         deleted.status()
     );
 
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// On a `--network` node a wasm machine's `eth0` is its own gateway's, as a
+/// VM sandbox's NIC is: the guest configures itself by the gateway's DHCP,
+/// and what its policy refuses is refused there and logged. Needs no
+/// Internet: everything here is refused before any host socket is opened.
+#[tokio::test]
+async fn a_wasm_machine_on_a_network_node_is_behind_its_own_gateway() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("net");
+    let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &["--network"]);
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+            panic!("hv2-sandboxd exited early ({status}):\n{log}");
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let resp = client
+        .post(format!("{base}/sandboxes"))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }))
+        .send()
+        .await
+        .expect("create");
+    let status = resp.status();
+    let created: Value = resp.json().await.unwrap_or_default();
+    if status != 201 {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        panic!("create: {status} {created}\n{log}");
+    }
+    let id = created["sandboxID"].as_str().expect("sandboxID");
+    let exec = |cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd }));
+        async move {
+            request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json")
+        }
+    };
+
+    // Configured before the create answered: no waiting for DHCP here.
+    let config = exec("ip -4 addr show eth0; ip route; cat /etc/resolv.conf").await;
+    let out = config["stdout"].as_str().unwrap_or_default();
+    assert!(out.contains("inet 10.0.2.15/24"), "{config}");
+    assert!(out.contains("default via 10.0.2.2"), "{config}");
+    assert!(out.contains("nameserver 10.0.2.3"), "{config}");
+
+    // No Internet access: an address is refused (at the SYN, or reset once
+    // the request is read when the policy has name rules), and a name is not
+    // resolved (a query is itself egress).
+    let refused = exec("wget -T 10 -qO- http://1.1.1.1/ 2>&1; echo rc=$?").await;
+    let out = refused["stdout"].as_str().unwrap_or_default();
+    assert!(
+        (out.contains("refused") || out.contains("reset by peer")) && !out.contains("rc=0"),
+        "{refused}"
+    );
+    let unresolved = exec("wget -T 10 -qO- http://example.com/ 2>&1; echo rc=$?").await;
+    let out = unresolved["stdout"].as_str().unwrap_or_default();
+    assert!(
+        out.contains("bad address") && !out.contains("rc=0"),
+        "{unresolved}"
+    );
+
+    let decisions: Value = client
+        .get(format!("{base}/sandboxes/{id}/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    let logged = |kind: &str, what: &str| {
+        decisions["decisions"].as_array().is_some_and(|all| {
+            all.iter().any(|d| {
+                d["kind"] == kind
+                    && d["verdict"] == "deny"
+                    && (d["destination"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with(what))
+                        || d["name"] == what)
+            })
+        })
+    };
+    assert!(logged("tcp", "1.1.1.1:80"), "{decisions}");
+    assert!(logged("dns", "example.com"), "{decisions}");
+
+    let deleted = client
+        .delete(format!("{base}/sandboxes/{id}"))
+        .send()
+        .await
+        .expect("delete");
+    assert!(
+        deleted.status().is_success(),
+        "delete: {}",
+        deleted.status()
+    );
     let _ = child.kill();
     let _ = child.wait();
 }

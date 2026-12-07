@@ -84,6 +84,11 @@ pub struct WasmGuestConfig {
     /// One compile serves every machine of a kernel: 26 ms to a ready
     /// machine instead of 2.4 s.
     pub cache_dir: Option<PathBuf>,
+    /// A Unix socket something already listens on, for the guest's network
+    /// link (`iu --net`): its `eth0`'s Ethernet frames in QEMU's stream
+    /// framing, ordinarily to a sandbox gateway
+    /// (`hv2_net::stream_link::carry`). None, no network device.
+    pub net: Option<PathBuf>,
 }
 
 impl WasmGuestConfig {
@@ -102,6 +107,7 @@ impl WasmGuestConfig {
             run_dir: run_dir.into(),
             memory_mib: 256,
             cache_dir: None,
+            net: None,
         }
     }
 }
@@ -156,12 +162,14 @@ impl WasmGuest {
         make_private_dir(&config.run_dir)?;
         let socket = config.run_dir.join(SOCKET_NAME);
         // sun_path is 108 bytes with its NUL.
-        if socket.as_os_str().len() >= 108 {
-            return Err(AgentError::Script(format!(
-                "the machine's socket {} is too long for a Unix socket address; use a shorter \
-                 run directory",
-                socket.display()
-            )));
+        for path in std::iter::once(&socket).chain(&config.net) {
+            if path.as_os_str().len() >= 108 {
+                return Err(AgentError::Script(format!(
+                    "the machine's socket {} is too long for a Unix socket address; use a \
+                     shorter run directory",
+                    path.display()
+                )));
+            }
         }
         let archive = config.run_dir.join(ARCHIVE_NAME);
         std::fs::write(&archive, agent_archive(&agent))
@@ -182,6 +190,9 @@ impl WasmGuest {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(net) = &config.net {
+            command.arg("--net").arg(net);
+        }
         if let Some(dir) = &config.cache_dir {
             command.env("IU_CACHE", dir);
         }

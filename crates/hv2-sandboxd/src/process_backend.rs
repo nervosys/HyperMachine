@@ -260,14 +260,26 @@ pub(crate) async fn start_sandbox(
     cpus: u32,
     memory_mb: u64,
     ready_timeout: Duration,
+    net: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
     use hv2_agent::CapabilitySet;
     use hv2_sandbox::NetworkPolicy;
 
     if let Some(wasm) = &cfg.wasm {
-        return start_wasm_machine(cfg, wasm, sandbox_id, image_dir, memory_mb, ready_timeout)
-            .await;
+        return start_wasm_machine(
+            cfg,
+            wasm,
+            sandbox_id,
+            image_dir,
+            memory_mb,
+            ready_timeout,
+            net,
+        )
+        .await;
+    }
+    if net.is_some() {
+        return Err("a process sandbox has no network device to connect".to_string());
     }
     let base = sandbox_dir(cfg, sandbox_id);
     let changes = base.join("changes");
@@ -311,7 +323,8 @@ pub(crate) async fn start_sandbox(
 }
 
 /// Start a wasm machine of the kernel `kernel` (a template's `.wasm`), wait
-/// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU.
+/// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU. With
+/// `net`, its `eth0` is that socket, which something already listens on.
 #[cfg(target_os = "linux")]
 async fn start_wasm_machine(
     cfg: &ProcessConfig,
@@ -320,6 +333,7 @@ async fn start_wasm_machine(
     kernel: &Path,
     memory_mb: u64,
     ready_timeout: Duration,
+    net: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -328,6 +342,7 @@ async fn start_wasm_machine(
         WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, cfg.run_root.join(sandbox_id));
     config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
     config.cache_dir = Some(wasm.cache_dir.clone());
+    config.net = net.map(Path::to_path_buf);
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
@@ -353,6 +368,7 @@ pub(crate) async fn start_sandbox(
     _cpus: u32,
     _memory_mb: u64,
     _ready_timeout: Duration,
+    _net: Option<&Path>,
 ) -> Result<AgentVM, String> {
     Err("--backend process requires Linux".to_string())
 }
@@ -588,7 +604,7 @@ fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
 
 // Linux only: its callers are, and on macOS it was dead code (an error in CI).
 #[cfg(target_os = "linux")]
-fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)

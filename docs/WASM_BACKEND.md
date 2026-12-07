@@ -46,24 +46,45 @@ cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
 
 Pausing (and so autoPause, idleTimeout and `--idle-pause-after`), standby,
 memory snapshots, fork, checkpoints (`--auto-checkpoint-every`), templates
-from OCI images, Dockerfile builds, machines, 9P volumes, block disks and
-`--network`. Snapshots need a part of IronUnkernel that is not built yet (the
-guest's parking protocol). IronUnkernel now has a block device (`iu --disk`)
-and a network device (`iu --net`), which this backend does not use yet.
+from OCI images, Dockerfile builds, machines, 9P volumes and block disks.
+Snapshots need a part of IronUnkernel that is not built yet (the guest's
+parking protocol). IronUnkernel now has a block device (`iu --disk`), which
+this backend does not use yet.
 
-## Toward `--network`
+## The network
 
-`iu --net SOCKET` hands the guest's Ethernet frames to a Unix socket in
-QEMU's stream framing. `hv2_net::stream_link::carry` joins such a socket to
-the same [`Gateway`](../crates/hv2-net/src/gateway/mod.rs) a VM sandbox gets,
-so a wasm machine's egress would be decided by the same policy, DNS and
-audit log. `tools/check-wasm-gateway.py` shows it end to end with
-`hv2-net`'s `stream_gateway` example: the guest configures itself by the
-gateway's DHCP, fetches an allowed name over TCP both ways (a 4 MiB download
-at about 33 MiB/s in WSL), and a name and an address the policy refuses are
-refused, each in the gateway's decision log. What is left is sandboxd: start
-a gateway per wasm sandbox from its network spec, on a socket in the
-sandbox's run directory, and pass `--net` to `iu`.
+With `--network`, every wasm sandbox gets the gateway a VM sandbox gets: the
+same [`Gateway`](../crates/hv2-net/src/gateway/mod.rs), built from the same
+network spec (`allowInternetAccess`, `network.allowOut`/`denyOut`, the
+node's shields, secrets, Git credentials, egress proxy and workload tokens),
+with the same DNS and decision log
+(`GET /sandboxes/{id}/network/decisions`). Without `--network` a machine has
+no network device at all.
+
+- **The link.** The daemon binds `net.sock` in the sandbox's owner-only run
+  directory before it starts the machine, then starts `iu --net net.sock`.
+  `iu` hands the guest's Ethernet frames over in QEMU's stream framing, and
+  `hv2_net::stream_link::carry` joins them to the gateway. The first
+  connection is the machine's; the socket takes no other.
+- **The guest.** It configures `eth0` itself, by the gateway's DHCP
+  (10.0.2.15, router 10.0.2.2, resolver 10.0.2.3). The create call answers
+  once `eth0` has its address, and fails if it has none within 10 seconds.
+  When the gateway intercepts HTTPS, its CA is appended to the guest's
+  bundle, as in a VM.
+- **Private networks.** Its gateway routes to this node's `/networks`, as a
+  VM sandbox's does (a peer is reached through its agent, over vsock), but
+  not to the cluster's, whose router reaches back into a VM. A wasm sandbox
+  reaching a peer by alias has not been run end to end yet.
+
+`tools/check-wasm-gateway.py` exercises the same link with `hv2-net`'s
+`stream_gateway` example, outside sandboxd: an allowed name over TCP both
+ways (a 4 MiB download at about 33 MiB/s in WSL), and a name and an address
+the policy refuses, each in the decision log.
+
+The gateway is the enforcement point only while the wasm boundary holds: a
+guest that escaped into `iu` runs as the daemon's uid and can open host
+sockets directly, around the gateway and its log. See
+[The boundary](#the-boundary).
 
 ## The boundary
 
