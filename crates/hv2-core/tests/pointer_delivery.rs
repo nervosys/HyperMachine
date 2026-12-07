@@ -9,7 +9,9 @@
 //!
 //! A second guest also switches the mouse to the IntelliMouse protocol
 //! (sample rates 200, 100, 80) before it is ready, so its packets are four
-//! bytes and `VM::send_wheel` reaches it.
+//! bytes and `VM::send_wheel` reaches it. A third goes on to the
+//! IntelliMouse Explorer protocol (200, 200, 80), which is the one that
+//! carries `VM::send_hwheel`'s horizontal wheel.
 //!
 //! Backend independent: it skips, rather than fails, when the host has no
 //! backend that executes guest code.
@@ -22,8 +24,17 @@ const COM1: u32 = 0x3F8;
 const MULTIBOOT_MAGIC: u32 = 0x1BAD_B002;
 const AOUT_KLUDGE: u32 = 1 << 16;
 const BASE: u32 = 0x0030_0000;
-const GDTR: u32 = 0x200;
-const GDT: u32 = 0x220;
+const GDTR: u32 = 0x400;
+const GDT: u32 = 0x420;
+
+/// What a guest writes to its mouse before it says it is ready, after
+/// `0xF6` and before `0xF4`: nothing, the IntelliMouse knock, or that and
+/// then the IntelliMouse Explorer one.
+const PLAIN: &[u8] = &[];
+const INTELLIMOUSE: &[u8] = &[0xF3, 200, 0xF3, 100, 0xF3, 80];
+const EXPLORER: &[u8] = &[
+    0xF3, 200, 0xF3, 100, 0xF3, 80, 0xF3, 200, 0xF3, 200, 0xF3, 80,
+];
 
 /// One VM at a time: the tests run in parallel, and two partitions mapping
 /// their memory together can fail on a host short of it.
@@ -52,9 +63,9 @@ fn wait_for_byte(c: &mut Vec<u8>) {
     c.extend_from_slice(&[0x74, rel as i8 as u8]); // jz top
 }
 
-/// The 32-bit code, entered right after the Multiboot header. With
-/// `intellimouse`, the guest knocks for the wheel before it says it is ready.
-fn main_code(entry: u32, intellimouse: bool) -> Vec<u8> {
+/// The 32-bit code, entered right after the Multiboot header. The guest
+/// writes `knock` to its mouse before it says it is ready.
+fn main_code(entry: u32, knock: &[u8]) -> Vec<u8> {
     let mut c = Vec::new();
     // lgdt [GDTR]
     c.extend_from_slice(&[0x0F, 0x01, 0x15]);
@@ -72,11 +83,6 @@ fn main_code(entry: u32, intellimouse: bool) -> Vec<u8> {
     c.extend_from_slice(&le(0x001F_0000));
 
     out(&mut c, 0x64, 0xA8); // enable the mouse port
-    let knock: &[u8] = if intellimouse {
-        &[0xF3, 200, 0xF3, 100, 0xF3, 80]
-    } else {
-        &[]
-    };
     let commands = [&[0xF6u8][..], knock, &[0xF4]].concat();
     for command in commands {
         out(&mut c, 0x64, 0xD4); // the next byte is for the mouse
@@ -110,7 +116,7 @@ fn main_code(entry: u32, intellimouse: bool) -> Vec<u8> {
     c
 }
 
-fn image(intellimouse: bool) -> Vec<u8> {
+fn image(knock: &[u8]) -> Vec<u8> {
     let flags = AOUT_KLUDGE;
     let checksum = 0u32.wrapping_sub(MULTIBOOT_MAGIC).wrapping_sub(flags);
     let entry = BASE + 32;
@@ -120,7 +126,7 @@ fn image(intellimouse: bool) -> Vec<u8> {
     }
     assert_eq!(img.len(), 32);
 
-    img.extend_from_slice(&main_code(entry, intellimouse));
+    img.extend_from_slice(&main_code(entry, knock));
     assert!(img.len() < GDTR as usize, "code overruns the data tables");
 
     let put = |img: &mut Vec<u8>, at: u32, bytes: &[u8]| {
@@ -174,7 +180,7 @@ async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
     let dir = std::env::temp_dir().join("hv2-pointer-delivery-test");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("pointer.mb");
-    std::fs::write(&path, image(false)).expect("write image");
+    std::fs::write(&path, image(PLAIN)).expect("write image");
 
     let config = VMConfig {
         name: "pointer-delivery".into(),
@@ -234,6 +240,7 @@ async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
     // after it shows nothing of the refused one was queued.
     let refused = vm.send_pointer(6 * 255, 0, 0).await;
     let no_wheel = vm.send_wheel(1).await;
+    let no_hwheel = vm.send_hwheel(1).await;
     vm.send_pointer(1, 0, 0b100).await.expect("marker move");
     expected.extend(echoed(&[0x08 | 0x04, 1, 0]));
     let (out, got) = wait_for(&vm, |o| o.len() >= expected.len()).await;
@@ -246,6 +253,7 @@ async fn pointer_motion_reaches_a_polling_guest_as_ps2_packets() {
     }
     assert!(refused.is_err(), "six packets cannot fit sixteen bytes");
     assert!(no_wheel.is_err(), "3-byte packets carry no wheel");
+    assert!(no_hwheel.is_err(), "nor a horizontal one");
     assert!(got, "the marker never arrived; COM1 tail: {out:?}");
     assert_eq!(after, expected, "the refused move must queue nothing");
 }
@@ -259,7 +267,7 @@ async fn wheel_notches_reach_an_intellimouse_guest() {
     let dir = std::env::temp_dir().join("hv2-pointer-wheel-test");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("wheel.mb");
-    std::fs::write(&path, image(true)).expect("write image");
+    std::fs::write(&path, image(INTELLIMOUSE)).expect("write image");
 
     let config = VMConfig {
         name: "pointer-wheel".into(),
@@ -287,6 +295,8 @@ async fn wheel_notches_reach_an_intellimouse_guest() {
     }
 
     let mut expected = b"R".to_vec();
+    // ID 3 has no horizontal wheel: refused, nothing queued.
+    let no_hwheel = vm.send_hwheel(1).await;
     // One notch up, two down, then a move with the middle button.
     vm.send_wheel(1).await.expect("a notch up");
     expected.extend(echoed(&[0x08, 0, 0, 0xFF]));
@@ -305,5 +315,64 @@ async fn wheel_notches_reach_an_intellimouse_guest() {
         wheel.1
     );
     assert!(got, "the move never arrived; COM1: {out:?}");
+    assert_eq!(out, expected);
+    assert!(
+        no_hwheel.is_err(),
+        "IntelliMouse (ID 3) has no horizontal wheel"
+    );
+}
+
+/// A guest that switched its mouse to the IntelliMouse Explorer protocol
+/// gets horizontal notches as fourth bytes with bits 7-6 `01` and a 6-bit
+/// count, positive to the left, and vertical ones in the low nibble.
+#[tokio::test(flavor = "multi_thread")]
+async fn horizontal_notches_reach_an_intellimouse_explorer_guest() {
+    let _one = ONE_VM.lock().await;
+    let dir = std::env::temp_dir().join("hv2-pointer-hwheel-test");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("hwheel.mb");
+    std::fs::write(&path, image(EXPLORER)).expect("write image");
+
+    let config = VMConfig {
+        name: "pointer-hwheel".into(),
+        vcpu_count: 1,
+        memory_size: 64 * 1024 * 1024,
+        boot: Some(BootSource::multiboot(&path)),
+        ..Default::default()
+    };
+    let Ok(vm) = VM::new(config) else {
+        eprintln!("horizontal wheel delivery: VM could not be created here; skipped");
+        return;
+    };
+    if !vm.executes_guest_code() {
+        eprintln!("horizontal wheel delivery: no hardware backend on this host; skipped");
+        return;
+    }
+    let vm = Arc::new(vm);
+    vm.provision().await.expect("provision");
+    vm.launch().await.expect("launch");
+
+    let (out, ready) = wait_for(&vm, |o| o.contains(&b'R')).await;
+    if !ready {
+        let _ = vm.stop().await;
+        panic!("the guest never announced readiness; COM1: {out:?}");
+    }
+
+    let mut expected = b"R".to_vec();
+    // A notch right, two left, then 40 right (31 and 9), then a notch up.
+    vm.send_hwheel(1).await.expect("a notch right");
+    expected.extend(echoed(&[0x08, 0, 0, 0x7F]));
+    vm.send_hwheel(-2).await.expect("two notches left");
+    expected.extend(echoed(&[0x08, 0, 0, 0x42]));
+    let (_, first) = wait_for(&vm, |o| o.len() >= expected.len()).await;
+    vm.send_hwheel(40).await.expect("forty notches right");
+    expected.extend(echoed(&[0x08, 0, 0, 0x61, 0x08, 0, 0, 0x77]));
+    let (_, second) = wait_for(&vm, |o| o.len() >= expected.len()).await;
+    vm.send_wheel(1).await.expect("a notch up");
+    expected.extend(echoed(&[0x08, 0, 0, 0x0F]));
+    let (out, got) = wait_for(&vm, |o| o.len() >= expected.len()).await;
+    let _ = vm.stop().await;
+
+    assert!(first && second && got, "COM1: {out:?}");
     assert_eq!(out, expected);
 }

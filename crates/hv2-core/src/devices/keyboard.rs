@@ -493,6 +493,60 @@ impl KeyboardDevice {
             None => false,
         }
     }
+
+    /// Send `notches` of the vertical wheel or, if `horizontal`, the
+    /// horizontal one, as [`Device::wheel_input`] and
+    /// [`Device::hwheel_input`] describe.
+    fn turn_wheel(&self, notches: i32, horizontal: bool) -> Result<()> {
+        let mut state = self.state.lock();
+        state.mouse_listening()?;
+        let step: i64 = match (state.mouse.protocol(), horizontal) {
+            (MouseProtocol::Standard, false) => {
+                return Err(crate::Error::Device(
+                    "the guest's mouse sends 3-byte packets, which carry no wheel: it has not \
+                     switched on the IntelliMouse protocol (sample rates 200, 100, 80)"
+                        .to_string(),
+                ))
+            }
+            (MouseProtocol::Standard | MouseProtocol::Intellimouse, true) => {
+                return Err(crate::Error::Device(
+                    "the guest's mouse has no horizontal wheel: only the IntelliMouse Explorer \
+                     protocol (device ID 4, sample rates 200, 200, 80 after 200, 100, 80) \
+                     carries one, and the guest has not switched it on"
+                        .to_string(),
+                ))
+            }
+            (MouseProtocol::Intellimouse, false) => 127,
+            (MouseProtocol::Explorer, false) => 7,
+            (MouseProtocol::Explorer, true) => 31,
+        };
+        if notches == 0 {
+            return Ok(());
+        }
+        let mut left = -i64::from(notches);
+        let packets = left.unsigned_abs().div_ceil(step as u64) as usize;
+        let size = state.mouse.protocol().packet_size();
+        let room = OUTPUT_LIMIT
+            .saturating_sub(state.output_buffer.len())
+            .saturating_sub(state.mouse.output_len());
+        if packets.saturating_mul(size) > room {
+            return Err(crate::Error::Device(format!(
+                "the mouse buffer has room for {room} more byte(s), {} were needed",
+                packets.saturating_mul(size)
+            )));
+        }
+        while left != 0 {
+            let notch = left.clamp(-step, step);
+            if horizontal {
+                state.mouse.scroll_horizontal(notch as i8);
+            } else {
+                state.mouse.scroll(notch as i8);
+            }
+            left -= notch;
+        }
+        state.pump_aux();
+        Ok(())
+    }
 }
 
 impl Default for KeyboardDevice {
@@ -570,41 +624,18 @@ impl Device for KeyboardDevice {
     /// the Explorer protocol) become several packets, all or none, as
     /// [`Self::pointer_input`] does.
     fn wheel_input(&mut self, notches: i32) -> Result<()> {
-        let mut state = self.state.lock();
-        state.mouse_listening()?;
-        let step: i64 = match state.mouse.protocol() {
-            MouseProtocol::Standard => {
-                return Err(crate::Error::Device(
-                    "the guest's mouse sends 3-byte packets, which carry no wheel: it has not \
-                     switched on the IntelliMouse protocol (sample rates 200, 100, 80)"
-                        .to_string(),
-                ))
-            }
-            MouseProtocol::Intellimouse => 127,
-            MouseProtocol::Explorer => 7,
-        };
-        if notches == 0 {
-            return Ok(());
-        }
-        let mut left = -i64::from(notches);
-        let packets = left.unsigned_abs().div_ceil(step as u64) as usize;
-        let size = state.mouse.protocol().packet_size();
-        let room = OUTPUT_LIMIT
-            .saturating_sub(state.output_buffer.len())
-            .saturating_sub(state.mouse.output_len());
-        if packets.saturating_mul(size) > room {
-            return Err(crate::Error::Device(format!(
-                "the mouse buffer has room for {room} more byte(s), {} were needed",
-                packets.saturating_mul(size)
-            )));
-        }
-        while left != 0 {
-            let notch = left.clamp(-step, step);
-            state.mouse.scroll(notch as i8);
-            left -= notch;
-        }
-        state.pump_aux();
-        Ok(())
+        self.turn_wheel(notches, false)
+    }
+
+    /// Host horizontal wheel notches as IntelliMouse Explorer packets: the
+    /// fourth byte's bits 7-6 are `01` and bits 5-0 the count, which counts
+    /// the other way from `notches` (a notch to the left is positive), as
+    /// the vertical wheel's does. Only the Explorer protocol (device ID 4:
+    /// sample rates 200, 200, 80 after the IntelliMouse knock) has such a
+    /// packet; under any other the wheel is refused. More than 31 notches
+    /// become several packets, all or none.
+    fn hwheel_input(&mut self, notches: i32) -> Result<()> {
+        self.turn_wheel(notches, true)
     }
 
     fn set_interrupt_sink(&mut self, sink: Arc<dyn crate::device::InterruptSink>) {
@@ -934,6 +965,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_horizontal_wheel_needs_the_explorer_protocol() {
+        let mut kbd = KeyboardDevice::new();
+        to_mouse(&kbd, 0xF4);
+        poll_byte(&kbd);
+        let refused = kbd.hwheel_input(1).unwrap_err().to_string();
+        assert!(refused.contains("device ID 4"), "{refused}");
+        knock(&kbd);
+        let refused = kbd.hwheel_input(1).unwrap_err().to_string();
+        assert!(refused.contains("device ID 4"), "ID 3 has none: {refused}");
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "nothing was queued");
+
+        for byte in [0xF3, 200, 0xF3, 200, 0xF3, 80] {
+            to_mouse(&kbd, byte);
+            assert_eq!(poll_byte(&kbd), (0xFA, true));
+        }
+        to_mouse(&kbd, 0xF2);
+        assert_eq!(poll_byte(&kbd), (0xFA, true));
+        assert_eq!(poll_byte(&kbd), (0x04, true), "IntelliMouse Explorer's ID");
+        // One notch to the right: bits 7-6 01, and -1 in bits 5-0.
+        kbd.hwheel_input(1).unwrap();
+        let bytes: Vec<u8> = (0..4).map(|_| poll_byte(&kbd).0).collect();
+        assert_eq!(bytes, [0x08, 0, 0, 0x7F]);
+        // 40 to the left: 31 then 9, the buttons as they were.
+        kbd.pointer_input(0, 0, 0b001).unwrap();
+        for _ in 0..4 {
+            poll_byte(&kbd);
+        }
+        kbd.hwheel_input(-40).unwrap();
+        let bytes: Vec<u8> = (0..8).map(|_| poll_byte(&kbd).0).collect();
+        assert_eq!(bytes, [0x09, 0, 0, 0x5F, 0x09, 0, 0, 0x49]);
+        // The vertical wheel under Explorer is the low nibble, 7 a packet.
+        kbd.wheel_input(1).unwrap();
+        let bytes: Vec<u8> = (0..4).map(|_| poll_byte(&kbd).0).collect();
+        assert_eq!(bytes, [0x09, 0, 0, 0x0F]);
+        // Sixteen bytes hold four packets, not five; refused whole.
+        assert!(kbd.hwheel_input(5 * 31).is_err());
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "nothing was queued");
+        kbd.hwheel_input(0).unwrap();
+        assert_eq!(kbd.read_status() & STATUS_OBF, 0, "no notches, no packet");
+    }
+
+    #[tokio::test]
     async fn a_disabled_mouse_port_takes_no_pointer_input() {
         let mut kbd = KeyboardDevice::new();
         to_mouse(&kbd, 0xF4);
@@ -942,6 +1015,7 @@ mod tests {
         assert!(kbd.pointer_input(1, 1, 0).is_err());
         assert!(kbd.pointer_input(0, 0, 8).is_err(), "no fourth button");
         assert!(kbd.wheel_input(1).is_err());
+        assert!(kbd.hwheel_input(1).is_err());
     }
 
     #[tokio::test]
