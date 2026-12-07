@@ -171,6 +171,24 @@ mod tests {
         dir
     }
 
+    /// Open shields this process has just dropped. Other tests in this binary
+    /// start programs, and a child between its fork and its exec shares the
+    /// lock file's open description, and so holds the directory's `flock`,
+    /// until its exec closes the descriptor: a reopen can find it held for
+    /// that moment. A daemon opens its shields once, and never races itself.
+    fn reopen(options: &ShieldOptions) -> NodeShields {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match NodeShields::open(options) {
+                Ok(node) => return node,
+                Err(e) if e.contains("is held") && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("reopening the shields: {e}"),
+            }
+        }
+    }
+
     fn keyring_file(dir: &std::path::Path, key: &SigningKey) {
         let file = hv2_shield::KeyringFile {
             keys: vec![hv2_shield::sign::KeyringEntry {
@@ -207,7 +225,7 @@ mod tests {
         node.node.save().unwrap();
         drop(node);
 
-        let node = NodeShields::open(&options).unwrap();
+        let node = reopen(&options);
         let shield = GatewayShield {
             live: node.live.clone(),
             sandbox: "sb".into(),
