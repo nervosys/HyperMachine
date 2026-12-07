@@ -6,6 +6,15 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// What a packet's fourth byte says about the wheels.
+#[derive(Debug, Clone, Copy)]
+enum Wheel {
+    /// The vertical wheel, positive towards the user.
+    Vertical(i8),
+    /// The horizontal wheel (Explorer only), positive to the left.
+    Horizontal(i8),
+}
+
 /// Mouse protocol mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MouseProtocol {
@@ -678,6 +687,12 @@ impl Ps2Mouse {
 
     /// Send movement packet
     fn send_packet(&mut self, dx: i16, dy: i16, scroll: i8) {
+        self.send_packet_with(dx, dy, Wheel::Vertical(scroll));
+    }
+
+    /// Send a movement packet whose fourth byte (if the protocol has one)
+    /// carries `wheel`.
+    fn send_packet_with(&mut self, dx: i16, dy: i16, wheel: Wheel) {
         self.last_output.clear();
         self.stats.record_packet();
 
@@ -723,13 +738,25 @@ impl Ps2Mouse {
         match self.protocol {
             MouseProtocol::Standard => {}
             MouseProtocol::Intellimouse => {
-                let byte4 = (scroll as i8) as u8;
+                // The whole byte is the vertical wheel; there is no
+                // horizontal one to carry.
+                let byte4 = match wheel {
+                    Wheel::Vertical(z) => z as u8,
+                    Wheel::Horizontal(_) => 0,
+                };
                 self.output_buffer.push_back(byte4);
                 self.last_output.push(byte4);
             }
             MouseProtocol::Explorer => {
-                let mut byte4 = (scroll.clamp(-8, 7) & 0x0F) as u8;
-                byte4 |= self.buttons.extra_bits();
+                let byte4 = match wheel {
+                    // Bits 3-0 the vertical wheel, bits 4 and 5 buttons 4
+                    // and 5.
+                    Wheel::Vertical(z) => (z.clamp(-8, 7) & 0x0F) as u8 | self.buttons.extra_bits(),
+                    // Bits 7-6 `01`: bits 5-0 are the horizontal wheel, a
+                    // signed 6-bit count. This form has no room for buttons
+                    // 4 and 5, so a driver leaves them as they were.
+                    Wheel::Horizontal(w) => (w.clamp(-32, 31) as u8 & 0x3F) | 0x40,
+                };
                 self.output_buffer.push_back(byte4);
                 self.last_output.push(byte4);
             }
@@ -769,6 +796,20 @@ impl Ps2Mouse {
 
         self.stats.record_scroll();
         self.send_packet(0, 0, amount);
+    }
+
+    /// Horizontal wheel: `amount` positive to the left, as an IntelliMouse
+    /// Explorer counts it (a driver negates it, as it does the vertical
+    /// wheel), clamped to a signed 6-bit count. Only the Explorer protocol
+    /// has a packet for it; under any other this sends nothing.
+    pub fn scroll_horizontal(&mut self, amount: i8) {
+        if !self.reporting_enabled || !self.stream_mode || self.protocol != MouseProtocol::Explorer
+        {
+            return;
+        }
+
+        self.stats.record_scroll();
+        self.send_packet_with(0, 0, Wheel::Horizontal(amount));
     }
 
     /// Button press
@@ -1132,5 +1173,60 @@ mod tests {
         let _b3 = mouse.read().unwrap();
         let b4 = mouse.read().unwrap();
         assert_eq!(b4 & 0x10, 0x10); // Button 4
+    }
+
+    /// Switch on IntelliMouse (`explorer` false) or IntelliMouse Explorer,
+    /// then turn reporting on, consuming every reply.
+    fn upgraded(explorer: bool) -> Ps2Mouse {
+        let mut mouse = Ps2Mouse::new();
+        let mut rates = vec![200, 100, 80];
+        if explorer {
+            rates.extend([200, 200, 80]);
+        }
+        for rate in rates {
+            mouse.write(0xF3);
+            mouse.write(rate);
+        }
+        mouse.write(0xF4);
+        while mouse.read().is_some() {}
+        mouse
+    }
+
+    fn drain(mouse: &mut Ps2Mouse) -> Vec<u8> {
+        std::iter::from_fn(|| mouse.read()).collect()
+    }
+
+    #[test]
+    fn the_explorer_horizontal_wheel_is_bits_7_6_01_and_a_6_bit_count() {
+        let mut mouse = upgraded(true);
+        assert_eq!(mouse.protocol(), MouseProtocol::Explorer);
+        mouse.scroll_horizontal(1);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x41]);
+        mouse.scroll_horizontal(-1);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x7F]);
+        mouse.scroll_horizontal(-32);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x60]);
+        mouse.scroll_horizontal(i8::MAX);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x5F], "clamped to 31");
+        // Buttons 4 and 5 do not fit; the vertical form still carries them.
+        mouse.button_press(3);
+        drain(&mut mouse);
+        mouse.scroll_horizontal(1);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x41]);
+        mouse.scroll(-1);
+        assert_eq!(drain(&mut mouse), [0x08, 0, 0, 0x1F]);
+    }
+
+    #[test]
+    fn only_the_explorer_protocol_carries_a_horizontal_wheel() {
+        let mut mouse = upgraded(false);
+        assert_eq!(mouse.protocol(), MouseProtocol::Intellimouse);
+        mouse.scroll_horizontal(1);
+        assert!(drain(&mut mouse).is_empty());
+        let mut mouse = Ps2Mouse::new();
+        mouse.write(0xF4);
+        drain(&mut mouse);
+        mouse.scroll_horizontal(1);
+        assert!(drain(&mut mouse).is_empty());
     }
 }

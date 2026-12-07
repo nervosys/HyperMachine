@@ -3793,6 +3793,33 @@ impl VM {
         result
     }
 
+    /// Turn the guest's PS/2 mouse's horizontal wheel by `notches`:
+    /// positive to the right, as Windows' `WM_MOUSEHWHEEL` counts them, one
+    /// per 120 of its delta (and as Linux's `REL_HWHEEL` reports them).
+    ///
+    /// Only a guest that has switched its mouse to the IntelliMouse
+    /// Explorer protocol gets it: after the IntelliMouse knock, sample
+    /// rates 200, 200 and 80, after which `0xF2` reads device ID 4. Each
+    /// notch packet's fourth byte then has bits 7-6 `01` and the movement in
+    /// bits 5-0, a signed count positive to the left, which is how Linux's
+    /// psmouse and QEMU encode it. A guest on ID 3 or a 3-byte mouse is sent
+    /// nothing. The buttons stay as the last [`Self::send_pointer`] left
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_wheel`]; also a guest whose mouse is not on the
+    /// Explorer protocol.
+    pub async fn send_hwheel(&self, notches: i32) -> Result<()> {
+        let controller = self
+            .devices
+            .get_device("i8042")
+            .await
+            .ok_or_else(|| Error::Device("this VM has no keyboard controller".to_string()))?;
+        let result = controller.write().await.hwheel_input(notches);
+        result
+    }
+
     /// Give the guest a linear framebuffer: `width` x `height` pixels of
     /// `XRGB8888` (bytes B, G, R, X in memory), rows packed, at guest address
     /// `gpa`. It is host memory mapped into the guest outside RAM, so the guest
