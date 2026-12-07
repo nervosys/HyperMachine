@@ -76,8 +76,27 @@ A fork saves the running source to an image in its directory (the source
 runs on), starts every fork from that one image, and then removes the name:
 each fork maps the image copy-on-write, so N forks share the pages none of
 them has written. Each is a sandbox of its own: a new ID and token, its own
-gateway with the source's policy, and its RNG reseeded as above. In our test
-two forks of a 256 MiB machine were answering in about 0.1 to 0.2 s.
+gateway with the source's policy, and its RNG reseeded as above.
+
+[`tools/check-wasm-fork-density.py`](../tools/check-wasm-fork-density.py)
+measures what that costs. It gives a source sandbox a 16 MiB file and a
+running program, forks it, checks that every fork has the file (by its hash)
+and the program, and reads each machine's proportional set size (Pss: its own
+pages plus its share of the pages it shares). In WSL, with 256 MiB machines
+and IronUnkernel 5625a40:
+
+| | |
+| --- | --- |
+| 100 forks, one request | made in 2.1 s, 21 ms each |
+| a fork's Pss | 28.1 MiB (27.0 to 29.3) |
+| 100 forks together | 2.8 GiB |
+| a sandbox that booted, with the same file | 59.8 MiB |
+| the source | 150 to 172 MiB |
+
+A fork costs about half of a booted sandbox, and the file it was given is
+not copied: its pages are the image's, shared by every fork until one writes
+them. The source is the node's first machine, which compiled the kernel; a
+compiler's leftover heap is the rest of its size.
 
 Everything in the source's memory is in every fork: files, processes,
 environment, and any keys or tokens a program held.
