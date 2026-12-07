@@ -385,6 +385,7 @@ pub(crate) async fn start_sandbox(
 }
 
 /// A paused wasm machine's memory image, in its sandbox's directory.
+#[cfg(target_os = "linux")]
 const MEMORY_IMAGE: &str = "memory.iusnap";
 
 /// Pause a wasm machine: write its memory to an image in the sandbox's own
