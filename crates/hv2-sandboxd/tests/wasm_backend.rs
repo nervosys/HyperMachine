@@ -141,7 +141,7 @@ fn files() -> Option<(PathBuf, PathBuf, PathBuf)> {
 }
 
 #[tokio::test]
-async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
+async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_resumes_and_forks() {
     let Some((iu, kernel, agent)) = files() else {
         return;
     };
@@ -315,7 +315,9 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
         .expect("get json");
     assert_eq!(described["state"], "paused", "{described}");
 
-    // Long enough that a clock left where it was would show.
+    // Long enough that a clock left where it was would show. (This kernel
+    // reads the host's real time, so it is right even before the agent
+    // sets it, as it does for any restored guest.)
     tokio::time::sleep(Duration::from_secs(5)).await;
     let resumed_at = Instant::now();
     let resume = client
@@ -377,6 +379,105 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
         .await
         .expect("envd text");
     assert_eq!(got, "via-envd\n");
+
+    // Forked: the source is saved while it runs on, and each fork starts
+    // from that image with its files and processes, and draws randomness
+    // of its own. (This kernel takes the host's randomness through WASI
+    // `random_get`, so forks differ even without the agent's reseed, which
+    // is here for kernels that do not.)
+    let forked_at = Instant::now();
+    let forks: Value = client
+        .post(format!("{base}/sandboxes/{id}/fork"))
+        .json(&json!({ "count": 2, "timeout": 60 }))
+        .send()
+        .await
+        .expect("fork")
+        .json()
+        .await
+        .expect("fork json");
+    let fork_ids: Vec<String> = forks
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|f| f["sandbox"]["sandboxID"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if fork_ids.len() != 2 {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        panic!("fork: {forks}\n{log}");
+    }
+    eprintln!("forked 2 in {:.2?}", forked_at.elapsed());
+    let draw = "cat /root/envd.txt; kill -0 $(cat /root/pid) && echo alive; \
+                head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'";
+    let mut drawn = Vec::new();
+    for sandbox in fork_ids.iter().map(String::as_str).chain([id]) {
+        let out: Value = client
+            .post(format!("{base}/sandboxes/{sandbox}/exec"))
+            .json(&json!({ "cmd": draw }))
+            .send()
+            .await
+            .expect("exec in a fork")
+            .json()
+            .await
+            .expect("exec json");
+        let text = out["stdout"].as_str().unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.get(..2),
+            Some(&["via-envd", "alive"][..]),
+            "{sandbox}: {out}"
+        );
+        drawn.push(lines.get(2).copied().unwrap_or_default().to_string());
+    }
+    assert!(
+        drawn.iter().all(|d| d.len() == 32)
+            && drawn[0] != drawn[1]
+            && drawn[0] != drawn[2]
+            && drawn[1] != drawn[2],
+        "each fork and its source draw their own randomness: {drawn:?}"
+    );
+    // A fork's writes are its own.
+    let wrote: Value = client
+        .post(format!("{base}/sandboxes/{}/exec", fork_ids[0]))
+        .json(&json!({ "cmd": "echo mine > /root/fork.txt" }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(wrote["exit_code"], 0, "{wrote}");
+    let source: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(&json!({ "cmd": "[ -e /root/fork.txt ] && echo shared || echo own" }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(source["stdout"], "own\n", "{source}");
+    let leftover: Vec<_> = std::fs::read_dir(scratch.base.join("wasm/sandboxes").join(id))
+        .map(|dir| {
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".iusnap"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftover.is_empty(),
+        "the fork image is removed: {leftover:?}"
+    );
+    for fork in &fork_ids {
+        let gone = client
+            .delete(format!("{base}/sandboxes/{fork}"))
+            .send()
+            .await
+            .expect("delete fork");
+        assert!(gone.status().is_success(), "delete {fork}");
+    }
 
     let deleted = client
         .delete(format!("{base}/sandboxes/{id}"))

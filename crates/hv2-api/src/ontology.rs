@@ -5410,16 +5410,18 @@ impl HyperMachineOntology {
                     directory under `--process-dir`, owner-only and unencrypted: its files, \
                     its processes and whatever they held (environment variables, tokens, \
                     keys) until it is resumed or deleted. Resuming restores it on this \
-                    node only, at the size it was paused at, with its wall clock set to \
-                    now; its open connections end, its listeners survive. \
+                    node only, at the size it was paused at, with its clock set and its \
+                    RNG reseeded; its open connections end, its listeners survive. A fork \
+                    is the running source saved to such an image, briefly, and every fork \
+                    started from it carries everything that was in the source's memory. \
                     On a `--network` node its `eth0` is behind its own sandbox gateway, \
                     with the same policy, DNS and decision log as a VM sandbox; it reaches \
                     this node's private networks but not the cluster's. That policy holds \
                     only while the \
                     wasm boundary does: a guest that escaped into `iu` has the daemon's \
-                    uid and can open host sockets directly. Fork, checkpoints, resuming \
-                    at another size, templates from images, 9P volumes and block disks \
-                    are refused."
+                    uid and can open host sockets directly. Checkpoints, resuming or \
+                    forking at another size, templates from images, 9P volumes and block \
+                    disks are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5430,6 +5432,7 @@ impl HyperMachineOntology {
                     "node_connect_sandbox",
                     "node_pause_sandbox",
                     "node_resume_sandbox",
+                    "node_fork_sandbox",
                     "get_sandbox_network_decisions",
                 ]
                 .into_iter()

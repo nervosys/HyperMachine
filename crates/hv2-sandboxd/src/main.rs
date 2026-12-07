@@ -2429,10 +2429,16 @@ async fn bring_up(
         startup_cleanup.network_abort = network
             .as_ref()
             .map(|network| network.bridge.abort_handle());
+        // A restored wasm machine has its image's clock and RNG, as a
+        // restored VM has its snapshot's: both reset here, and a machine
+        // that would share random state with its source or its siblings is
+        // not handed out.
         if snapshot.is_some() && is_wasm(state) {
-            if let Err(e) = set_wasm_guest_clock(&vm).await {
+            if let Err(e) = vm.after_restore(state.opts.ready_timeout).await {
                 startup_cleanup.stop().await;
-                return Err(internal(e));
+                return Err(internal(format!(
+                    "resetting the restored wasm machine: {e}"
+                )));
             }
         }
         if let Some(network) = &network {
@@ -4917,10 +4923,14 @@ async fn fork_route(
     Path(sandbox_id): Path<String>,
     body: Option<Json<ForkRequest>>,
 ) -> Response {
-    if state.process.is_some() {
+    // A wasm machine forks from an image of its memory; a process sandbox
+    // has none.
+    let wasm = is_wasm(&state);
+    if state.process.is_some() && !wasm {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
-            "fork requires --backend vm (memory snapshots are not available with --backend process)",
+            "fork requires --backend vm or --backend wasm (memory snapshots are not available \
+             with --backend process)",
         );
     }
     let body = body.map(|Json(b)| b).unwrap_or_default();
@@ -4929,7 +4939,7 @@ async fn fork_route(
         return api_error(StatusCode::BAD_REQUEST, "count is between 1 and 100");
     }
     let lifetime_secs = body.timeout.unwrap_or(15).min(MAX_TIMEOUT_SECS);
-    if state.templates.read().is_empty() {
+    if state.templates.read().is_empty() && !wasm {
         return api_error(
             StatusCode::CONFLICT,
             "forking needs sandboxes restored from a template, and this node boots them",
@@ -4946,7 +4956,8 @@ async fn fork_route(
     }
     let fork_ids: Vec<String> = (0..count).map(|_| new_sandbox_id()).collect();
 
-    let checkpoint = state.suspend_dir.join(format!(
+    // A wasm machine's is made in its own directory; see below.
+    let mut checkpoint = state.suspend_dir.join(format!(
         "{sandbox_id}-fork-{}.snap",
         uuid::Uuid::new_v4().simple()
     ));
@@ -5041,6 +5052,13 @@ async fn fork_route(
             },
         };
         let fresh = fork_size != size;
+        if fresh && wasm {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "a wasm machine forks at its own size: its files are in its memory, which \
+                 cannot be carried to another size",
+            );
+        }
         let started = std::time::Instant::now();
         // A sandbox with a disk booted, so its memory is written whole; and
         // its disk is copied before it runs again, so each copy is the disk
@@ -5067,7 +5085,17 @@ async fn fork_route(
             }
             Ok(claims)
         };
-        let checkpointed = if fresh && with_disk {
+        let checkpointed = if let Some(proc_cfg) = state.process.as_ref().filter(|_| wasm) {
+            // Saved while it runs on; every fork maps the one image.
+            match process_backend::checkpoint_wasm_machine(proc_cfg, &sandbox_id, &vm).await {
+                Ok((image, written)) => {
+                    tracing::info!("forking wasm machine {sandbox_id}: {written}");
+                    checkpoint = image;
+                    Ok((0..count).map(|_| None).collect())
+                }
+                Err(e) => Err(hv2_agent::AgentError::Script(e)),
+            }
+        } else if fresh && with_disk {
             // Forks of another size take none of its memory: the source is
             // paused only while its disk is copied.
             vm.paused_while(copy_disks).await
@@ -5721,33 +5749,6 @@ fn start_wasm_network(
     _team: Option<&hv2_cluster::ownership::TeamId>,
 ) -> Result<(std::path::PathBuf, LiveNetwork), String> {
     Err("--backend wasm requires Linux".to_string())
-}
-
-/// A restored wasm machine's wall clock is where it was when it was saved:
-/// set to now, before anything in it reads the time.
-async fn set_wasm_guest_clock(vm: &AgentVM) -> Result<(), String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("the host's clock is before 1970: {e}"))?;
-    let set = vm
-        .exec_in_guest(
-            "/bin/date",
-            &[
-                "-u".to_string(),
-                "-s".to_string(),
-                format!("@{}", now.as_secs()),
-            ],
-            Duration::from_secs(10),
-        )
-        .await
-        .map_err(|e| format!("setting the restored guest's clock: {e}"))?;
-    match set.exit_code {
-        Some(0) => Ok(()),
-        code => Err(format!(
-            "setting the restored guest's clock exited {code:?}: {}",
-            set.stderr
-        )),
-    }
 }
 
 /// Wait for a wasm machine's own DHCP client to configure `eth0` from its

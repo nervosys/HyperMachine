@@ -55,9 +55,13 @@ does not park in 30 s the pause fails and the sandbox runs on.
 
 Resuming starts `iu --restore memory.iusnap`: the image is mapped
 copy-on-write, not read, so the machine answers in a fraction of a second
-with its files and processes as they were. Then the daemon sets the guest's
-wall clock to now (it is otherwise where it was at the pause) and, on a
-`--network` node, gives it a new gateway with the same policy. Open
+with its files and processes as they were. Then, as for a restored VM, the
+agent sets the guest's clock to the host's and reseeds its random number
+generator with entropy from the host. unkernel's Linux already reads the
+host's real time and mixes in the host's randomness (WASI `random_get`), so
+in our tests a restored machine had the right time and its own randomness
+even without that; the reset is for a kernel that caches either. On a
+`--network` node the machine gets a new gateway with the same policy. Open
 connections end at a pause, in the guest and through the gateway; programs
 listening on ports keep listening.
 
@@ -66,10 +70,22 @@ environment variables, tokens and keys included, sits unencrypted in an
 owner-only directory until the sandbox is resumed or deleted. A paused wasm
 sandbox resumes only on the node that paused it, and only at its own size.
 
+## Forking
+
+A fork saves the running source to an image in its directory (the source
+runs on), starts every fork from that one image, and then removes the name:
+each fork maps the image copy-on-write, so N forks share the pages none of
+them has written. Each is a sandbox of its own: a new ID and token, its own
+gateway with the source's policy, and its RNG reseeded as above. In our test
+two forks of a 256 MiB machine were answering in about 0.1 to 0.2 s.
+
+Everything in the source's memory is in every fork: files, processes,
+environment, and any keys or tokens a program held.
+
 ## What is refused
 
-Standby, fork, checkpoints (`--auto-checkpoint-every`), resuming at another
-size, templates from OCI images, Dockerfile builds, machines, 9P volumes and
+Standby, checkpoints (`--auto-checkpoint-every`), resuming or forking at
+another size, templates from OCI images, Dockerfile builds, machines, 9P volumes and
 block disks. IronUnkernel has a block device (`iu --disk`), which this
 backend does not use yet.
 
