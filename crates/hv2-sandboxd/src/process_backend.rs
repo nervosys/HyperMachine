@@ -16,8 +16,9 @@
 //! compiled to WebAssembly and run by IronUnkernel's `iu`, with the agent
 //! inside it on vsock. Its templates are kernel `.wasm` files, not image
 //! directories. Its root is in its memory, so a stopped machine keeps
-//! nothing, and pausing is refused rather than offered as a stop that loses
-//! the sandbox's files.
+//! nothing: pausing one writes its memory to an image in the sandbox's
+//! directory ([`save_wasm_machine`]), and resuming starts it from that
+//! image, with its files and processes as they were.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -261,6 +262,7 @@ pub(crate) async fn start_sandbox(
     memory_mb: u64,
     ready_timeout: Duration,
     net: Option<&Path>,
+    restore: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -275,11 +277,15 @@ pub(crate) async fn start_sandbox(
             memory_mb,
             ready_timeout,
             net,
+            restore,
         )
         .await;
     }
     if net.is_some() {
         return Err("a process sandbox has no network device to connect".to_string());
+    }
+    if restore.is_some() {
+        return Err("a process sandbox has no memory image to restore".to_string());
     }
     let base = sandbox_dir(cfg, sandbox_id);
     let changes = base.join("changes");
@@ -325,6 +331,8 @@ pub(crate) async fn start_sandbox(
 /// Start a wasm machine of the kernel `kernel` (a template's `.wasm`), wait
 /// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU. With
 /// `net`, its `eth0` is that socket, which something already listens on.
+/// With `restore`, it starts from that image, which a pause wrote, instead
+/// of booting.
 #[cfg(target_os = "linux")]
 async fn start_wasm_machine(
     cfg: &ProcessConfig,
@@ -334,6 +342,7 @@ async fn start_wasm_machine(
     memory_mb: u64,
     ready_timeout: Duration,
     net: Option<&Path>,
+    restore: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -343,6 +352,7 @@ async fn start_wasm_machine(
     config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
     config.cache_dir = Some(wasm.cache_dir.clone());
     config.net = net.map(Path::to_path_buf);
+    config.restore = restore.map(Path::to_path_buf);
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
@@ -369,8 +379,45 @@ pub(crate) async fn start_sandbox(
     _memory_mb: u64,
     _ready_timeout: Duration,
     _net: Option<&Path>,
+    _restore: Option<&Path>,
 ) -> Result<AgentVM, String> {
     Err("--backend process requires Linux".to_string())
+}
+
+/// A paused wasm machine's memory image, in its sandbox's directory.
+const MEMORY_IMAGE: &str = "memory.iusnap";
+
+/// Pause a wasm machine: write its memory to an image in the sandbox's own
+/// directory (owner-only) and stop it. Returns the image, which
+/// [`start_sandbox`] restores from, and what `iu` said it wrote.
+///
+/// On an error the machine is running as it was, unless it had ended.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save_wasm_machine(
+    cfg: &ProcessConfig,
+    sandbox_id: &str,
+    vm: &AgentVM,
+) -> Result<(PathBuf, String), String> {
+    let dir = sandbox_dir(cfg, sandbox_id);
+    make_owner_only_dir(&dir)?;
+    let image = dir.join(MEMORY_IMAGE);
+    let _ = std::fs::remove_file(&image);
+    match vm.save_and_stop(&image).await {
+        Ok(written) => Ok((image, written)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&image);
+            Err(format!("saving the wasm machine's memory: {e}"))
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn save_wasm_machine(
+    _cfg: &ProcessConfig,
+    _sandbox_id: &str,
+    _vm: &AgentVM,
+) -> Result<(PathBuf, String), String> {
+    Err("--backend wasm requires Linux".to_string())
 }
 
 /// Remove a deleted or expired sandbox's `changes/`, `work/` and socket dir.

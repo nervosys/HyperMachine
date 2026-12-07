@@ -141,12 +141,22 @@ fn files() -> Option<(PathBuf, PathBuf, PathBuf)> {
 }
 
 #[tokio::test]
-async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
+async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
     let Some((iu, kernel, agent)) = files() else {
         return;
     };
     let scratch = Scratch::new("e2b");
-    let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &[]);
+    // With a snapshot store, which a wasm machine's image does not go to: it
+    // is resumed from this node's own note, not claimed from the store.
+    let store = scratch.base.join("store");
+    let store_arg = store.to_str().expect("utf-8 scratch");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &["--snapshot-store", store_arg],
+    );
     let base = format!("http://127.0.0.1:{api_port}");
     let client = reqwest::Client::new();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -170,15 +180,6 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-
-    // autoPause would stop the machine and lose its files: refused at create.
-    let refused = client
-        .post(format!("{base}/sandboxes"))
-        .json(&json!({ "templateID": "base", "timeout": 60, "autoPause": true }))
-        .send()
-        .await
-        .expect("create with autoPause");
-    assert_eq!(refused.status(), 400);
 
     let started = Instant::now();
     let resp = client
@@ -252,29 +253,130 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
         .expect("envd text");
     assert_eq!(got, "via-envd\n");
 
+    // A program that keeps counting, to show the pause kept it.
+    let counter: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(&json!({ "cmd": "setsid sh -c 'i=0; while :; do i=$((i+1)); echo $i > /root/count; \
+             sleep 0.2; done' </dev/null >/dev/null 2>&1 & echo $! > /root/pid; sleep 1; cat /root/count" }))
+        .send()
+        .await
+        .expect("exec counter")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(counter["exit_code"], 0, "{counter}");
+
+    // A pause that would drop the memory is refused: the files are in it.
+    let memoryless = client
+        .post(format!("{base}/sandboxes/{id}/pause"))
+        .json(&json!({ "memory": false }))
+        .send()
+        .await
+        .expect("pause memory=false");
+    assert_eq!(memoryless.status(), 400);
+
+    let paused_at = Instant::now();
     let pause = client
         .post(format!("{base}/sandboxes/{id}/pause"))
         .send()
         .await
         .expect("pause");
-    assert_eq!(
-        pause.status(),
-        501,
-        "pausing would lose the machine's files"
-    );
-    let still: Value = client
-        .post(format!("{base}/sandboxes/{id}/exec"))
-        .json(&json!({ "cmd": "cat /root/envd.txt" }))
+    if pause.status() != 204 {
+        let status = pause.status();
+        let body = pause.text().await.unwrap_or_default();
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        panic!("pause: {status} {body}\n{log}");
+    }
+    eprintln!("paused in {:.2?}", paused_at.elapsed());
+    let image = scratch
+        .base
+        .join("wasm/sandboxes")
+        .join(id)
+        .join("memory.iusnap");
+    let on_disk = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&image).expect("the pause wrote a memory image");
+        let dir = std::fs::metadata(image.parent().expect("parent")).expect("its directory");
+        assert_eq!(
+            dir.mode() & 0o777,
+            0o700,
+            "the image is in a directory only the owner can enter"
+        );
+        meta.blocks() * 512
+    };
+    eprintln!("memory image: {} KiB on disk", on_disk / 1024);
+    let described: Value = client
+        .get(format!("{base}/sandboxes/{id}"))
         .send()
         .await
-        .expect("exec after refused pause")
+        .expect("get paused")
+        .json()
+        .await
+        .expect("get json");
+    assert_eq!(described["state"], "paused", "{described}");
+
+    // Long enough that a clock left where it was would show.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let resumed_at = Instant::now();
+    let resume = client
+        .post(format!("{base}/sandboxes/{id}/resume"))
+        .json(&json!({ "timeout": 120 }))
+        .send()
+        .await
+        .expect("resume");
+    let status = resume.status();
+    let resumed: Value = resume.json().await.unwrap_or_default();
+    if status != 201 {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        panic!("resume: {status} {resumed}\n{log}");
+    }
+    eprintln!("resumed in {:.2?}", resumed_at.elapsed());
+    assert!(!image.exists(), "a resumed sandbox's image is removed");
+
+    let after: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(
+            &json!({ "cmd": "cat /root/envd.txt; kill -0 $(cat /root/pid) && echo alive; \
+             a=$(cat /root/count); sleep 1; b=$(cat /root/count); [ $b -gt $a ] && echo counting; \
+             date +%s" }),
+        )
+        .send()
+        .await
+        .expect("exec after resume")
         .json()
         .await
         .expect("exec json");
+    assert_eq!(after["exit_code"], 0, "{after}");
+    let lines: Vec<&str> = after["stdout"].as_str().unwrap_or("").lines().collect();
     assert_eq!(
-        still["stdout"], "via-envd\n",
-        "the refused pause left it running"
+        lines.get(..3),
+        Some(&["via-envd", "alive", "counting"][..]),
+        "files and processes came back: {after}"
     );
+    let guest_now: u64 = lines.get(3).and_then(|t| t.parse().ok()).expect("date +%s");
+    let host_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    assert!(
+        guest_now.abs_diff(host_now) <= 3,
+        "the resumed guest's clock is now: guest {guest_now}, host {host_now}"
+    );
+
+    // envd answers on the resumed sandbox's own port.
+    let process_port = resumed["processPort"].as_u64().expect("processPort");
+    let got = client
+        .get(format!(
+            "http://127.0.0.1:{process_port}/files?path=/root/envd.txt"
+        ))
+        .header("X-Access-Token", token)
+        .send()
+        .await
+        .expect("envd read after resume")
+        .text()
+        .await
+        .expect("envd text");
+    assert_eq!(got, "via-envd\n");
 
     let deleted = client
         .delete(format!("{base}/sandboxes/{id}"))
@@ -285,6 +387,10 @@ async fn e2b_and_envd_drive_a_wasm_machine_and_pausing_is_refused() {
         deleted.status().is_success(),
         "delete: {}",
         deleted.status()
+    );
+    assert!(
+        !scratch.base.join("wasm/sandboxes").join(id).exists(),
+        "a deleted sandbox's directory is removed"
     );
 
     let _ = child.kill();
@@ -403,6 +509,53 @@ async fn a_wasm_machine_on_a_network_node_is_behind_its_own_gateway() {
     };
     assert!(logged("tcp", "1.1.1.1:80"), "{decisions}");
     assert!(logged("dns", "example.com"), "{decisions}");
+
+    // Paused and resumed, it is behind a new gateway with the same policy:
+    // its address is the one it had, and what was refused still is, and is
+    // logged (another address, so the log cannot be the old one's).
+    let pause = client
+        .post(format!("{base}/sandboxes/{id}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status(), 204, "pause");
+    let resume = client
+        .post(format!("{base}/sandboxes/{id}/resume"))
+        .send()
+        .await
+        .expect("resume");
+    assert_eq!(resume.status(), 201, "resume");
+    let config = exec("ip -4 addr show eth0").await;
+    assert!(
+        config["stdout"]
+            .as_str()
+            .is_some_and(|out| out.contains("inet 10.0.2.15/24")),
+        "{config}"
+    );
+    let refused = exec("wget -T 10 -qO- http://1.0.0.1/ 2>&1; echo rc=$?").await;
+    let out = refused["stdout"].as_str().unwrap_or_default();
+    assert!(
+        (out.contains("refused") || out.contains("reset by peer")) && !out.contains("rc=0"),
+        "{refused}"
+    );
+    let after: Value = client
+        .get(format!("{base}/sandboxes/{id}/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    assert!(
+        after["decisions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|d| d["kind"] == "tcp"
+                && d["verdict"] == "deny"
+                && d["destination"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("1.0.0.1:80")))),
+        "{after}"
+    );
 
     let deleted = client
         .delete(format!("{base}/sandboxes/{id}"))
