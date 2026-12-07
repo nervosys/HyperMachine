@@ -658,7 +658,11 @@ impl Fadt {
             century: 0x32,      // RTC century register
             boot_flags: 0x0003, // Legacy devices, 8042
             reserved2: 0,
-            flags: 0x000004A5, // WBINVD, PROC_C1, SLP_BUTTON, RTC_S4
+            // WBINVD, PROC_C1, SLP_BUTTON, RTC_S4. Not RESET_REG_SUP (bit
+            // 10): this table ends before RESET_REG, and no device answers a
+            // reset port. Claiming one made a strict guest refuse the table
+            // and halt at Shut Down instead of writing S5.
+            flags: 0x000000A5,
         }
     }
 
@@ -1233,6 +1237,29 @@ mod tests {
         assert_eq!(&dsdt[s5 + 6..s5 + 8], &[0x04, 0x0A]);
         let slp_typ = u16::from(dsdt[s5 + 8]);
         assert!(is_power_off((slp_typ << 10) | (1 << 13)));
+    }
+
+    /// The FADT claims only what it carries. RESET_REG is a GAS at offset
+    /// 116, so a table that ends at or before it must not set RESET_REG_SUP;
+    /// a guest that checks refuses the table and never reaches S5.
+    #[test]
+    fn the_fadt_claims_no_reset_register_it_does_not_carry() {
+        const RESET_REG_SUP: u32 = 1 << 10;
+        const RESET_REG_END: usize = 116 + 12 + 1; // the GAS, then RESET_VALUE
+
+        let bytes = Fadt::new(0xE0000).to_bytes();
+        let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let flags = u32::from_le_bytes(bytes[112..116].try_into().unwrap());
+
+        assert_eq!(length, bytes.len());
+        if length < RESET_REG_END {
+            assert_eq!(
+                flags & RESET_REG_SUP,
+                0,
+                "flags {flags:#x} in a {length}-byte FADT"
+            );
+        }
+        assert_eq!(flags, 0xA5, "WBINVD, PROC_C1, SLP_BUTTON, RTC_S4");
     }
 
     #[test]
