@@ -49,7 +49,7 @@ Pausing a sandbox (by request, by autoPause at its timeout, or by idleTimeout
 and `--idle-pause-after`) asks `iu` to save: the guest parks its tasks, drops
 its page cache, and `iu` writes its memory to `memory.iusnap` in the
 sandbox's directory under `--process-dir`, then ends. Free and zero pages are
-holes: in our test a 256 MiB machine with a few programs running took about
+holes: in our test a 1024 MiB machine with a few programs running took about
 30 MiB on disk, and a pause and a resume each took 60 to 200 ms. If the guest
 does not park in 30 s the pause fails and the sandbox runs on.
 
