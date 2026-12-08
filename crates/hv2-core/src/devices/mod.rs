@@ -22,6 +22,7 @@ pub mod vga;
 pub mod virtio;
 pub mod virtio_blk;
 pub mod virtio_blk_mmio;
+pub mod virtio_input;
 pub mod virtio_mmio;
 pub mod virtio_net_mmio;
 pub mod virtio_pci;
@@ -84,6 +85,7 @@ pub use virtio_blk::{
     BlockConfig, BlockRequestHeader, RequestType, VirtioBlock, VIRTIO_BLK_DEVICE_ID,
     VIRTIO_BLK_SECTOR_SIZE,
 };
+pub use virtio_input::{VirtioInputKeyboard, VIRTIO_ID_INPUT};
 pub use virtio_mmio::{
     VirtioMmioDevice, VirtioMmioTransport, CONFIG_OFFSET, VIRTIO_F_VERSION_1, VIRTIO_MMIO_MAGIC,
     VIRTIO_MMIO_REGION_SIZE, VIRTIO_MMIO_VERSION,
