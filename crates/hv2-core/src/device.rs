@@ -239,6 +239,59 @@ pub trait InterruptSink: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// Which devices hold each line asserted, by name.
+type LineHolders = Arc<parking_lot::Mutex<HashMap<u8, std::collections::BTreeSet<String>>>>;
+
+/// The sink one registered device is handed: the VM's, with a record of
+/// which lines this device is holding.
+///
+/// Devices share interrupt lines -- PCI's INTx are level-triggered so that
+/// they can -- and a line shared by two devices is asserted while either one
+/// holds it. Without the record, the first device to be acknowledged releases
+/// the line for both, and the other's interrupt is lost until it raises again:
+/// a device that goes quiet for no reason the guest can see.
+#[derive(Debug)]
+struct SharedLine {
+    device: String,
+    inner: Arc<dyn InterruptSink>,
+    holders: LineHolders,
+}
+
+impl InterruptSink for SharedLine {
+    fn raise(&self, irq: u8) {
+        // A pulse on a line another device holds would release it, and is
+        // not needed: the line is already asserted, and the guest runs every
+        // handler on a line when it services it.
+        let holders = self.holders.lock();
+        if holders.get(&irq).is_some_and(|held| !held.is_empty()) {
+            return;
+        }
+        self.inner.raise(irq);
+    }
+
+    fn assert_line(&self, irq: u8) {
+        // Forwarded every time, held or not, as before there was a record:
+        // asserting a line already asserted changes nothing.
+        let mut holders = self.holders.lock();
+        holders.entry(irq).or_default().insert(self.device.clone());
+        self.inner.assert_line(irq);
+    }
+
+    fn deassert_line(&self, irq: u8) {
+        // Released only by the last device holding it. The lock is held
+        // across the forward so the backend sees releases and assertions in
+        // the order they were decided.
+        let mut holders = self.holders.lock();
+        let still_held = holders.get_mut(&irq).is_some_and(|held| {
+            held.remove(&self.device);
+            !held.is_empty()
+        });
+        if !still_held {
+            self.inner.deassert_line(irq);
+        }
+    }
+}
+
 /// Device manager
 pub struct DeviceManager {
     devices: Arc<RwLock<HashMap<String, Arc<RwLock<dyn Device>>>>>,
@@ -250,6 +303,9 @@ pub struct DeviceManager {
     /// A synchronous lock because it is installed from `VM::new`, which is not
     /// async, and read on a path that already holds an async lock.
     interrupt_sink: parking_lot::RwLock<Option<Arc<dyn InterruptSink>>>,
+    /// Which registered devices hold which lines, shared by every device's
+    /// [`SharedLine`].
+    line_holders: LineHolders,
 }
 
 impl DeviceManager {
@@ -260,6 +316,7 @@ impl DeviceManager {
             mmio_regions: Arc::new(RwLock::new(Vec::new())),
             io_ports: Arc::new(RwLock::new(Vec::new())),
             interrupt_sink: parking_lot::RwLock::new(None),
+            line_holders: LineHolders::default(),
         }
     }
 
@@ -283,7 +340,12 @@ impl DeviceManager {
         // device registered without one cannot raise an interrupt of its own
         // and nothing would say so.
         let sink = self.interrupt_sink.read().clone();
-        if let Some(sink) = sink {
+        if let Some(inner) = sink {
+            let sink = Arc::new(SharedLine {
+                device: name.clone(),
+                inner,
+                holders: Arc::clone(&self.line_holders),
+            });
             device.write().await.set_interrupt_sink(sink);
         }
 
@@ -308,6 +370,17 @@ impl DeviceManager {
             return Err(Error::Device(format!("Device '{}' not found", name)));
         }
 
+        // A device that goes holds nothing: release each line it was the
+        // last to hold.
+        let sink = self.interrupt_sink.read().clone();
+        let mut holders = self.line_holders.lock();
+        for (irq, held) in holders.iter_mut() {
+            if held.remove(name) && held.is_empty() {
+                if let Some(sink) = &sink {
+                    sink.deassert_line(*irq);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -664,6 +737,147 @@ mod tests {
         async fn shutdown(&mut self) -> Result<()> {
             Ok(())
         }
+    }
+
+    /// A device that only keeps the sink it is handed.
+    #[derive(Default)]
+    struct LineDevice {
+        sink: parking_lot::Mutex<Option<Arc<dyn InterruptSink>>>,
+    }
+
+    #[async_trait]
+    impl Device for LineDevice {
+        fn device_type(&self) -> DeviceType {
+            DeviceType::Custom
+        }
+
+        fn name(&self) -> &str {
+            "line"
+        }
+
+        async fn init(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn read(&self, _offset: u64, _data: &mut [u8]) -> Result<()> {
+            Ok(())
+        }
+
+        async fn write(&mut self, _offset: u64, _data: &[u8]) -> Result<()> {
+            Ok(())
+        }
+
+        async fn reset(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn shutdown(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn set_interrupt_sink(&mut self, sink: Arc<dyn InterruptSink>) {
+            *self.sink.lock() = Some(sink);
+        }
+    }
+
+    /// What reached the VM's sink: `(irq, "pulse" | "high" | "low")`.
+    #[derive(Debug, Default)]
+    struct Recorder(parking_lot::Mutex<Vec<(u8, &'static str)>>);
+
+    impl InterruptSink for Recorder {
+        fn raise(&self, irq: u8) {
+            self.0.lock().push((irq, "pulse"));
+        }
+        fn assert_line(&self, irq: u8) {
+            self.0.lock().push((irq, "high"));
+        }
+        fn deassert_line(&self, irq: u8) {
+            self.0.lock().push((irq, "low"));
+        }
+    }
+
+    /// A manager recording into a [`Recorder`], with devices `names`
+    /// registered, and the sink each was handed.
+    async fn line_devices(
+        names: &[&str],
+    ) -> (DeviceManager, Arc<Recorder>, Vec<Arc<dyn InterruptSink>>) {
+        let manager = DeviceManager::new();
+        let recorder = Arc::new(Recorder::default());
+        manager.set_interrupt_sink(recorder.clone());
+        let mut sinks = Vec::new();
+        for name in names {
+            let device = Arc::new(RwLock::new(LineDevice::default()));
+            manager
+                .register_device(*name, device.clone())
+                .await
+                .unwrap();
+            let sink = device.read().await.sink.lock().clone().expect("a sink");
+            sinks.push(sink);
+        }
+        (manager, recorder, sinks)
+    }
+
+    #[tokio::test]
+    async fn a_shared_line_stays_asserted_until_its_last_holder_releases_it() {
+        let (_manager, recorder, sinks) = line_devices(&["vsock", "net"]).await;
+        let (vsock, net) = (&sinks[0], &sinks[1]);
+        vsock.assert_line(11);
+        net.assert_line(11);
+        // The vsock driver is acknowledged first: the net device still holds
+        // the line, so it is not released.
+        vsock.deassert_line(11);
+        assert_eq!(*recorder.0.lock(), [(11, "high"), (11, "high")]);
+        net.deassert_line(11);
+        assert_eq!(recorder.0.lock().last(), Some(&(11, "low")));
+
+        // A release by a device that holds nothing is passed on when nobody
+        // else holds the line, as before the record, and dropped when
+        // somebody does.
+        recorder.0.lock().clear();
+        net.deassert_line(11);
+        net.assert_line(11);
+        vsock.deassert_line(11);
+        assert_eq!(*recorder.0.lock(), [(11, "low"), (11, "high")]);
+    }
+
+    #[tokio::test]
+    async fn lines_are_held_apart_and_a_repeat_assert_needs_one_release() {
+        let (_manager, recorder, sinks) = line_devices(&["block", "net"]).await;
+        sinks[0].assert_line(10);
+        sinks[0].assert_line(10);
+        sinks[1].assert_line(11);
+        sinks[0].deassert_line(10);
+        assert_eq!(
+            *recorder.0.lock(),
+            [(10, "high"), (10, "high"), (11, "high"), (10, "low")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pulse_does_not_release_a_line_another_device_holds() {
+        let (_manager, recorder, sinks) = line_devices(&["held", "pulsed"]).await;
+        sinks[1].raise(5);
+        sinks[0].assert_line(5);
+        sinks[1].raise(5);
+        assert_eq!(*recorder.0.lock(), [(5, "pulse"), (5, "high")]);
+    }
+
+    #[tokio::test]
+    async fn unregistering_a_device_releases_the_lines_only_it_held() {
+        let (manager, recorder, sinks) = line_devices(&["a", "b"]).await;
+        sinks[0].assert_line(7);
+        sinks[0].assert_line(11);
+        sinks[1].assert_line(11);
+        manager.unregister_device("a").await.unwrap();
+        let calls = recorder.0.lock().clone();
+        assert_eq!(
+            calls.iter().filter(|c| c.1 == "low").count(),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(calls.last(), Some(&(7, "low")));
+        sinks[1].deassert_line(11);
+        assert_eq!(recorder.0.lock().last(), Some(&(11, "low")));
     }
 
     #[tokio::test]
