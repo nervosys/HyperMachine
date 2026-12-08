@@ -3374,7 +3374,7 @@ impl HyperMachineOntology {
                         "properties": { "name": { "type": "string" }, "path": { "type": "string" } } } },
                 "diskMount": { "type": "object", "required": ["name", "path"],
                     "properties": { "name": { "type": "string" }, "path": { "type": "string" } },
-                    "description": "a disk held by this sandbox alone; cannot start from a snapshot" },
+                    "description": "a disk held by this sandbox alone, `/dev/vda` in a microVM and `/dev/wda` in a wasm machine; cannot start from a snapshot; refused on a process node. A fork gets its own copy, taken with its memory" },
                 "envVars": { "type": "object", "additionalProperties": { "type": "string" },
                     "description": "set for every command the sandbox runs; never returned" },
                 "cpuCount": { "type": "integer" },

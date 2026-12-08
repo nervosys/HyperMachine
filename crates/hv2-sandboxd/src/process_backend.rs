@@ -263,6 +263,7 @@ pub(crate) async fn start_sandbox(
     ready_timeout: Duration,
     net: Option<&Path>,
     restore: Option<&Path>,
+    disk: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -278,11 +279,15 @@ pub(crate) async fn start_sandbox(
             ready_timeout,
             net,
             restore,
+            disk,
         )
         .await;
     }
     if net.is_some() {
         return Err("a process sandbox has no network device to connect".to_string());
+    }
+    if disk.is_some() {
+        return Err("a process sandbox has no block device to attach a disk to".to_string());
     }
     if restore.is_some() {
         return Err("a process sandbox has no memory image to restore".to_string());
@@ -332,7 +337,7 @@ pub(crate) async fn start_sandbox(
 /// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU. With
 /// `net`, its `eth0` is that socket, which something already listens on.
 /// With `restore`, it starts from that image, which a pause wrote, instead
-/// of booting.
+/// of booting. With `disk`, that file is its writable disk, `/dev/wda`.
 #[cfg(target_os = "linux")]
 async fn start_wasm_machine(
     cfg: &ProcessConfig,
@@ -343,6 +348,7 @@ async fn start_wasm_machine(
     ready_timeout: Duration,
     net: Option<&Path>,
     restore: Option<&Path>,
+    disk: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -353,6 +359,7 @@ async fn start_wasm_machine(
     config.cache_dir = Some(wasm.cache_dir.clone());
     config.net = net.map(Path::to_path_buf);
     config.restore = restore.map(Path::to_path_buf);
+    config.disks = disk.map(Path::to_path_buf).into_iter().collect();
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
@@ -380,6 +387,7 @@ pub(crate) async fn start_sandbox(
     _ready_timeout: Duration,
     _net: Option<&Path>,
     _restore: Option<&Path>,
+    _disk: Option<&Path>,
 ) -> Result<AgentVM, String> {
     Err("--backend process requires Linux".to_string())
 }
@@ -417,22 +425,41 @@ pub(crate) async fn save_wasm_machine(
 /// image, which every fork is restored from, and what `iu` said it wrote.
 /// The caller removes the image once the forks have started: each maps it,
 /// and a mapping outlives the name.
+///
+/// With `with_disk`, the machine's disk is copied beside the image at the
+/// moment it is taken ([`hv2_agent::wasm_guest::disk_copy`] of index 0),
+/// for the forks' own copies to be made from; the caller removes it.
 #[cfg(target_os = "linux")]
 pub(crate) async fn checkpoint_wasm_machine(
     cfg: &ProcessConfig,
     sandbox_id: &str,
     vm: &AgentVM,
+    with_disk: bool,
 ) -> Result<(PathBuf, String), String> {
     let dir = sandbox_dir(cfg, sandbox_id);
     make_owner_only_dir(&dir)?;
     let image = dir.join(format!("fork-{}.iusnap", uuid::Uuid::new_v4().simple()));
-    match vm.save_running(&image).await {
+    match vm.save_running(&image, with_disk).await {
         Ok(written) => Ok((image, written)),
         Err(e) => {
             let _ = std::fs::remove_file(&image);
+            let _ = std::fs::remove_file(checkpoint_disk(&image));
             Err(format!("saving the wasm machine's memory: {e}"))
         }
     }
+}
+
+/// Where [`checkpoint_wasm_machine`] with a disk left the disk's copy.
+#[cfg(target_os = "linux")]
+pub(crate) fn checkpoint_disk(image: &Path) -> PathBuf {
+    hv2_agent::wasm_guest::disk_copy(image, 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn checkpoint_disk(image: &Path) -> PathBuf {
+    let mut name = image.as_os_str().to_owned();
+    name.push(".wda");
+    PathBuf::from(name)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -440,6 +467,7 @@ pub(crate) async fn checkpoint_wasm_machine(
     _cfg: &ProcessConfig,
     _sandbox_id: &str,
     _vm: &AgentVM,
+    _with_disk: bool,
 ) -> Result<(PathBuf, String), String> {
     Err("--backend wasm requires Linux".to_string())
 }

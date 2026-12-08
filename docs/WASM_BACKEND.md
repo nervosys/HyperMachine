@@ -104,9 +104,28 @@ environment, and any keys or tokens a program held.
 ## What is refused
 
 Standby, checkpoints (`--auto-checkpoint-every`), resuming or forking at
-another size, templates from OCI images, Dockerfile builds, machines, 9P volumes and
-block disks. IronUnkernel has a block device (`iu --disk`), which this
-backend does not use yet.
+another size, templates from OCI images, Dockerfile builds, machines and 9P
+volumes.
+
+## Disks
+
+A `diskMount` on `POST /sandboxes` works as it does for a VM sandbox: the
+disk (`POST /disks`) is the machine's `/dev/wda` (`iu --disk`), mounted at
+the path asked for, and held by that sandbox until it ends.
+
+- **Pause and resume.** The pause is `iu`'s `snapshot ... stop`: nothing
+  writes the disk after the image is taken, so the resumed machine is given
+  the same file, and its page cache still matches it.
+- **Fork.** The source runs on, so its disk is copied at the moment its image
+  is taken (`snapshot ... copy-disks`, with the guest parked: a clone where
+  the filesystem has them, its data extents otherwise). Each fork gets its own
+  disk made from that copy, which is then removed. A fork has the disk as the
+  image describes it, unsynced writes included, and it and the source write
+  apart from then on.
+- **Needs** IronUnkernel 8c2259c or later for a pause or a fork of a sandbox
+  with a disk: an older `iu` refuses to save a guest with a writable disk.
+- Checkpoints and starting from a snapshot are refused, as for a VM sandbox
+  with a disk.
 
 ## The network
 
