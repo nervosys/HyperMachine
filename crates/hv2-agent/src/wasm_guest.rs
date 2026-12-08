@@ -361,46 +361,12 @@ impl WasmGuest {
     /// be UTF-8 with no whitespace), `iu` cannot be reached, or it refused:
     /// the guest did not park within its time, or a device cannot be saved.
     pub fn save_and_stop(&mut self, image: &Path) -> Result<String> {
-        let named = image
-            .to_str()
-            .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
-            .ok_or_else(|| {
-                AgentError::Script(format!(
-                    "the image path {} must be UTF-8 with no whitespace",
-                    image.display()
-                ))
-            })?;
-        let failed = |what: &str, e: std::io::Error| {
-            AgentError::Script(format!(
-                "{what} {}: {e}; the machine printed: {}",
-                self.control.display(),
-                self.log_text()
-            ))
-        };
-        let mut stream =
-            UnixStream::connect(&self.control).map_err(|e| failed("reaching iu's control", e))?;
-        stream
-            .set_read_timeout(Some(SAVE_WITHIN))
-            .map_err(|e| failed("setting a timeout on", e))?;
-        stream
-            .write_all(format!("snapshot {named} stop drop-caches\n").as_bytes())
-            .map_err(|e| failed("asking for a save on", e))?;
-        let mut answer = String::new();
-        BufReader::new(&stream)
-            .read_line(&mut answer)
-            .map_err(|e| failed("waiting for the save's answer on", e))?;
-        let answer = answer.trim_end();
-        let Some(written) = answer.strip_prefix("OK ") else {
-            return Err(AgentError::Script(if answer.is_empty() {
-                format!(
-                    "iu ended without answering the save; it printed: {}",
-                    self.log_text()
-                )
-            } else {
-                format!("iu refused the save: {answer}")
-            }));
-        };
-        let written = written.to_string();
+        let written = ask_to_save(&self.control, image, true).map_err(|e| match e {
+            AgentError::Script(why) => {
+                AgentError::Script(format!("{why}; the machine printed: {}", self.log_text()))
+            }
+            other => other,
+        })?;
         // Saved: iu ends on its own as the guest leaves the save. Whatever
         // it is doing past the deadline, the image is whole already.
         let deadline = Instant::now() + END_WITHIN;
@@ -409,6 +375,11 @@ impl WasmGuest {
         }
         let _ = self.end();
         Ok(written)
+    }
+
+    /// `iu`'s control socket, for [`save`].
+    pub fn control(&self) -> &Path {
+        &self.control
     }
 
     /// The last of what the machine's console printed, for an operator.
@@ -429,6 +400,64 @@ impl Drop for WasmGuest {
         if !self.stopped {
             let _ = self.end();
         }
+    }
+}
+
+/// Write the guest's memory to `image` and let it run on: a machine's state
+/// at one moment, which any number of machines can be started from
+/// ([`WasmGuestConfig::restore`]). `control` is the machine's
+/// [`WasmGuest::control`]. Returns what `iu` said it wrote. The guest's
+/// caches are dropped first, so the image is smaller.
+///
+/// Its connections end, as at any save; its listeners survive.
+///
+/// # Errors
+///
+/// [`AgentError::Script`] as for [`WasmGuest::save_and_stop`]. Either way
+/// the machine runs on.
+pub fn save(control: &Path, image: &Path) -> Result<String> {
+    ask_to_save(control, image, false)
+}
+
+/// Ask the `iu` behind `control` for a save to `image`, ending it with
+/// `stop`, and wait for its answer.
+fn ask_to_save(control: &Path, image: &Path, stop: bool) -> Result<String> {
+    let named = image
+        .to_str()
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
+        .ok_or_else(|| {
+            AgentError::Script(format!(
+                "the image path {} must be UTF-8 with no whitespace",
+                image.display()
+            ))
+        })?;
+    let failed = |what: &str, e: std::io::Error| {
+        AgentError::Script(format!("{what} {}: {e}", control.display()))
+    };
+    let mut stream =
+        UnixStream::connect(control).map_err(|e| failed("reaching iu's control", e))?;
+    stream
+        .set_read_timeout(Some(SAVE_WITHIN))
+        .map_err(|e| failed("setting a timeout on", e))?;
+    let options = if stop {
+        " stop drop-caches"
+    } else {
+        " drop-caches"
+    };
+    stream
+        .write_all(format!("snapshot {named}{options}\n").as_bytes())
+        .map_err(|e| failed("asking for a save on", e))?;
+    let mut answer = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut answer)
+        .map_err(|e| failed("waiting for the save's answer on", e))?;
+    let answer = answer.trim_end();
+    match answer.strip_prefix("OK ") {
+        Some(written) => Ok(written.to_string()),
+        None if answer.is_empty() => Err(AgentError::Script(
+            "iu ended without answering the save".to_string(),
+        )),
+        None => Err(AgentError::Script(format!("iu refused the save: {answer}"))),
     }
 }
 

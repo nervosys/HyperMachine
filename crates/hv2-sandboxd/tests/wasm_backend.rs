@@ -141,7 +141,7 @@ fn files() -> Option<(PathBuf, PathBuf, PathBuf)> {
 }
 
 #[tokio::test]
-async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
+async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_resumes_and_forks() {
     let Some((iu, kernel, agent)) = files() else {
         return;
     };
@@ -315,7 +315,9 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
         .expect("get json");
     assert_eq!(described["state"], "paused", "{described}");
 
-    // Long enough that a clock left where it was would show.
+    // Long enough that a clock left where it was would show. (This kernel
+    // reads the host's real time, so it is right even before the agent
+    // sets it, as it does for any restored guest.)
     tokio::time::sleep(Duration::from_secs(5)).await;
     let resumed_at = Instant::now();
     let resume = client
@@ -377,6 +379,105 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_and_resumes() {
         .await
         .expect("envd text");
     assert_eq!(got, "via-envd\n");
+
+    // Forked: the source is saved while it runs on, and each fork starts
+    // from that image with its files and processes, and draws randomness
+    // of its own. (This kernel takes the host's randomness through WASI
+    // `random_get`, so forks differ even without the agent's reseed, which
+    // is here for kernels that do not.)
+    let forked_at = Instant::now();
+    let forks: Value = client
+        .post(format!("{base}/sandboxes/{id}/fork"))
+        .json(&json!({ "count": 2, "timeout": 60 }))
+        .send()
+        .await
+        .expect("fork")
+        .json()
+        .await
+        .expect("fork json");
+    let fork_ids: Vec<String> = forks
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|f| f["sandbox"]["sandboxID"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if fork_ids.len() != 2 {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        panic!("fork: {forks}\n{log}");
+    }
+    eprintln!("forked 2 in {:.2?}", forked_at.elapsed());
+    let draw = "cat /root/envd.txt; kill -0 $(cat /root/pid) && echo alive; \
+                head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'";
+    let mut drawn = Vec::new();
+    for sandbox in fork_ids.iter().map(String::as_str).chain([id]) {
+        let out: Value = client
+            .post(format!("{base}/sandboxes/{sandbox}/exec"))
+            .json(&json!({ "cmd": draw }))
+            .send()
+            .await
+            .expect("exec in a fork")
+            .json()
+            .await
+            .expect("exec json");
+        let text = out["stdout"].as_str().unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.get(..2),
+            Some(&["via-envd", "alive"][..]),
+            "{sandbox}: {out}"
+        );
+        drawn.push(lines.get(2).copied().unwrap_or_default().to_string());
+    }
+    assert!(
+        drawn.iter().all(|d| d.len() == 32)
+            && drawn[0] != drawn[1]
+            && drawn[0] != drawn[2]
+            && drawn[1] != drawn[2],
+        "each fork and its source draw their own randomness: {drawn:?}"
+    );
+    // A fork's writes are its own.
+    let wrote: Value = client
+        .post(format!("{base}/sandboxes/{}/exec", fork_ids[0]))
+        .json(&json!({ "cmd": "echo mine > /root/fork.txt" }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(wrote["exit_code"], 0, "{wrote}");
+    let source: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(&json!({ "cmd": "[ -e /root/fork.txt ] && echo shared || echo own" }))
+        .send()
+        .await
+        .expect("exec")
+        .json()
+        .await
+        .expect("exec json");
+    assert_eq!(source["stdout"], "own\n", "{source}");
+    let leftover: Vec<_> = std::fs::read_dir(scratch.base.join("wasm/sandboxes").join(id))
+        .map(|dir| {
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".iusnap"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftover.is_empty(),
+        "the fork image is removed: {leftover:?}"
+    );
+    for fork in &fork_ids {
+        let gone = client
+            .delete(format!("{base}/sandboxes/{fork}"))
+            .send()
+            .await
+            .expect("delete fork");
+        assert!(gone.status().is_success(), "delete {fork}");
+    }
 
     let deleted = client
         .delete(format!("{base}/sandboxes/{id}"))
@@ -567,6 +668,190 @@ async fn a_wasm_machine_on_a_network_node_is_behind_its_own_gateway() {
         "delete: {}",
         deleted.status()
     );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Wasm machines on one `--network` node talk to each other over a named
+/// network, by alias, as VM sandboxes do: through their gateways, with no
+/// route between their machines. A fork joins too and answers with the
+/// listener it inherited from its source: agents forked from one, talking.
+#[tokio::test]
+async fn wasm_machines_and_their_forks_reach_each_other_by_alias() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("peers");
+    let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &["--network"]);
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: String| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            let stdout = out["stdout"].as_str().unwrap_or_default().trim();
+            if stdout.is_empty() {
+                eprintln!("exec in {id} said nothing on stdout: {out}");
+            }
+            stdout.to_string()
+        }
+    };
+    let create = || {
+        post(
+            "/sandboxes".to_string(),
+            json!({ "templateID": "base", "timeout": 300, "allowInternetAccess": false }),
+        )
+    };
+    // Answers every connection to its port 9000 with `word`, for good.
+    let serve = |word: &str| {
+        format!(
+            "setsid sh -c 'while :; do echo {word} | nc -l -p 9000; done' \
+             </dev/null >/dev/null 2>&1 & echo serving"
+        )
+    };
+    // The first answer from `alias`:9000, trying for a few seconds while
+    // its listener comes up.
+    let ask = |alias: &str| {
+        format!(
+            "i=0; while [ $i -lt 20 ]; do i=$((i+1)); \
+             out=$(nc -w 3 {alias} 9000 </dev/null 2>/dev/null); \
+             [ -n \"$out\" ] && {{ echo \"$out\"; exit 0; }}; sleep 0.5; done; echo none"
+        )
+    };
+    // One try, for a target that must not answer.
+    let ask_once = |target: &str| {
+        format!("out=$(nc -w 3 {target} 9000 </dev/null 2>/dev/null); echo \"${{out:-none}}\"")
+    };
+
+    let (status, made) = post("/networks".to_string(), json!({ "name": "agents" })).await;
+    assert_eq!(status, 201, "{made}");
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (status, created) = create().await;
+        assert_eq!(status, 201, "create: {created}\n{}", log());
+        ids.push(
+            created["sandboxID"]
+                .as_str()
+                .expect("sandboxID")
+                .to_string(),
+        );
+    }
+    let (a, b, outsider) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    for (id, alias) in [(&a, "a"), (&b, "b")] {
+        let (status, joined) = post(
+            "/networks/agents/connect".to_string(),
+            json!({ "sandboxID": id, "alias": alias }),
+        )
+        .await;
+        assert!(
+            status == 200 || status == 201,
+            "connect {alias}: {status} {joined}"
+        );
+    }
+    assert_eq!(exec(a.clone(), serve("from-a")).await, "serving");
+    assert_eq!(exec(b.clone(), serve("from-b")).await, "serving");
+
+    // By alias, both ways, through each one's own gateway.
+    assert_eq!(exec(a.clone(), ask("b")).await, "from-b", "a reaches b");
+    assert_eq!(exec(b.clone(), ask("a")).await, "from-a", "b reaches a");
+    let looked_up = exec(a.clone(), "nslookup b 2>&1".to_string()).await;
+    let inspected: Value = client
+        .get(format!("{base}/networks/agents"))
+        .send()
+        .await
+        .expect("inspect")
+        .json()
+        .await
+        .expect("inspect json");
+    let b_address = inspected["members"]
+        .as_array()
+        .and_then(|all| all.iter().find(|m| m["alias"] == "b"))
+        .and_then(|m| m["address"].as_str())
+        .expect("b's address")
+        .to_string();
+    assert!(
+        looked_up.contains(&b_address),
+        "b resolves to {b_address}: {looked_up}"
+    );
+    // Not a member: neither the name nor the address.
+    for target in ["b", b_address.as_str()] {
+        let started = Instant::now();
+        let answer = exec(outsider.clone(), ask_once(target)).await;
+        eprintln!(
+            "outsider -> {target}: {answer} in {:.1?}",
+            started.elapsed()
+        );
+        assert_eq!(answer, "none", "a non-member reaches {target}");
+    }
+
+    // A fork of a, joined as f, answers with the listener it inherited; b
+    // reaches it, and it reaches b.
+    let (status, forks) = post(format!("/sandboxes/{a}/fork"), json!({ "count": 1 })).await;
+    assert_eq!(status, 201, "fork: {forks}");
+    let f = forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("fork: {forks}\n{}", log()))
+        .to_string();
+    let (status, joined) = post(
+        "/networks/agents/connect".to_string(),
+        json!({ "sandboxID": f, "alias": "f" }),
+    )
+    .await;
+    assert!(
+        status == 200 || status == 201,
+        "connect f: {status} {joined}"
+    );
+    assert_eq!(
+        exec(b.clone(), ask("f")).await,
+        "from-a",
+        "b reaches the fork"
+    );
+    assert_eq!(
+        exec(f.clone(), ask("b")).await,
+        "from-b",
+        "the fork reaches b"
+    );
+
+    for id in [&f, &a, &b, &outsider] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
     let _ = child.kill();
     let _ = child.wait();
 }

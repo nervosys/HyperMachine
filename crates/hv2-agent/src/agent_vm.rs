@@ -670,6 +670,35 @@ impl AgentVM {
         }
     }
 
+    /// A wasm machine: write its memory to `image` and let it run on, for
+    /// any number of machines to start from. Returns what was written. See
+    /// [`crate::wasm_guest::save`].
+    ///
+    /// # Errors
+    ///
+    /// Not a running wasm machine, or the save failed; either way it runs on.
+    #[cfg(target_os = "linux")]
+    pub async fn save_running(&self, image: &std::path::Path) -> Result<String> {
+        let GuestBackend::Process(proc) = &self.backend else {
+            return Err(AgentError::Script(
+                "saving to an image is for a wasm machine; a microVM checkpoints".into(),
+            ));
+        };
+        let control = match &*proc.guest.lock() {
+            Some(HostedGuest::Wasm(guest)) => guest.control().to_path_buf(),
+            Some(HostedGuest::Process(_)) => {
+                return Err(AgentError::Script(
+                    "a process sandbox has no memory image to save; its files are on disk".into(),
+                ))
+            }
+            None => return Err(AgentError::Script("the machine is not running".into())),
+        };
+        let image = image.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::wasm_guest::save(&control, &image))
+            .await
+            .map_err(|e| AgentError::Script(format!("the save's task failed: {e}")))?
+    }
+
     /// Stop the guest's vCPUs and keep its memory resident; the next thing
     /// sent to it resumes it. See [`hv2_core::VM::standby`].
     pub async fn standby(&self) -> Result<()> {

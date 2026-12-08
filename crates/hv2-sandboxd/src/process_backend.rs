@@ -412,6 +412,38 @@ pub(crate) async fn save_wasm_machine(
     }
 }
 
+/// For a fork: write a running wasm machine's memory to a new image in its
+/// sandbox's own directory (owner-only) and let it run on. Returns the
+/// image, which every fork is restored from, and what `iu` said it wrote.
+/// The caller removes the image once the forks have started: each maps it,
+/// and a mapping outlives the name.
+#[cfg(target_os = "linux")]
+pub(crate) async fn checkpoint_wasm_machine(
+    cfg: &ProcessConfig,
+    sandbox_id: &str,
+    vm: &AgentVM,
+) -> Result<(PathBuf, String), String> {
+    let dir = sandbox_dir(cfg, sandbox_id);
+    make_owner_only_dir(&dir)?;
+    let image = dir.join(format!("fork-{}.iusnap", uuid::Uuid::new_v4().simple()));
+    match vm.save_running(&image).await {
+        Ok(written) => Ok((image, written)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&image);
+            Err(format!("saving the wasm machine's memory: {e}"))
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn checkpoint_wasm_machine(
+    _cfg: &ProcessConfig,
+    _sandbox_id: &str,
+    _vm: &AgentVM,
+) -> Result<(PathBuf, String), String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn save_wasm_machine(
     _cfg: &ProcessConfig,
