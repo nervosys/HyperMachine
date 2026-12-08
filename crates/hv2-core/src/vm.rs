@@ -943,6 +943,9 @@ pub struct VM {
     seed_pci: RwLock<Option<AttachedBlockPci>>,
     /// A third, writable disk on the PCI bus. See [`VM::attach_data_pci`].
     data_pci: RwLock<Option<AttachedBlockPci>>,
+    /// The keyboard an agent's keys arrive on. See
+    /// [`VM::attach_agent_keyboard_pci`].
+    agent_keyboard: RwLock<Option<AttachedAgentKeyboard>>,
     /// The operator-supplied OSK for an Apple SMC, if one is to be
     /// presented. See [`VM::set_apple_smc_osk`]. Never defaulted.
     apple_smc_osk: RwLock<Option<[u8; crate::devices::applesmc::OSK_LEN]>>,
@@ -1009,6 +1012,12 @@ struct AttachedBlockPci {
 struct AttachedNetPci {
     device: Arc<parking_lot::Mutex<crate::devices::virtio_net_mmio::VirtioNetMmio>>,
     /// Kept so the host side can signal the used queue after it publishes.
+    transport: Arc<tokio::sync::RwLock<crate::devices::virtio_pci::VirtioPciTransport>>,
+}
+
+struct AttachedAgentKeyboard {
+    device: Arc<parking_lot::Mutex<crate::devices::virtio_input::VirtioInputKeyboard>>,
+    /// Kept so the host side can signal the used queue after it sends.
     transport: Arc<tokio::sync::RwLock<crate::devices::virtio_pci::VirtioPciTransport>>,
 }
 
@@ -1191,6 +1200,7 @@ impl VM {
             block_pci: RwLock::new(None),
             seed_pci: RwLock::new(None),
             data_pci: RwLock::new(None),
+            agent_keyboard: RwLock::new(None),
             apple_smc_osk: RwLock::new(None),
             net_pci: RwLock::new(None),
             standby: AtomicBool::new(false),
@@ -2893,7 +2903,7 @@ impl VM {
     }
 
     /// Every virtio-PCI transport attached, in a fixed order: vsock, the
-    /// three disks, then the network device.
+    /// three disks, the network device, then the agent keyboard.
     fn pci_transports(
         &self,
     ) -> Vec<Arc<tokio::sync::RwLock<crate::devices::virtio_pci::VirtioPciTransport>>> {
@@ -2909,6 +2919,9 @@ impl VM {
             }
         }
         if let Some(a) = self.net_pci.read().as_ref() {
+            found.push(a.transport.clone());
+        }
+        if let Some(a) = self.agent_keyboard.read().as_ref() {
             found.push(a.transport.clone());
         }
         found
@@ -4983,6 +4996,134 @@ impl VM {
             Self::DATA_PCI_SLOT,
         );
         Ok(device)
+    }
+
+    /// Guest physical address of the agent keyboard's BAR.
+    pub const AGENT_KEYBOARD_PCI_BAR_BASE: u64 = 0xd008_0000;
+
+    /// PCI slot of the agent keyboard on bus 0, after the disks.
+    pub const AGENT_KEYBOARD_PCI_SLOT: u8 = 8;
+
+    /// Interrupt line the agent keyboard raises: one nothing else here uses.
+    /// A line is not shared, because a device releasing it would drop an
+    /// interrupt another still holds. 9 is the ACPI SCI, 12 the i8042's
+    /// mouse; 13 was the x87's error line, which no guest here takes.
+    pub const AGENT_KEYBOARD_PCI_IRQ: u8 = 13;
+
+    /// Attach a virtio-input keyboard over PCI for an agent's keys, apart
+    /// from the i8042 a person types on. Call it before [`Self::provision`],
+    /// which writes the PCI routing a firmware-booted guest reads.
+    ///
+    /// The guest sees a second keyboard, PCI `1af4:1052`, named
+    /// "HyperMachine agent keyboard" with serial "agent". Keys go to it
+    /// through [`Self::send_agent_keys`]; [`Self::send_key`] still goes to the
+    /// i8042. A guest that counts only the i8042 as a person's activity can
+    /// then tell the two apart -- by channel: the device marks the path a
+    /// key came by, not who chose it, so keeping agents off
+    /// [`Self::send_key`] is the host's job.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an agent keyboard is already attached or if the
+    /// BAR window would overlap guest RAM.
+    pub async fn attach_agent_keyboard_pci(self: &Arc<Self>) -> Result<()> {
+        use crate::devices::virtio_input::VirtioInputKeyboard;
+        use crate::devices::virtio_pci::{VirtioPciTransport, VIRTIO_PCI_BAR_SIZE};
+
+        let (bar_base, irq) = (
+            Self::AGENT_KEYBOARD_PCI_BAR_BASE,
+            Self::AGENT_KEYBOARD_PCI_IRQ,
+        );
+        if self.agent_keyboard.read().is_some() {
+            return Err(Error::Device(
+                "this VM already has an agent keyboard".to_string(),
+            ));
+        }
+        if self.memory.host_offset(bar_base).is_some() {
+            return Err(Error::Device(format!(
+                "agent keyboard BAR window at {bar_base:#x} overlaps {} bytes of guest RAM",
+                self.memory.total_size()
+            )));
+        }
+        self.pci_root.write().ensure_host_bridge()?;
+
+        let device = Arc::new(parking_lot::Mutex::new(VirtioInputKeyboard::new()));
+        let transport = Arc::new(tokio::sync::RwLock::new(
+            VirtioPciTransport::new(
+                "virtio-agent-keyboard-pci",
+                bar_base,
+                self.memory(),
+                device.clone(),
+            )
+            .with_interrupt(self.pic(), irq),
+        ));
+        let mut config = transport.read().await.config_space();
+        config.set_interrupt_line(irq);
+        config.set_interrupt_pin(crate::pci::InterruptPin::IntA);
+        self.pci_root
+            .write()
+            .add_device(Self::AGENT_KEYBOARD_PCI_SLOT, 0, config);
+        self.pci_intx
+            .lock()
+            .push(crate::boot::acpi_tables::PciIntx {
+                slot: Self::AGENT_KEYBOARD_PCI_SLOT,
+                gsi: irq,
+            });
+        self.devices
+            .register_device("virtio-agent-keyboard-pci", transport.clone())
+            .await?;
+        self.devices
+            .register_mmio_region(
+                "virtio-agent-keyboard-pci".to_string(),
+                bar_base,
+                VIRTIO_PCI_BAR_SIZE,
+            )
+            .await?;
+        *self.agent_keyboard.write() = Some(AttachedAgentKeyboard { device, transport });
+        tracing::info!(
+            "VM '{}': agent keyboard attached over PCI at slot {}, BAR {bar_base:#x} (IRQ {irq})",
+            self.config.name,
+            Self::AGENT_KEYBOARD_PCI_SLOT,
+        );
+        Ok(())
+    }
+
+    /// Send keys to the guest on its agent keyboard
+    /// ([`Self::attach_agent_keyboard_pci`]): each `(code, down)` an
+    /// `EV_KEY` event, a press when `down`, and then one `SYN_REPORT`.
+    ///
+    /// Codes are Linux's evdev ones (`KEY_A` is 30), not scancodes: 1 to
+    /// 0xFF and 0x160 to 0x2BF, the keys without the buttons. A held key
+    /// repeats in the guest, which does its own autorepeat; a press with no
+    /// release is held until a later call releases it.
+    ///
+    /// All or none: the events go into buffers the guest's driver posted,
+    /// and if there are not enough for all of them none is sent. A VM in
+    /// standby is woken first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Device`] if the VM has no agent keyboard, if `keys` is empty,
+    /// longer than 63, or has a code outside those ranges, if the guest has
+    /// no driver for the keyboard or too few buffers posted, or if the
+    /// devices are held for a snapshot. Nothing is sent then.
+    pub async fn send_agent_keys(&self, keys: &[(u16, bool)]) -> Result<()> {
+        let (device, transport) = {
+            let guard = self.agent_keyboard.read();
+            let attached = guard
+                .as_ref()
+                .ok_or_else(|| Error::Device("this VM has no agent keyboard".to_string()))?;
+            (attached.device.clone(), Arc::clone(&attached.transport))
+        };
+        self.wake().await?;
+        let Some(_gate) = self.delivery_gate().await else {
+            return Err(Error::Device(
+                "the VM's devices are held for a snapshot; send the keys again".to_string(),
+            ));
+        };
+        device.lock().send(&self.memory, keys)?;
+        let signalled = transport.read().await.signal_used_queue();
+        signalled
     }
 
     /// The PCI block device attached to this VM, if any.
