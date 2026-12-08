@@ -39,17 +39,39 @@ cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
   Compiled kernels are cached under `--process-dir`, so every machine of a
   kernel shares one compile: a machine's agent answers in about half a second.
 - **Sizes.** One vCPU. Memory as requested.
-- **Lifecycle.** Its root is in its memory. Stopping or deleting a sandbox
-  ends the machine and keeps nothing.
+- **Lifecycle.** Its root is in its memory. Deleting a sandbox, or its
+  timeout without autoPause, ends the machine and keeps nothing.
+
+## Pausing
+
+Every machine runs with `iu --control`, a Unix socket in its run directory.
+Pausing a sandbox (by request, by autoPause at its timeout, or by idleTimeout
+and `--idle-pause-after`) asks `iu` to save: the guest parks its tasks, drops
+its page cache, and `iu` writes its memory to `memory.iusnap` in the
+sandbox's directory under `--process-dir`, then ends. Free and zero pages are
+holes: in our test a 1024 MiB machine with a few programs running took about
+30 MiB on disk, and a pause and a resume each took 60 to 200 ms. If the guest
+does not park in 30 s the pause fails and the sandbox runs on.
+
+Resuming starts `iu --restore memory.iusnap`: the image is mapped
+copy-on-write, not read, so the machine answers in a fraction of a second
+with its files and processes as they were. Then the daemon sets the guest's
+wall clock to now (it is otherwise where it was at the pause) and, on a
+`--network` node, gives it a new gateway with the same policy. Open
+connections end at a pause, in the guest and through the gateway; programs
+listening on ports keep listening.
+
+The image is the sandbox's whole memory: whatever its programs held,
+environment variables, tokens and keys included, sits unencrypted in an
+owner-only directory until the sandbox is resumed or deleted. A paused wasm
+sandbox resumes only on the node that paused it, and only at its own size.
 
 ## What is refused
 
-Pausing (and so autoPause, idleTimeout and `--idle-pause-after`), standby,
-memory snapshots, fork, checkpoints (`--auto-checkpoint-every`), templates
-from OCI images, Dockerfile builds, machines, 9P volumes and block disks.
-Snapshots need a part of IronUnkernel that is not built yet (the guest's
-parking protocol). IronUnkernel now has a block device (`iu --disk`), which
-this backend does not use yet.
+Standby, fork, checkpoints (`--auto-checkpoint-every`), resuming at another
+size, templates from OCI images, Dockerfile builds, machines, 9P volumes and
+block disks. IronUnkernel has a block device (`iu --disk`), which this
+backend does not use yet.
 
 ## The network
 

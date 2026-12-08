@@ -25,11 +25,22 @@
 //! # What it cannot do yet
 //!
 //! One vCPU; no disk (the guest's root is its initrd, in memory, and is lost
-//! when it stops); no network; no snapshots. Each is a milestone of
+//! when it stops unless its memory is saved first). Each is a milestone of
 //! IronUnkernel's.
+//!
+//! # Saving and restoring
+//!
+//! Every machine has a control socket (`iu --control`).
+//! [`WasmGuest::save_and_stop`] asks `iu` to write the guest's memory to an
+//! image and end. [`WasmGuestConfig::restore`] starts a machine from that
+//! image instead of booting it: the same guest, its files and processes as
+//! they were, its memory mapped copy-on-write from the image. The guest's
+//! connections end at a save, its listeners survive, and its wall clock is
+//! as it was saved until someone sets it.
 
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -46,11 +57,18 @@ pub const INIT_INSIDE: &str = "/hv2/init";
 pub const SOCKET_NAME: &str = "vsock.sock";
 /// The archive of the agent and our init, in the run directory.
 pub const ARCHIVE_NAME: &str = "agent.cpio";
+/// `iu`'s control socket's name in the run directory.
+pub const CONTROL_NAME: &str = "control.sock";
 /// The guest's kernel command line: unkernel's console, and our init.
 pub const CMDLINE: &str = "console=hvc0 rdinit=/hv2/init";
 
 /// The most of the machine's console kept, for when it fails to start.
 const LOG_BYTES: usize = 64 * 1024;
+/// How long `iu` is given to answer a save: it gives the guest 30 s to
+/// park, then writes the image.
+const SAVE_WITHIN: Duration = Duration::from_secs(45);
+/// How long `iu` is given to end once it has saved.
+const END_WITHIN: Duration = Duration::from_secs(10);
 
 /// Our init. The agent waits for `/proc`, which the guest's `/init` mounts,
 /// so the guest's init runs exactly as it would without us. Written for
@@ -89,6 +107,11 @@ pub struct WasmGuestConfig {
     /// framing, ordinarily to a sandbox gateway
     /// (`hv2_net::stream_link::carry`). None, no network device.
     pub net: Option<PathBuf>,
+    /// An image [`WasmGuest::save_and_stop`] wrote, of a machine of this
+    /// kernel with the same devices (a network device or none): the machine
+    /// starts from it instead of booting, at the memory it was saved with
+    /// ([`Self::memory_mib`] is not used).
+    pub restore: Option<PathBuf>,
 }
 
 impl WasmGuestConfig {
@@ -108,6 +131,7 @@ impl WasmGuestConfig {
             memory_mib: 256,
             cache_dir: None,
             net: None,
+            restore: None,
         }
     }
 }
@@ -120,6 +144,7 @@ pub struct WasmGuest {
     /// and over.
     _console: Option<ChildStdin>,
     socket: PathBuf,
+    control: PathBuf,
     archive: PathBuf,
     log: Arc<Mutex<VecDeque<u8>>>,
     stopped: bool,
@@ -147,7 +172,10 @@ impl WasmGuest {
             ("iu", &config.iu),
             ("the guest kernel", &config.kernel),
             ("the guest agent", &config.agent),
-        ] {
+        ]
+        .into_iter()
+        .chain(config.restore.as_ref().map(|image| ("the image", image)))
+        {
             if !path.is_file() {
                 return Err(AgentError::Script(format!(
                     "{what} {} does not exist or is not a file",
@@ -161,8 +189,9 @@ impl WasmGuest {
 
         make_private_dir(&config.run_dir)?;
         let socket = config.run_dir.join(SOCKET_NAME);
+        let control = config.run_dir.join(CONTROL_NAME);
         // sun_path is 108 bytes with its NUL.
-        for path in std::iter::once(&socket).chain(&config.net) {
+        for path in [&socket, &control].into_iter().chain(&config.net) {
             if path.as_os_str().len() >= 108 {
                 return Err(AgentError::Script(format!(
                     "the machine's socket {} is too long for a Unix socket address; use a \
@@ -172,8 +201,6 @@ impl WasmGuest {
             }
         }
         let archive = config.run_dir.join(ARCHIVE_NAME);
-        std::fs::write(&archive, agent_archive(&agent))
-            .map_err(|e| AgentError::Script(format!("writing {}: {e}", archive.display())))?;
 
         let mut command = Command::new(&config.iu);
         command
@@ -181,15 +208,31 @@ impl WasmGuest {
             .arg(&config.kernel)
             .arg("--vsock")
             .arg(&socket)
-            .arg("--initrd-append")
-            .arg(&archive)
-            .arg("--cmdline")
-            .arg(CMDLINE)
-            .arg("--mem")
-            .arg(config.memory_mib.to_string())
+            .arg("--control")
+            .arg(&control)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        match &config.restore {
+            // The agent and our init are in the image already, and so is the
+            // command line the guest booted with; and its memory is the
+            // image's size.
+            Some(image) => {
+                command.arg("--restore").arg(image);
+            }
+            None => {
+                std::fs::write(&archive, agent_archive(&agent)).map_err(|e| {
+                    AgentError::Script(format!("writing {}: {e}", archive.display()))
+                })?;
+                command
+                    .arg("--initrd-append")
+                    .arg(&archive)
+                    .arg("--cmdline")
+                    .arg(CMDLINE)
+                    .arg("--mem")
+                    .arg(config.memory_mib.to_string());
+            }
+        }
         if let Some(net) = &config.net {
             command.arg("--net").arg(net);
         }
@@ -212,6 +255,7 @@ impl WasmGuest {
             child: Mutex::new(child),
             _console: console,
             socket,
+            control,
             archive,
             log,
             stopped: false,
@@ -294,9 +338,77 @@ impl WasmGuest {
             let _ = child.kill();
             child.wait().map_err(|e| format!("waiting for iu: {e}"))
         };
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_file(&self.archive);
+        self.remove_files();
         status
+    }
+
+    fn remove_files(&self) {
+        for path in [&self.socket, &self.control, &self.archive] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Write the guest's memory to `image` and end the machine: what
+    /// [`WasmGuestConfig::restore`] starts from. Returns what `iu` said it
+    /// wrote. The guest's caches are dropped first, so the image is smaller.
+    ///
+    /// On an error the machine is still running, as it was, unless it had
+    /// already ended.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] when `image` cannot be named to `iu` (it must
+    /// be UTF-8 with no whitespace), `iu` cannot be reached, or it refused:
+    /// the guest did not park within its time, or a device cannot be saved.
+    pub fn save_and_stop(&mut self, image: &Path) -> Result<String> {
+        let named = image
+            .to_str()
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
+            .ok_or_else(|| {
+                AgentError::Script(format!(
+                    "the image path {} must be UTF-8 with no whitespace",
+                    image.display()
+                ))
+            })?;
+        let failed = |what: &str, e: std::io::Error| {
+            AgentError::Script(format!(
+                "{what} {}: {e}; the machine printed: {}",
+                self.control.display(),
+                self.log_text()
+            ))
+        };
+        let mut stream =
+            UnixStream::connect(&self.control).map_err(|e| failed("reaching iu's control", e))?;
+        stream
+            .set_read_timeout(Some(SAVE_WITHIN))
+            .map_err(|e| failed("setting a timeout on", e))?;
+        stream
+            .write_all(format!("snapshot {named} stop drop-caches\n").as_bytes())
+            .map_err(|e| failed("asking for a save on", e))?;
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .map_err(|e| failed("waiting for the save's answer on", e))?;
+        let answer = answer.trim_end();
+        let Some(written) = answer.strip_prefix("OK ") else {
+            return Err(AgentError::Script(if answer.is_empty() {
+                format!(
+                    "iu ended without answering the save; it printed: {}",
+                    self.log_text()
+                )
+            } else {
+                format!("iu refused the save: {answer}")
+            }));
+        };
+        let written = written.to_string();
+        // Saved: iu ends on its own as the guest leaves the save. Whatever
+        // it is doing past the deadline, the image is whole already.
+        let deadline = Instant::now() + END_WITHIN;
+        while self.exit_status().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.end();
+        Ok(written)
     }
 
     /// The last of what the machine's console printed, for an operator.

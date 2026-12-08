@@ -622,6 +622,54 @@ impl AgentVM {
         Ok(())
     }
 
+    /// A wasm machine: write its memory to `image` and stop it, for
+    /// [`crate::wasm_guest::WasmGuestConfig::restore`]. Returns what was
+    /// written. See [`crate::wasm_guest::WasmGuest::save_and_stop`].
+    ///
+    /// # Errors
+    ///
+    /// Not a wasm machine, or not running; or the save failed, and the
+    /// machine runs on as it was.
+    #[cfg(target_os = "linux")]
+    pub async fn save_and_stop(&self, image: &std::path::Path) -> Result<String> {
+        let GuestBackend::Process(proc) = &self.backend else {
+            return Err(AgentError::Script(
+                "saving to an image is for a wasm machine; a microVM suspends".into(),
+            ));
+        };
+        // Taken out, so the lock is not held across the arms below.
+        let taken = proc.guest.lock().take();
+        let mut guest = match taken {
+            Some(HostedGuest::Wasm(guest)) => guest,
+            Some(other) => {
+                *proc.guest.lock() = Some(other);
+                return Err(AgentError::Script(
+                    "a process sandbox has no memory image to save; its files are on disk".into(),
+                ));
+            }
+            None => return Err(AgentError::Script("the machine is not running".into())),
+        };
+        let image = image.to_path_buf();
+        let (guest, saved) = tokio::task::spawn_blocking(move || {
+            let saved = guest.save_and_stop(&image);
+            (guest, saved)
+        })
+        .await
+        .map_err(|e| AgentError::Script(format!("the save's task failed: {e}")))?;
+        match saved {
+            Ok(written) => {
+                *self.started_at.write().await = None;
+                Ok(written)
+            }
+            Err(e) => {
+                if guest.running() {
+                    *proc.guest.lock() = Some(HostedGuest::Wasm(guest));
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Stop the guest's vCPUs and keep its memory resident; the next thing
     /// sent to it resumes it. See [`hv2_core::VM::standby`].
     pub async fn standby(&self) -> Result<()> {

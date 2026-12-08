@@ -5394,8 +5394,8 @@ impl HyperMachineOntology {
             Guardrail {
                 id: "wasm-backend-is-software-isolation".to_string(),
                 severity: GuardrailSeverity::Warning,
-                title: "Wasm-backend sandboxes rest on software isolation and keep nothing \
-                    when stopped"
+                title: "Wasm-backend sandboxes rest on software isolation, and a paused one \
+                    is its whole memory on disk"
                     .to_string(),
                 description: "A node started with `--backend wasm` runs each sandbox as a \
                     wasm machine: unkernel's Linux compiled to WebAssembly, run by \
@@ -5404,15 +5404,22 @@ impl HyperMachineOntology {
                     Wasmtime's validator and Cranelift compiler, not the CPU's \
                     virtualization: a bug in either escapes every sandbox on the node. The \
                     node trusts `iu` and the kernel files it was given. Each machine has one \
-                    vCPU and no disk; its root is in its memory and is gone when it stops. \
+                    vCPU and no disk; its root is in its memory and is gone when it ends \
+                    or is deleted. Pausing it (by request, autoPause at its timeout, or \
+                    idleTimeout) writes that whole memory to an image in the sandbox's \
+                    directory under `--process-dir`, owner-only and unencrypted: its files, \
+                    its processes and whatever they held (environment variables, tokens, \
+                    keys) until it is resumed or deleted. Resuming restores it on this \
+                    node only, at the size it was paused at, with its wall clock set to \
+                    now; its open connections end, its listeners survive. \
                     On a `--network` node its `eth0` is behind its own sandbox gateway, \
                     with the same policy, DNS and decision log as a VM sandbox; it reaches \
                     this node's private networks but not the cluster's. That policy holds \
                     only while the \
                     wasm boundary does: a guest that escaped into `iu` has the daemon's \
-                    uid and can open host sockets directly. Pausing, autoPause, \
-                    idleTimeout, memory snapshots, fork, checkpoints, templates from \
-                    images, 9P volumes and block disks are refused."
+                    uid and can open host sockets directly. Fork, checkpoints, resuming \
+                    at another size, templates from images, 9P volumes and block disks \
+                    are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5421,18 +5428,23 @@ impl HyperMachineOntology {
                     "node_daytona_v2_create_sandbox",
                     "node_exec_in_sandbox",
                     "node_connect_sandbox",
+                    "node_pause_sandbox",
+                    "node_resume_sandbox",
                     "get_sandbox_network_decisions",
                 ]
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
                 condition: "The node runs `--backend wasm` and its sandboxes run code from \
-                    parties who must not reach the host or each other, or keep files that \
-                    must outlive the sandbox."
+                    parties who must not reach the host or each other, keep files that \
+                    must outlive the sandbox, or hold secrets and are paused."
                     .to_string(),
                 mitigation: "Use the microVM backend for mutually untrusted tenants. Read a \
-                    wasm sandbox's results out before it stops. Give the node `iu`, the \
-                    kernels and the agent from paths only its operator can write. Do not \
+                    wasm sandbox's results out before it is deleted. Keep `--process-dir` on \
+                    an encrypted volume only the daemon's uid can read when paused sandboxes \
+                    hold secrets, and delete paused sandboxes that are no longer needed. Give \
+                    the node `iu`, the kernels and the agent from paths only its operator \
+                    can write. Do not \
                     take a wasm sandbox's decision log as proof of what it could not \
                     reach: it records what crossed the gateway, not what an escaped \
                     guest did around it."

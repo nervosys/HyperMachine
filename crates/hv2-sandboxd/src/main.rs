@@ -849,11 +849,10 @@ fn parse_options() -> Result<Options, String> {
                 return Err("--idle-standby-after requires --backend vm".to_string());
             }
             if opts.backend == Backend::Wasm {
-                if opts.idle_pause_after.is_some() || opts.auto_checkpoint_every.is_some() {
+                if opts.auto_checkpoint_every.is_some() {
                     return Err(
-                        "--idle-pause-after and --auto-checkpoint-every are not available with \
-                         --backend wasm: a wasm machine's files are in its memory, and it \
-                         cannot be paused or checkpointed yet"
+                        "--auto-checkpoint-every is not available with --backend wasm: a wasm \
+                         machine pauses, but cannot be checkpointed yet"
                             .to_string(),
                     );
                 }
@@ -2412,6 +2411,7 @@ async fn bring_up(
             sizes.memory_mb,
             state.opts.ready_timeout,
             wasm_network.as_ref().map(|(socket, _)| socket.as_path()),
+            snapshot.filter(|_| is_wasm(state)),
         )
         .await;
         let vm = match started {
@@ -2429,6 +2429,12 @@ async fn bring_up(
         startup_cleanup.network_abort = network
             .as_ref()
             .map(|network| network.bridge.abort_handle());
+        if snapshot.is_some() && is_wasm(state) {
+            if let Err(e) = set_wasm_guest_clock(&vm).await {
+                startup_cleanup.stop().await;
+                return Err(internal(e));
+            }
+        }
         if let Some(network) = &network {
             if let Err(e) =
                 configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
@@ -3603,13 +3609,6 @@ async fn create_sandbox(
         Ok(lifecycle) => lifecycle,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
     };
-    if (lifecycle.pause_on_timeout || lifecycle.idle_pause_secs > 0) && is_wasm(&state) {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "autoPause and idleTimeout are not available with --backend wasm: a wasm machine \
-             cannot be paused yet",
-        );
-    }
     if (lifecycle.pause_on_timeout || lifecycle.idle_pause_secs > 0)
         && state.process.is_none()
         && !state.templates.read().contains_key(&template_id)
@@ -4082,16 +4081,6 @@ async fn pause_sandbox(
             "pausing needs sandboxes restored from a template, and this node boots them".into(),
         ));
     }
-    if is_wasm(state) {
-        // Stopping one keeps nothing: refused, not done at the cost of the
-        // sandbox's files.
-        return Err((
-            StatusCode::NOT_IMPLEMENTED,
-            "pausing is not available with --backend wasm: a wasm machine's files are in its \
-             memory, and saving that memory is not built yet"
-                .into(),
-        ));
-    }
     let live = {
         let mut sandboxes = state.sandboxes.lock();
         match sandboxes.get(sandbox_id) {
@@ -4122,7 +4111,27 @@ async fn pause_sandbox(
     // VM that is stopping.
     forwards::stop(state, sandbox_id);
     state.routes.remove_sandbox(sandbox_id);
-    let snapshot = if let Some(proc_cfg) = &state.process {
+    let snapshot = if let Some(proc_cfg) = state.process.as_ref().filter(|_| is_wasm(state)) {
+        // A wasm machine's files are in its memory: saved, or it is not
+        // paused.
+        match process_backend::save_wasm_machine(proc_cfg, sandbox_id, &live.vm).await {
+            Ok((image, written)) => {
+                tracing::info!("paused wasm machine {sandbox_id}: {written}");
+                image
+            }
+            Err(e) => {
+                // Still running, so put it back as it was.
+                state
+                    .routes
+                    .insert(sandbox_id, ENVD_PORT, live.process_addr);
+                state.sandboxes.lock().insert(sandbox_id.to_string(), live);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("pausing {sandbox_id}: {e}"),
+                ));
+            }
+        }
+    } else if let Some(proc_cfg) = &state.process {
         let dir = process_backend::sandbox_dir(proc_cfg, sandbox_id);
         if let Err(e) = live.vm.stop().await {
             tracing::warn!("stopping process sandbox {sandbox_id} for pause: {e}");
@@ -4260,7 +4269,15 @@ async fn resume_sandbox(
     // of a sandbox it paused may be stale, if another node has resumed it
     // since. Claimed first, then taken from the note or the description.
     let mut claim = None;
-    let mut paused = match &state.store {
+    // Paused here and kept here -- a process or wasm sandbox, one with a
+    // disk, or one whose description could not be written -- has no
+    // description in the store to claim: it resumes from this node's note.
+    let kept_here = state
+        .paused
+        .lock()
+        .get(sandbox_id)
+        .is_some_and(|paused| !paused.record.portable);
+    let mut paused = match state.store.as_ref().filter(|_| !kept_here) {
         Some(store) => {
             let Some((claimed, meta)) = store.claim(sandbox_id, &state.node_id) else {
                 state.paused.lock().remove(sandbox_id);
@@ -4406,6 +4423,15 @@ async fn resume_sandbox(
     // At another size it boots, with what a reboot gives a guest; at its own,
     // its memory is restored and has all of that already.
     let fresh = size != own;
+    if fresh && is_wasm(state) {
+        give_back(paused);
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "a wasm machine resumes at its own size: its files are in its memory, which \
+             cannot be carried to another size, and booting it fresh would lose them"
+                .into(),
+        ));
+    }
     let (env, files) = if fresh {
         (env_vars::kept(sandbox_id), env_vars::kept_files(sandbox_id))
     } else {
@@ -4415,7 +4441,9 @@ async fn resume_sandbox(
         state,
         sandbox_id,
         &template_id,
-        (state.process.is_none() && !fresh).then_some(&paused.snapshot),
+        // A process sandbox's snapshot is its directory, which it starts
+        // over; a wasm machine's is its memory image.
+        ((state.process.is_none() || is_wasm(state)) && !fresh).then_some(&paused.snapshot),
         network,
         &paused.record.volume_mounts,
         paused.record.team_id.as_ref(),
@@ -4436,7 +4464,9 @@ async fn resume_sandbox(
     };
     match (&state.store, &claim) {
         (Some(store), Some(claimed)) => store.finish(sandbox_id, claimed),
-        _ if state.process.is_none() => {
+        // A restored wasm machine maps its image; the mapping outlives the
+        // name.
+        _ if state.process.is_none() || is_wasm(state) => {
             let _ = std::fs::remove_file(&paused.snapshot);
         }
         _ => {}
@@ -4779,7 +4809,8 @@ async fn pause_route(
     body: Option<Json<PauseRequest>>,
 ) -> Response {
     let memory = body.and_then(|Json(b)| b.memory);
-    if state.process.is_some() {
+    // A wasm machine pauses as a VM does: its files are in its memory.
+    if state.process.is_some() && !is_wasm(&state) {
         if memory == Some(true) {
             return api_error(
                 StatusCode::BAD_REQUEST,
@@ -5690,6 +5721,33 @@ fn start_wasm_network(
     _team: Option<&hv2_cluster::ownership::TeamId>,
 ) -> Result<(std::path::PathBuf, LiveNetwork), String> {
     Err("--backend wasm requires Linux".to_string())
+}
+
+/// A restored wasm machine's wall clock is where it was when it was saved:
+/// set to now, before anything in it reads the time.
+async fn set_wasm_guest_clock(vm: &AgentVM) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("the host's clock is before 1970: {e}"))?;
+    let set = vm
+        .exec_in_guest(
+            "/bin/date",
+            &[
+                "-u".to_string(),
+                "-s".to_string(),
+                format!("@{}", now.as_secs()),
+            ],
+            Duration::from_secs(10),
+        )
+        .await
+        .map_err(|e| format!("setting the restored guest's clock: {e}"))?;
+    match set.exit_code {
+        Some(0) => Ok(()),
+        code => Err(format!(
+            "setting the restored guest's clock exited {code:?}: {}",
+            set.stderr
+        )),
+    }
 }
 
 /// Wait for a wasm machine's own DHCP client to configure `eth0` from its
