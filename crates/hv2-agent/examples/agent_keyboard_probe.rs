@@ -5,7 +5,7 @@
 //! CONFIG_INPUT_EVDEV, and the guest-agent initrd). This is a functional gate,
 //! not a benchmark.
 use hv2_agent::{AgentVM, Capability, CapabilitySet};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 const NAME: &str = "HyperMachine agent keyboard";
 const KEY_A: u16 = 30;
@@ -72,119 +72,189 @@ fn events(od: &str) -> Vec<(u16, u16, i32)> {
         .collect()
 }
 
-async fn run() -> Result<(), String> {
-    let kernel = std::env::var("HV2_KERNEL").map_err(|e| e.to_string())?;
-    let initrd = std::env::var("HV2_INITRD").map_err(|e| e.to_string())?;
+async fn build(kernel: &str, initrd: &str, name: &str) -> Result<AgentVM, String> {
     let mut capabilities = CapabilitySet::default();
     capabilities.add(Capability::GuestExec);
     let vm = AgentVM::builder()
-        .name("agent-keyboard-probe")
+        .name(name)
         .cpu_cores(1)
         .memory_gb(1)
         .capabilities(capabilities)
         .boot_linux(
-            &kernel,
-            Some(&initrd),
+            kernel,
+            Some(initrd),
             "console=ttyS0,115200 nokaslr rdinit=/init quiet loglevel=0",
         )
         .build()
         .await
         .map_err(|e| e.to_string())?;
-    let result = async {
-        let hv = vm.vm();
-        hv.attach_vsock_pci(3).await.map_err(|e| e.to_string())?;
-        hv.attach_agent_keyboard_pci()
-            .await
-            .map_err(|e| e.to_string())?;
-        if hv.attach_agent_keyboard_pci().await.is_ok() {
-            return Err("a second agent keyboard was attached".into());
-        }
-        vm.launch().await.map_err(|e| e.to_string())?;
-        vm.ping_guest(Duration::from_secs(30))
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let devices = sh(&vm, "cat /proc/bus/input/devices").await?;
-        let entry = device_entry(&devices)
-            .ok_or_else(|| format!("no agent keyboard among the guest's devices:\n{devices}"))?;
-        for want in ["Bus=0006 Vendor=1af4", "U: Uniq=agent", "EV=100003"] {
-            if !entry.contains(want) {
-                return Err(format!(
-                    "the agent keyboard's entry lacks {want:?}:\n{entry}"
-                ));
-            }
-        }
-        let event = entry
-            .split_whitespace()
-            .find(|w| w.starts_with("event"))
-            .ok_or_else(|| format!("no event handler for the agent keyboard:\n{entry}"))?
-            .to_string();
-        println!("agent keyboard is /dev/input/{event}");
-
-        // Four events of 24 bytes each: A down, SYN, A up, SYN.
-        sh(
-            &vm,
-            &format!(
-                "setsid sh -c 'dd if=/dev/input/{event} of=/tmp/ev bs=24 count=4' \
-                 </dev/null >/dev/null 2>&1 & sleep 0.5; echo reading"
-            ),
-        )
-        .await?;
-
-        // Refused before anything is sent: a button, and one key too many.
-        if hv.send_agent_keys(&[(0x110, true)]).await.is_ok() {
-            return Err("BTN_LEFT was sent on the agent keyboard".into());
-        }
-        if hv.send_agent_keys(&[(KEY_A, true); 64]).await.is_ok() {
-            return Err("64 keys were sent in one call".into());
-        }
-
-        let started = std::time::Instant::now();
-        hv.send_agent_keys(&[(KEY_A, true)])
-            .await
-            .map_err(|e| format!("press: {e}"))?;
-        hv.send_agent_keys(&[(KEY_A, false)])
-            .await
-            .map_err(|e| format!("release: {e}"))?;
-
-        let mut got = Vec::new();
-        for _ in 0..50 {
-            got = events(&sh(&vm, "od -An -tx1 -v /tmp/ev 2>/dev/null || true").await?);
-            if got.len() >= 4 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let want = vec![(EV_KEY, KEY_A, 1), (0, 0, 0), (EV_KEY, KEY_A, 0), (0, 0, 0)];
-        if got != want {
-            return Err(format!("the guest read {got:?}, not {want:?}"));
-        }
-        println!(
-            "the guest read A down and up in {} ms",
-            started.elapsed().as_millis()
-        );
-
-        // Many keys in one call, across the guest's buffers being recycled.
-        for round in 0..20 {
-            let keys: Vec<(u16, bool)> = (0..30)
-                .flat_map(|k| [(16 + k % 10, true), (16 + k % 10, false)])
-                .take(62)
-                .collect();
-            hv.send_agent_keys(&keys)
-                .await
-                .map_err(|e| format!("round {round}: {e}"))?;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Ok(())
+    let hv = vm.vm();
+    hv.attach_vsock_pci(3).await.map_err(|e| e.to_string())?;
+    hv.attach_agent_keyboard_pci()
+        .await
+        .map_err(|e| e.to_string())?;
+    if hv.attach_agent_keyboard_pci().await.is_ok() {
+        return Err("a second agent keyboard was attached".into());
     }
-    .await;
+    Ok(vm)
+}
+
+/// Press and release A and check the guest reads exactly that from `event`:
+/// four events of 24 bytes, A down, SYN, A up, SYN.
+async fn press_a(vm: &AgentVM, event: &str, label: &str) -> Result<(), String> {
+    sh(
+        vm,
+        &format!(
+            "rm -f /tmp/ev; setsid sh -c 'dd if=/dev/input/{event} of=/tmp/ev bs=24 count=4'              </dev/null >/dev/null 2>&1 & sleep 0.5; echo reading"
+        ),
+    )
+    .await?;
+    let hv = vm.vm();
+    let started = std::time::Instant::now();
+    hv.send_agent_keys(&[(KEY_A, true)])
+        .await
+        .map_err(|e| format!("{label} press: {e}"))?;
+    hv.send_agent_keys(&[(KEY_A, false)])
+        .await
+        .map_err(|e| format!("{label} release: {e}"))?;
+
+    let mut got = Vec::new();
+    for _ in 0..50 {
+        got = events(&sh(vm, "od -An -tx1 -v /tmp/ev 2>/dev/null || true").await?);
+        if got.len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let want = vec![(EV_KEY, KEY_A, 1), (0, 0, 0), (EV_KEY, KEY_A, 0), (0, 0, 0)];
+    if got != want {
+        return Err(format!("{label}: the guest read {got:?}, not {want:?}"));
+    }
+    println!(
+        "{label}: the guest read A down and up in {} ms",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+async fn template_checks(vm: &AgentVM, snapshot: &Path) -> Result<String, String> {
+    vm.launch().await.map_err(|e| e.to_string())?;
+    vm.ping_guest(Duration::from_secs(30))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let devices = sh(vm, "cat /proc/bus/input/devices").await?;
+    let entry = device_entry(&devices).ok_or_else(|| {
+        format!(
+            "no agent keyboard among the guest's devices:
+{devices}"
+        )
+    })?;
+    for want in ["Bus=0006 Vendor=1af4", "U: Uniq=agent", "EV=100003"] {
+        if !entry.contains(want) {
+            return Err(format!(
+                "the agent keyboard's entry lacks {want:?}:
+{entry}"
+            ));
+        }
+    }
+    let event = entry
+        .split_whitespace()
+        .find(|w| w.starts_with("event"))
+        .ok_or_else(|| {
+            format!(
+                "no event handler for the agent keyboard:
+{entry}"
+            )
+        })?
+        .to_string();
+    println!("agent keyboard is /dev/input/{event}");
+
+    // Refused before anything is sent: a button, and one key too many.
+    let hv = vm.vm();
+    if hv.send_agent_keys(&[(0x110, true)]).await.is_ok() {
+        return Err("BTN_LEFT was sent on the agent keyboard".into());
+    }
+    if hv.send_agent_keys(&[(KEY_A, true); 64]).await.is_ok() {
+        return Err("64 keys were sent in one call".into());
+    }
+    press_a(vm, &event, "booted").await?;
+
+    // Many keys in one call, across the guest's buffers being recycled.
+    for round in 0..20 {
+        let keys: Vec<(u16, bool)> = (0..30)
+            .flat_map(|k| [(16 + k % 10, true), (16 + k % 10, false)])
+            .take(62)
+            .collect();
+        hv.send_agent_keys(&keys)
+            .await
+            .map_err(|e| format!("round {round}: {e}"))?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    println!("20 rounds of 62 keys sent");
+
+    vm.snapshot_to(snapshot).await.map_err(|e| e.to_string())?;
+    // The template carries on: its keyboard still works after the capture.
+    press_a(vm, &event, "after the snapshot").await?;
+    Ok(event)
+}
+
+async fn with_console<T>(vm: &AgentVM, result: Result<T, String>) -> Result<T, String> {
     if result.is_err() {
         let console = vm.vm().console_output().await;
-        eprintln!("AGENT_KEYBOARD_CONSOLE_BEGIN\n{console}\nAGENT_KEYBOARD_CONSOLE_END");
+        eprintln!(
+            "AGENT_KEYBOARD_CONSOLE_BEGIN
+{console}
+AGENT_KEYBOARD_CONSOLE_END"
+        );
     }
     let stopped = vm.stop().await.map_err(|e| e.to_string());
-    result?;
+    let value = result?;
     stopped?;
-    println!("{{\"agent_keyboard_probe\":true}}");
+    Ok(value)
+}
+
+async fn run() -> Result<(), String> {
+    let kernel = std::env::var("HV2_KERNEL").map_err(|e| e.to_string())?;
+    let initrd = std::env::var("HV2_INITRD").map_err(|e| e.to_string())?;
+    let snapshot =
+        std::env::temp_dir().join(format!("hm-agent-keyboard-{}.snap", std::process::id()));
+    let image = snapshot.with_file_name(format!(
+        "{}.mem",
+        snapshot.file_name().unwrap_or_default().to_string_lossy()
+    ));
+
+    let template = build(&kernel, &initrd, "agent-keyboard-probe").await?;
+    let checked = template_checks(&template, &snapshot).await;
+    let result = match with_console(&template, checked).await {
+        Err(e) => Err(e),
+        // A machine restored from the snapshot picks the keyboard up where
+        // the template left it: same device, same place in the guest's rings.
+        Ok(event) => match build(&kernel, &initrd, "agent-keyboard-restored").await {
+            Err(e) => Err(e),
+            Ok(restored) => {
+                let checked = async {
+                    restored
+                        .launch_from_snapshot(&snapshot)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    restored
+                        .ping_guest(Duration::from_secs(30))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    press_a(&restored, &event, "restored").await
+                }
+                .await;
+                with_console(&restored, checked).await
+            }
+        },
+    };
+    for file in [&snapshot, &image] {
+        if file.exists() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    result?;
+    println!("{{\"agent_keyboard_probe\":true,\"restored\":true}}");
     Ok(())
 }
