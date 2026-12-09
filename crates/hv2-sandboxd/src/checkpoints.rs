@@ -96,7 +96,10 @@ pub(crate) struct Checkpoint {
 pub(crate) type Index = parking_lot::Mutex<HashMap<String, BTreeMap<String, Checkpoint>>>;
 
 fn dir(state: &AppState, sandbox_id: &str) -> std::path::PathBuf {
-    state.suspend_dir.join("checkpoints").join(sandbox_id)
+    match state.process.as_ref().filter(|_| crate::is_wasm(state)) {
+        Some(proc_cfg) => proc_cfg.root_dir.join("checkpoints").join(sandbox_id),
+        None => state.suspend_dir.join("checkpoints").join(sandbox_id),
+    }
 }
 
 /// Remove a sandbox's checkpoints, when it ends.
@@ -159,13 +162,14 @@ enum Refused {
 /// toward [`MAX_PER_SANDBOX`].
 async fn save(state: &Arc<AppState>, sandbox_id: &str, name: &str) -> Result<u64, Refused> {
     let automatic = name == AUTO;
-    if state.process.is_some() {
+    let wasm = crate::is_wasm(state);
+    if state.process.is_some() && !wasm {
         return Err(Refused::Because(
             StatusCode::NOT_IMPLEMENTED,
-            "checkpoints require --backend vm".into(),
+            "checkpoints require --backend vm or --backend wasm".into(),
         ));
     }
-    if state.templates.read().is_empty() {
+    if !wasm && state.templates.read().is_empty() {
         return Err(Refused::Because(
             StatusCode::CONFLICT,
             "checkpoints need sandboxes restored from a template, and this node boots them".into(),
@@ -222,34 +226,68 @@ async fn save(state: &Arc<AppState>, sandbox_id: &str, name: &str) -> Result<u64
 
     let failed = |e: String| Refused::Because(StatusCode::INTERNAL_SERVER_ERROR, e);
     let dir = dir(state, sandbox_id);
-    std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
-    let path = dir.join(format!("{name}.snap"));
+    if wasm {
+        crate::process_backend::make_owner_only_dir(&dir).map_err(failed)?;
+    } else {
+        std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+    }
+    let ext = if wasm { "iusnap" } else { "snap" };
+    let path = dir.join(format!("{name}.{ext}"));
     let writing = if automatic {
-        dir.join(format!("{name}.snap.new"))
+        dir.join(format!("{name}.{ext}.new"))
     } else {
         path.clone()
     };
     let started = std::time::Instant::now();
     let disk_file = dir.join(format!("{name}.disk.img"));
-    // A guest that booted with its disk has memory that is a change against
-    // no template, so it is written whole, as a fork of one is.
-    let whole = whole || (with_disk && crate::disks::cold_booted(state, sandbox_id));
-    let written = if whole || with_disk {
-        vm.checkpoint_with(&writing, whole, || {
-            if with_disk {
-                crate::disks::copy_out(state, sandbox_id, &disk_file).map(Some)
-            } else {
-                Ok(None)
+    let written: Result<Option<crate::disks::DiskCopy>, String> = if wasm {
+        let _ = std::fs::remove_file(&writing);
+        let _ = std::fs::remove_file(crate::process_backend::checkpoint_disk(&writing));
+        match crate::process_backend::save_wasm_image(&vm, &writing, with_disk).await {
+            Ok(_) if with_disk => {
+                let state_for_disk = Arc::clone(state);
+                let id_for_disk = sandbox_id.to_string();
+                let taken = crate::process_backend::checkpoint_disk(&writing);
+                let dest = disk_file.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::disks::adopt_copy(&state_for_disk, &id_for_disk, &taken, &dest)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                .map(Some)
             }
-        })
-        .await
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        }
     } else {
-        vm.checkpoint_to(&writing).await.map(|()| None)
+        // A guest that booted with its disk has memory that is a change against
+        // no template, so it is written whole, as a fork of one is.
+        let whole = whole || (with_disk && crate::disks::cold_booted(state, sandbox_id));
+        if whole || with_disk {
+            vm.checkpoint_with(&writing, whole, || {
+                if with_disk {
+                    crate::disks::copy_out(state, sandbox_id, &disk_file).map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())
+        } else {
+            vm.checkpoint_to(&writing)
+                .await
+                .map(|()| None)
+                .map_err(|e| e.to_string())
+        }
     };
     let disk = match written {
         Ok(disk) => disk,
         Err(e) => {
             let _ = std::fs::remove_file(&writing);
+            if wasm {
+                let _ = std::fs::remove_file(crate::process_backend::checkpoint_disk(&writing));
+            }
             let _ = std::fs::remove_file(&disk_file);
             return Err(failed(format!("checkpointing {sandbox_id}: {e}")));
         }
@@ -516,6 +554,9 @@ pub(crate) async fn restore(
     )
     .await
     {
+        if let Some(claim) = &new_disk {
+            crate::disks::abandon_restore(&state, &claim.serial);
+        }
         return api_error(status, error);
     }
     if let Some(claim) = &new_disk {

@@ -152,9 +152,63 @@ fn refused(status: StatusCode, why: impl std::fmt::Display) -> Refused {
     (status, why.to_string())
 }
 
+/// Cleanup for a temporary wasm checkpoint reader: aborts its blackhole
+/// network listener (if any) and removes its private run directory (along
+/// with any temporary copy of a checkpointed disk). Declared after `vm` in
+/// [`Reader`] so the guest stops before the directory is removed.
+struct ReaderCleanup {
+    net_abort: Option<tokio::task::AbortHandle>,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for ReaderCleanup {
+    fn drop(&mut self) {
+        if let Some(handle) = self.net_abort.take() {
+            handle.abort();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Bind a Unix socket for a wasm checkpoint reader's `--net` device when the
+/// node runs with `--network`, accepting the one link and discarding every
+/// frame so the reader satisfies `iu`'s device layout with zero network egress.
+#[cfg(target_os = "linux")]
+fn blackhole_wasm_network(
+    run_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, tokio::task::AbortHandle), String> {
+    use tokio::io::AsyncReadExt;
+
+    let socket = run_dir.join("net.sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| {
+        format!(
+            "binding checkpoint reader network socket {}: {e}",
+            socket.display()
+        )
+    })?;
+    let handle = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            drop(listener);
+            let mut sink = [0u8; 4096];
+            while stream.read(&mut sink).await.unwrap_or(0) > 0 {}
+        }
+    })
+    .abort_handle();
+    Ok((socket, handle))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn blackhole_wasm_network(
+    _run_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, tokio::task::AbortHandle), String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
 /// A guest restored from a checkpoint, its own programs stopped.
 struct Reader {
     vm: AgentVM,
+    _cleanup: Option<ReaderCleanup>,
     _permit: tokio::sync::SemaphorePermit<'static>,
 }
 
@@ -257,6 +311,13 @@ impl Reader {
 
 /// Restore `sandbox_id`'s checkpoint `name` into a reader.
 async fn open(state: &AppState, sandbox_id: &str, name: &str) -> Result<Reader, Refused> {
+    let wasm = crate::is_wasm(state);
+    if state.process.is_some() && !wasm {
+        return Err(refused(
+            StatusCode::NOT_IMPLEMENTED,
+            "checkpoints require --backend vm or --backend wasm",
+        ));
+    }
     let Some(checkpoint) = state
         .checkpoints
         .lock()
@@ -294,36 +355,112 @@ async fn open(state: &AppState, sandbox_id: &str, name: &str) -> Result<Reader, 
             "checkpoint readers unavailable",
         )
     })?;
-    // The size it was taken at, which the sandbox may no longer be.
-    let opts = checkpoint.sizes.applied(&state.opts);
-    let initrd = state
-        .initrds
-        .read()
-        .get(&record.template_id)
-        .cloned()
-        .unwrap_or_else(|| state.opts.initrd.clone());
-    // The devices it was taken with, so it restores; the network device is
-    // left with nothing behind it.
-    let (vm, _nic) = new_vm(
-        &opts,
-        Some(&initrd),
-        &format!("{sandbox_id}-checkpoint-reader"),
-        TEMPLATE_CID,
-        state.opts.network.then_some(TEMPLATE_MAC),
-        None,
-    )
-    .await
-    .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let reader = Reader {
-        vm,
-        _permit: permit,
+    let reader = if let Some(proc_cfg) = state.process.as_ref().filter(|_| wasm) {
+        let kernel = state
+            .initrds
+            .read()
+            .get(&record.template_id)
+            .cloned()
+            .ok_or_else(|| {
+                refused(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("template {:?} not found", record.template_id),
+                )
+            })?;
+        let run_dir = crate::process_backend::next_wasm_run_dir(proc_cfg);
+        crate::process_backend::make_owner_only_dir(&run_dir)
+            .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut cleanup = ReaderCleanup {
+            net_abort: None,
+            dir: run_dir.clone(),
+        };
+        let net_sock = if state.opts.network {
+            let (sock, abort) = blackhole_wasm_network(&run_dir)
+                .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            cleanup.net_abort = Some(abort);
+            Some(sock)
+        } else {
+            None
+        };
+        // Give the reader a scratch copy of any checkpointed disk so ext4
+        // mount/replay or atime updates never touch the stored checkpoint disk.
+        let tmp_disk = match &checkpoint.disk {
+            Some(copy) => {
+                let src = copy.file.clone();
+                let dest = run_dir.join("disk.img");
+                let dest_for_copy = dest.clone();
+                tokio::task::spawn_blocking(move || crate::disks::copy_image(&src, &dest_for_copy))
+                    .await
+                    .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                    .map_err(|e| {
+                        refused(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("copying the checkpoint's disk for reading: {e}"),
+                        )
+                    })?;
+                Some(dest)
+            }
+            None => None,
+        };
+        let vm = crate::process_backend::start_sandbox(
+            proc_cfg,
+            &format!("{sandbox_id}-checkpoint-reader"),
+            std::path::Path::new(&kernel),
+            checkpoint.sizes.cpus,
+            checkpoint.sizes.memory_mb,
+            state.opts.ready_timeout,
+            net_sock.as_deref(),
+            Some(&checkpoint.path),
+            tmp_disk.as_deref(),
+            Some(&run_dir),
+        )
+        .await
+        .map_err(|e| {
+            refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("opening checkpoint {name:?}: {e}"),
+            )
+        })?;
+        Reader {
+            vm,
+            _cleanup: Some(cleanup),
+            _permit: permit,
+        }
+    } else {
+        // The size it was taken at, which the sandbox may no longer be.
+        let opts = checkpoint.sizes.applied(&state.opts);
+        let initrd = state
+            .initrds
+            .read()
+            .get(&record.template_id)
+            .cloned()
+            .unwrap_or_else(|| state.opts.initrd.clone());
+        // The devices it was taken with, so it restores; the network device is
+        // left with nothing behind it.
+        let (vm, _nic) = new_vm(
+            &opts,
+            Some(&initrd),
+            &format!("{sandbox_id}-checkpoint-reader"),
+            TEMPLATE_CID,
+            state.opts.network.then_some(TEMPLATE_MAC),
+            None,
+        )
+        .await
+        .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Reader {
+            vm,
+            _cleanup: None,
+            _permit: permit,
+        }
     };
     let ready = async {
-        reader
-            .vm
-            .launch_from_snapshot(&checkpoint.path)
-            .await
-            .map_err(|e| format!("restoring it: {e}"))?;
+        if !wasm {
+            reader
+                .vm
+                .launch_from_snapshot(&checkpoint.path)
+                .await
+                .map_err(|e| format!("restoring it: {e}"))?;
+        }
         reader
             .vm
             .after_restore(state.opts.ready_timeout)

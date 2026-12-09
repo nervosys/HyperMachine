@@ -35,6 +35,11 @@ hm sandbox vm checkpoint save|list|restore|delete $SBX [NAME]
   size**, whatever the sandbox has been resized to since; the sandbox's
   record says so afterwards. Making one a template is still refused.
 - Kept on the node that took them.
+- **On `--backend wasm`**, checkpoints and outside checkpoint file reading
+  work through the same routes: each checkpoint writes the wasm machine's
+  full memory to an owner-only `.iusnap` image under
+  `--process-dir/checkpoints/<sandboxID>/` (and copies any attached disk with
+  `iu`'s `copy-disks`). See [the wasm backend guide](WASM_BACKEND.md#checkpoints).
 
 ## Reading one from outside
 

@@ -5394,8 +5394,8 @@ impl HyperMachineOntology {
             Guardrail {
                 id: "wasm-backend-is-software-isolation".to_string(),
                 severity: GuardrailSeverity::Warning,
-                title: "Wasm-backend sandboxes rest on software isolation, and a paused one \
-                    is its whole memory on disk"
+                title: "Wasm-backend sandboxes rest on software isolation, and saved ones are \
+                    their whole memory on disk"
                     .to_string(),
                 description: "A node started with `--backend wasm` runs each sandbox as a \
                     wasm machine: unkernel's Linux compiled to WebAssembly, run by \
@@ -5404,24 +5404,26 @@ impl HyperMachineOntology {
                     Wasmtime's validator and Cranelift compiler, not the CPU's \
                     virtualization: a bug in either escapes every sandbox on the node. The \
                     node trusts `iu` and the kernel files it was given. Each machine has one \
-                    vCPU and no disk; its root is in its memory and is gone when it ends \
-                    or is deleted. Pausing it (by request, autoPause at its timeout, or \
-                    idleTimeout) writes that whole memory to an image in the sandbox's \
-                    directory under `--process-dir`, owner-only and unencrypted: its files, \
-                    its processes and whatever they held (environment variables, tokens, \
-                    keys) until it is resumed or deleted. Resuming restores it on this \
-                    node only, at the size it was paused at, with its clock set and its \
-                    RNG reseeded; its open connections end, its listeners survive. A fork \
-                    is the running source saved to such an image, briefly, and every fork \
-                    started from it carries everything that was in the source's memory. \
-                    On a `--network` node its `eth0` is behind its own sandbox gateway, \
-                    with the same policy, DNS and decision log as a VM sandbox; it reaches \
-                    this node's private networks but not the cluster's. That policy holds \
-                    only while the \
-                    wasm boundary does: a guest that escaped into `iu` has the daemon's \
-                    uid and can open host sockets directly. Checkpoints, resuming or \
-                    forking at another size, templates from images, 9P volumes and block \
-                    disks are refused."
+                    vCPU; its root is in its memory and is gone when it ends or is deleted, \
+                    with optional writable ext4 block disks attached via `diskMount` \
+                    (`/dev/wda`). Pausing it (by request, autoPause at its timeout, or \
+                    idleTimeout), taking a named or automatic checkpoint, taking a named \
+                    snapshot, or forking writes that whole memory to an owner-only, \
+                    unencrypted `.iusnap` image under `--process-dir`: its files, its \
+                    processes and whatever they held (environment variables, tokens, keys) \
+                    until resumed, deleted, or the sandbox ends. Resuming, restoring \
+                    checkpoints, and starting from named snapshots stay local to this node \
+                    (wasm snapshots are never published to a VM `--snapshot-store`), at the \
+                    saved size, with clock set and RNG reseeded; open connections end, \
+                    listeners survive. Reading checkpoint files restores the checkpoint into \
+                    a temporary wasm machine with zero network egress and a scratch copy of \
+                    any checkpointed disk. On a `--network` node its `eth0` is behind its \
+                    own sandbox gateway, with the same policy, DNS and decision log as a VM \
+                    sandbox; it reaches this node's private networks but not the cluster's. \
+                    That policy holds only while the wasm boundary does: a guest that \
+                    escaped into `iu` has the daemon's uid and can open host sockets \
+                    directly. Standby, resuming or forking at another size, templates from \
+                    images, Dockerfile builds, machines, and 9P volumes are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5433,6 +5435,12 @@ impl HyperMachineOntology {
                     "node_pause_sandbox",
                     "node_resume_sandbox",
                     "node_fork_sandbox",
+                    "node_create_sandbox_checkpoint",
+                    "node_restore_sandbox_checkpoint",
+                    "node_list_sandbox_checkpoint_files",
+                    "node_read_sandbox_checkpoint_file",
+                    "node_archive_sandbox_checkpoint_directory",
+                    "node_snapshot_sandbox",
                     "get_sandbox_network_decisions",
                 ]
                 .into_iter()
@@ -5440,17 +5448,18 @@ impl HyperMachineOntology {
                 .collect(),
                 condition: "The node runs `--backend wasm` and its sandboxes run code from \
                     parties who must not reach the host or each other, keep files that \
-                    must outlive the sandbox, or hold secrets and are paused."
+                    must outlive the sandbox without a disk, or hold secrets and are paused, \
+                    checkpointed, or snapshotted."
                     .to_string(),
                 mitigation: "Use the microVM backend for mutually untrusted tenants. Read a \
-                    wasm sandbox's results out before it is deleted. Keep `--process-dir` on \
-                    an encrypted volume only the daemon's uid can read when paused sandboxes \
-                    hold secrets, and delete paused sandboxes that are no longer needed. Give \
-                    the node `iu`, the kernels and the agent from paths only its operator \
-                    can write. Do not \
-                    take a wasm sandbox's decision log as proof of what it could not \
-                    reach: it records what crossed the gateway, not what an escaped \
-                    guest did around it."
+                    wasm sandbox's results out (or write them to a disk) before it is \
+                    deleted. Keep `--process-dir` on an encrypted volume only the daemon's \
+                    uid can read when paused sandboxes, checkpoints, or snapshots hold \
+                    secrets, and delete ones that are no longer needed. Give the node `iu`, \
+                    the kernels and the agent from paths only its operator can write. Do \
+                    not take a wasm sandbox's decision log as proof of what it could not \
+                    reach: it records what crossed the gateway, not what an escaped guest \
+                    did around it."
                     .to_string(),
                 reference: "docs/WASM_BACKEND.md#the-boundary".to_string(),
             },
