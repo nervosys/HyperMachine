@@ -1231,6 +1231,10 @@ struct AppState {
     templates: parking_lot::RwLock<BTreeMap<String, Arc<Template>>>,
     /// Every template this node offers, and its initramfs -- `base` always.
     initrds: parking_lot::RwLock<BTreeMap<String, String>>,
+    /// Extra `newc` cpio rootfs archives for OCI-built `--backend wasm`
+    /// templates, keyed by template name (used on cold boot or sized-template
+    /// builds; restores map `template.iusnap` directly).
+    wasm_initrds: parking_lot::RwLock<BTreeMap<String, std::path::PathBuf>>,
     /// Templates being built, or whose build failed, by name.
     builds: Mutex<BTreeMap<String, TemplateBuild>>,
     /// Guest ports reached through the proxy, by sandbox and port.
@@ -2478,6 +2482,9 @@ async fn bring_up(
                 }
                 None => None,
             };
+            let wasm_initrd_extra = is_wasm(state)
+                .then(|| state.wasm_initrds.read().get(template_id).cloned())
+                .flatten();
             let started = process_backend::start_sandbox(
                 proc_cfg,
                 sandbox_id,
@@ -2489,6 +2496,7 @@ async fn bring_up(
                 snapshot.filter(|_| is_wasm(state)),
                 disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
                 wasm_run_dir.as_deref(),
+                wasm_initrd_extra.as_deref(),
             )
             .await;
             let vm = match started {
@@ -6060,36 +6068,63 @@ fn start_wasm_template_network(
 }
 
 /// Wait for a wasm machine's own DHCP client to configure `eth0` from its
-/// gateway, and give the guest the gateway's CA when it intercepts. The
-/// guest's init starts the client at boot; its agent can answer first.
+/// gateway, and give the guest the gateway's CA when it intercepts. Uses
+/// `/proc/net/route` and guest-agent file operations rather than `/bin/sh` so
+/// shell-free / distroless OCI images work on `--network` nodes too.
 async fn configure_wasm_guest_network(vm: &AgentVM, ca: Option<&str>) -> Result<(), String> {
-    let mut script = String::from(
-        "i=0; until ip -4 addr show eth0 2>/dev/null | grep -q 'inet '; do \
-         i=$((i+1)); [ $i -ge 100 ] && exit 3; sleep 0.1; done",
-    );
-    if let Some(ca) = ca {
-        script.push_str(&format!(
-            " && mkdir -p /etc/ssl/certs && printf '%s' '{ca}' >> /etc/ssl/certs/ca-certificates.crt"
-        ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(bytes) = vm
+            .read_file_in_guest("/proc/net/route", 64 * 1024, Duration::from_secs(5))
+            .await
+        {
+            let text = String::from_utf8_lossy(&bytes);
+            if text
+                .lines()
+                .skip(1)
+                .any(|line| line.starts_with("eth0\t") || line.starts_with("eth0 "))
+            {
+                break;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(
+                "the guest's eth0 had no address from its gateway's DHCP within 10 s".to_string(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let setup = vm
-        .exec_in_guest(
-            "/bin/sh",
-            &["-c".to_string(), script],
-            Duration::from_secs(20),
+    if let Some(ca) = ca {
+        let _ = vm
+            .make_dir_in_guest(
+                "/etc/ssl/certs",
+                true,
+                None,
+                Some(0o755),
+                Duration::from_secs(10),
+            )
+            .await;
+        let mut bundle = vm
+            .read_file_in_guest(
+                "/etc/ssl/certs/ca-certificates.crt",
+                8 << 20,
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap_or_default();
+        if !bundle.is_empty() && !bundle.ends_with(b"\n") {
+            bundle.push(b'\n');
+        }
+        bundle.extend_from_slice(ca.as_bytes());
+        vm.write_file_in_guest(
+            "/etc/ssl/certs/ca-certificates.crt",
+            bundle,
+            Duration::from_secs(10),
         )
         .await
-        .map_err(|e| format!("configuring the guest's network: {e}"))?;
-    match setup.exit_code {
-        Some(0) => Ok(()),
-        Some(3) => {
-            Err("the guest's eth0 had no address from its gateway's DHCP within 10 s".to_string())
-        }
-        code => Err(format!(
-            "configuring the guest's network exited {code:?}: {}",
-            setup.stderr
-        )),
+        .map_err(|e| format!("installing gateway CA in wasm guest: {e}"))?;
     }
+    Ok(())
 }
 
 /// Tries this node's own [`local_network::LocalNetwork`] first and falls
@@ -6423,6 +6458,12 @@ async fn build_template_route(
         return api_error(StatusCode::CONFLICT, format!("template {name} exists"));
     }
     let sizes = match Sizes::requested(req.cpu_count, req.memory_mb, Sizes::of(&state.opts)) {
+        Ok(sizes) if is_wasm(&state) && sizes.cpus != 1 => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+            );
+        }
         Ok(sizes) => sizes,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
     };
@@ -6581,12 +6622,64 @@ async fn build_from_image(
     credentials: Option<oci::Credentials>,
     sizes: Sizes,
 ) -> Result<(), String> {
-    if is_wasm(state) {
-        return Err(
-            "templates from images are not available with --backend wasm: a wasm machine has \
-             no disk yet; its templates are kernels named by --template NAME=KERNEL.wasm"
-                .into(),
-        );
+    if let Some(proc_cfg) = state.process.as_ref().filter(|_| is_wasm(state)) {
+        if sizes.cpus != 1 {
+            return Err("a wasm machine has one vCPU".into());
+        }
+        let pulled = oci::pull_for(
+            &oci::Policy::new(
+                state.opts.allow_private_registries,
+                state.opts.registry_allow.clone(),
+            ),
+            image,
+            credentials,
+            "arm64",
+        )
+        .await?;
+        let digest = pulled.digest.clone();
+        let tag = image_file_tag(&digest);
+        let agent_path = proc_cfg.agent.clone();
+        let cpio = tokio::task::spawn_blocking(move || {
+            let agent = std::fs::read(&agent_path)
+                .map_err(|e| format!("reading guest agent {}: {e}", agent_path.display()))?;
+            initramfs::build_wasm_rootfs(&pulled, &agent)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let images = proc_cfg.root_dir.join("images");
+        process_backend::make_owner_only_dir(&images)?;
+        let file = images.join(format!("{name}-{tag}.cpio"));
+        let scratch = images.join(format!(".{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&scratch, &cpio).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        std::fs::rename(&scratch, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+
+        let kernel = state
+            .initrds
+            .read()
+            .get("base")
+            .cloned()
+            .ok_or_else(|| "base wasm kernel is not configured".to_string())?;
+        if !state.opts.no_template {
+            let for_this = sizes.applied(&state.opts);
+            let wasm_name = format!(
+                "{}-{}",
+                name.replace(['@', '/', ':'], "-"),
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
+            let built =
+                build_wasm_template(proc_cfg, &for_this, &wasm_name, &kernel, Some(&file)).await?;
+            state
+                .templates
+                .write()
+                .insert(name.to_string(), Arc::new(built));
+        }
+        sized::forget(state, name);
+        state.sizes.write().insert(name.to_string(), sizes);
+        state.wasm_initrds.write().insert(name.to_string(), file);
+        state.initrds.write().insert(name.to_string(), kernel);
+        advertise_templates(state);
+        return Ok(());
     }
     if let Some(proc_cfg) = &state.process {
         let pulled = oci::pull(
@@ -7190,6 +7283,7 @@ async fn build_wasm_template(
     opts: &Options,
     name: &str,
     kernel: &str,
+    initrd_extra: Option<&std::path::Path>,
 ) -> Result<Template, String> {
     let dir = proc_cfg
         .root_dir
@@ -7222,6 +7316,7 @@ async fn build_wasm_template(
         None,
         None,
         Some(&run_dir),
+        initrd_extra,
     )
     .await
     {
@@ -7959,7 +8054,7 @@ async fn main() -> std::process::ExitCode {
     if opts.backend == Backend::Wasm && !opts.no_template {
         if let Some(proc_cfg) = &process {
             for (name, kernel) in &initrds {
-                match build_wasm_template(proc_cfg, &opts, name, kernel).await {
+                match build_wasm_template(proc_cfg, &opts, name, kernel, None).await {
                     Ok(template) => {
                         templates.insert(name.clone(), Arc::new(template));
                     }
@@ -8170,6 +8265,7 @@ async fn main() -> std::process::ExitCode {
         cold_boot_slots,
         templates: parking_lot::RwLock::new(templates),
         initrds: parking_lot::RwLock::new(initrds),
+        wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
         builds: Mutex::new(BTreeMap::new()),
         sizes: parking_lot::RwLock::new(BTreeMap::new()),
         sized: sized::SizedTemplates::default(),

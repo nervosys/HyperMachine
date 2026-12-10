@@ -120,6 +120,14 @@ pub struct WasmGuestConfig {
     /// [`WasmGuest::save_and_stop`], or the copy [`save`] made beside the
     /// image ([`disk_copy`]).
     pub disks: Vec<PathBuf>,
+    /// Prebuilt `newc` cpio archive appended to the guest's initrd on cold
+    /// boot (for example, an OCI rootfs archive holding `/hv2/oci-init` and
+    /// `/hv2/root/...`). When set, [`WasmGuest::start`] passes it directly to
+    /// `iu --initrd-append` instead of synthesizing [`agent_archive`].
+    pub initrd_extra: Option<PathBuf>,
+    /// Optional kernel command line override on cold boot (defaults to
+    /// [`CMDLINE`]).
+    pub cmdline: Option<String>,
 }
 
 /// Where [`save`] with `copy_disks` puts the copy of disk `index`: beside
@@ -150,6 +158,8 @@ impl WasmGuestConfig {
             net: None,
             restore: None,
             disks: Vec::new(),
+            initrd_extra: None,
+            cmdline: None,
         }
     }
 }
@@ -309,7 +319,14 @@ impl WasmGuest {
         ]
         .into_iter()
         .chain(config.restore.as_ref().map(|image| ("the image", image)))
-        {
+        .chain(
+            config
+                .restore
+                .is_none()
+                .then_some(config.initrd_extra.as_ref())
+                .flatten()
+                .map(|extra| ("the rootfs archive", extra)),
+        ) {
             if !path.is_file() {
                 return Err(AgentError::Script(format!(
                     "{what} {} does not exist or is not a file",
@@ -317,9 +334,13 @@ impl WasmGuest {
                 )));
             }
         }
-        let agent = std::fs::read(&config.agent).map_err(|e| {
-            AgentError::Script(format!("reading the agent {}: {e}", config.agent.display()))
-        })?;
+        let agent = if config.restore.is_none() && config.initrd_extra.is_none() {
+            Some(std::fs::read(&config.agent).map_err(|e| {
+                AgentError::Script(format!("reading the agent {}: {e}", config.agent.display()))
+            })?)
+        } else {
+            None
+        };
 
         make_private_dir(&config.run_dir)?;
         let socket = config.run_dir.join(SOCKET_NAME);
@@ -355,14 +376,21 @@ impl WasmGuest {
                 command.arg("--restore").arg(image);
             }
             None => {
-                std::fs::write(&archive, agent_archive(&agent)).map_err(|e| {
-                    AgentError::Script(format!("writing {}: {e}", archive.display()))
-                })?;
+                let append_path = match &config.initrd_extra {
+                    Some(extra) => extra.as_path(),
+                    None => {
+                        let agent = agent.as_deref().unwrap_or_default();
+                        std::fs::write(&archive, agent_archive(agent)).map_err(|e| {
+                            AgentError::Script(format!("writing {}: {e}", archive.display()))
+                        })?;
+                        archive.as_path()
+                    }
+                };
                 command
                     .arg("--initrd-append")
-                    .arg(&archive)
+                    .arg(append_path)
                     .arg("--cmdline")
-                    .arg(CMDLINE)
+                    .arg(config.cmdline.as_deref().unwrap_or(CMDLINE))
                     .arg("--mem")
                     .arg(config.memory_mib.to_string());
             }
@@ -377,7 +405,7 @@ impl WasmGuest {
             command.env("IU_CACHE", dir);
         }
         let mut child = command.spawn().map_err(|e| {
-            if config.restore.is_none() {
+            if config.restore.is_none() && config.initrd_extra.is_none() {
                 let _ = std::fs::remove_file(&archive);
             }
             AgentError::Script(format!("starting {}: {e}", config.iu.display()))

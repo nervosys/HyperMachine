@@ -40,6 +40,157 @@ const S_IFDIR: u32 = 0o040_000;
 const S_IFREG: u32 = 0o100_000;
 const S_IFLNK: u32 = 0o120_000;
 
+/// Kernel command line for booting an OCI image archive built by
+/// [`build_wasm_rootfs`] inside `unkernel.wasm`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WASM_OCI_CMDLINE: &str = "console=hvc0 rdinit=/hv2/oci-init";
+
+/// Init script run by `unkernel.wasm` before pivoting into `/hv2/root`:
+/// mounts kernel filesystems, configures loopback and DHCP on `eth0` (using
+/// unkernel's bundled busybox so even distroless/shell-free OCI images get a
+/// working network and `/etc/resolv.conf`), pivots root into `/hv2/root` so
+/// `/` holds exclusively the OCI image's files, detaches the old initramfs,
+/// and execs `/hv2/agentd` as PID 1.
+const WASM_OCI_INIT: &str = "#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mkdir -p /dev/pts /run
+/bin/busybox mount -t devpts devpts /dev/pts
+/bin/busybox mount -t tmpfs -o mode=755 tmpfs /run
+/bin/busybox ip link set lo up 2>/dev/null || true
+if [ -e /sys/class/net/eth0 ]; then
+\t/bin/busybox ip link set eth0 up 2>/dev/null || true
+\t/bin/busybox ln -sf / /run/kw-lower
+\t/bin/busybox udhcpc -i eth0 -s /usr/lib/kw/udhcpc -q -n -t 5 -T 1 >/dev/null 2>&1 || true
+\tif [ -s /etc/resolv.conf ]; then
+\t\t/bin/busybox mkdir -p /hv2/root/etc
+\t\t/bin/busybox cp /etc/resolv.conf /hv2/root/etc/resolv.conf 2>/dev/null || true
+\tfi
+fi
+/bin/busybox mkdir -p /hv2/root/dev /hv2/root/proc /hv2/root/sys /hv2/root/tmp /hv2/root/run
+/bin/busybox mount --bind /hv2/root /hv2/root
+for m in dev proc sys run; do
+\t/bin/busybox mount --move /$m /hv2/root/$m
+done
+/bin/busybox mount -t tmpfs -o mode=1777 tmpfs /hv2/root/tmp
+/bin/busybox mkdir -p /hv2/root/run/.oldroot
+cd /hv2/root || exit 1
+/bin/busybox pivot_root . run/.oldroot || exit 1
+/run/.oldroot/bin/busybox umount -l /run/.oldroot 2>/dev/null || true
+exec /hv2/agentd
+";
+
+/// Build an uncompressed `newc` cpio archive for `iu --initrd-append` from a
+/// pulled `linux/arm64` OCI [`Image`] and the aarch64 `hv2-guest-agentd`
+/// binary.
+///
+/// The OCI filesystem is placed under `hv2/root/` with `/hv2/oci-init`
+/// pivoting into it and execing `/hv2/agentd` as PID 1, so `/` inside the
+/// running guest contains exclusively the OCI image (with zero files from
+/// `unkernel.wasm`'s bundled initrd) and works even for shell-free/distroless
+/// images. No `--guest-kit` is required.
+pub fn build_wasm_rootfs(image: &Image, agent: &[u8]) -> Result<Vec<u8>, String> {
+    let mut inner = through_links(&image.entries);
+    for dir in ["dev", "proc", "sys", "tmp", "etc", "root", "run", "hv2"] {
+        inner
+            .entry(dir.to_string())
+            .or_insert(Entry::Dir { mode: 0o755 });
+    }
+    // Docker's per-container files, which init and the gateway supply.
+    for gone in ["etc/resolv.conf", "etc/hostname", "etc/hosts", ".dockerenv"] {
+        inner.remove(gone);
+    }
+    inner.insert(
+        resolved(&inner, "etc/hosts"),
+        Entry::File {
+            mode: 0o644,
+            data: b"127.0.0.1 localhost\n::1 localhost\n".to_vec(),
+        },
+    );
+    inner.insert(
+        "hv2/agentd".to_string(),
+        Entry::File {
+            mode: 0o755,
+            data: agent.to_vec(),
+        },
+    );
+
+    // Preserve OCI ENV, WORKDIR, and USER via `/etc/hv2/defaults.json` so
+    // `hv2-guest-agentd` applies them to every command without needing a shell.
+    let mut env: BTreeMap<String, String> = image
+        .env
+        .iter()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(k, _)| !k.is_empty() && !k.contains('\0'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    env.entry("PATH".to_string()).or_insert_with(|| {
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
+    });
+    let defaults = hv2_guest_agent::TemplateDefaults {
+        cwd: image.workdir.clone(),
+        user: image.user.clone(),
+        env,
+    };
+    let defaults_bytes =
+        serde_json::to_vec(&defaults).map_err(|e| format!("encoding image defaults: {e}"))?;
+    inner.insert(
+        resolved(&inner, "etc/hv2/defaults.json"),
+        Entry::File {
+            mode: 0o644,
+            data: defaults_bytes,
+        },
+    );
+    let launch =
+        serde_json::json!({"entrypoint": image.entrypoint, "cmd": image.cmd, "user": image.user});
+    inner.insert(
+        resolved(&inner, "etc/hv2/image.json"),
+        Entry::File {
+            mode: 0o644,
+            data: launch.to_string().into_bytes(),
+        },
+    );
+
+    let mut entries = BTreeMap::new();
+    entries.insert("hv2".to_string(), Entry::Dir { mode: 0o755 });
+    entries.insert("hv2/root".to_string(), Entry::Dir { mode: 0o755 });
+    entries.insert(
+        "hv2/oci-init".to_string(),
+        Entry::File {
+            mode: 0o755,
+            data: WASM_OCI_INIT.as_bytes().to_vec(),
+        },
+    );
+    for (path, entry) in inner {
+        let prefixed = format!("hv2/root/{path}");
+        let entry = match entry {
+            Entry::Link { target } => Entry::Link {
+                target: format!("hv2/root/{target}"),
+            },
+            other => other,
+        };
+        entries.insert(prefixed, entry);
+    }
+    let parents: Vec<String> = entries
+        .keys()
+        .flat_map(|path| {
+            let mut dirs = Vec::new();
+            let mut at = path.as_str();
+            while let Some((dir, _)) = at.rsplit_once('/') {
+                dirs.push(dir.to_string());
+                at = dir;
+            }
+            dirs
+        })
+        .collect();
+    for dir in parents {
+        entries.entry(dir).or_insert(Entry::Dir { mode: 0o755 });
+    }
+    write_uncompressed(&entries)
+}
+
 /// The image's filesystem with the kit on top, as a gzipped `newc` cpio.
 pub fn build(image: &Image, kit: &GuestKit) -> Result<Vec<u8>, String> {
     // Every path through the guest's own symlinks, so no entry of the archive
@@ -226,6 +377,18 @@ fn link_root<'a>(entries: &'a BTreeMap<String, Entry>, mut target: &'a str) -> O
 }
 
 fn write(entries: &BTreeMap<String, Entry>) -> Result<Vec<u8>, String> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    write_to(entries, &mut gz)?;
+    gz.finish().map_err(|e| e.to_string())
+}
+
+fn write_uncompressed(entries: &BTreeMap<String, Entry>) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    write_to(entries, &mut out)?;
+    Ok(out)
+}
+
+fn write_to(entries: &BTreeMap<String, Entry>, out: &mut impl Write) -> Result<(), String> {
     // Hard links, grouped by the file they share. In an initramfs the
     // kernel keeps the data of the *first* entry of an inode it meets and
     // links every later one to it, discarding their data -- so the group's
@@ -250,7 +413,6 @@ fn write(entries: &BTreeMap<String, Entry>) -> Result<Vec<u8>, String> {
     }
     let mut ino_of: BTreeMap<&str, u32> = BTreeMap::new();
     let mut next_ino = 1u32;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
     for (path, entry) in entries {
         let mut nlink = 1;
         let mut ino = next_ino;
@@ -281,10 +443,9 @@ fn write(entries: &BTreeMap<String, Entry>) -> Result<Vec<u8>, String> {
         if ino == next_ino {
             next_ino += 1;
         }
-        record(&mut gz, ino, mode, nlink, path, data).map_err(|e| e.to_string())?;
+        record(out, ino, mode, nlink, path, data).map_err(|e| e.to_string())?;
     }
-    record(&mut gz, 0, 0, 1, "TRAILER!!!", &[]).map_err(|e| e.to_string())?;
-    gz.finish().map_err(|e| e.to_string())
+    record(out, 0, 0, 1, "TRAILER!!!", &[]).map_err(|e| e.to_string())
 }
 
 /// One `newc` record: the 110-byte header, the NUL-terminated name padded
@@ -542,5 +703,87 @@ mod tests {
             !seen.iter().any(|s| s.0 == "bin/dangling"),
             "a link to nothing is dropped"
         );
+    }
+
+    #[test]
+    fn wasm_oci_rootfs_prefixes_entries_hardlinks_defaults_and_init() {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "bin/busybox".to_string(),
+            Entry::File {
+                mode: 0o755,
+                data: b"ELF-bb".to_vec(),
+            },
+        );
+        entries.insert(
+            "bin/sh".to_string(),
+            Entry::Link {
+                target: "bin/busybox".to_string(),
+            },
+        );
+        entries.insert(
+            "etc/resolv.conf".to_string(),
+            Entry::File {
+                mode: 0o644,
+                data: b"stale".to_vec(),
+            },
+        );
+        let image = Image {
+            entries,
+            env: vec!["APP_ENV=wasm-oci".to_string()],
+            entrypoint: vec!["/bin/sh".to_string()],
+            cmd: vec!["-c".to_string(), "id".to_string()],
+            workdir: Some("/app".to_string()),
+            user: Some("1000".to_string()),
+            digest: "sha256:abc".to_string(),
+        };
+        let raw = build_wasm_rootfs(&image, b"ELF-agent").unwrap();
+        let mut at = 0;
+        let mut names = BTreeMap::new();
+        let mut inos = BTreeMap::new();
+        loop {
+            let field = |i: usize| {
+                usize::from_str_radix(
+                    std::str::from_utf8(&raw[at + 6 + 8 * i..at + 14 + 8 * i]).unwrap(),
+                    16,
+                )
+                .unwrap()
+            };
+            let (ino, size, name_len) = (field(0), field(6), field(11));
+            let name = std::str::from_utf8(&raw[at + 110..at + 110 + name_len - 1])
+                .unwrap()
+                .to_string();
+            let data_at = (at + 110 + name_len + 3) & !3;
+            let data = raw[data_at..data_at + size].to_vec();
+            at = (data_at + size + 3) & !3;
+            if name == "TRAILER!!!" {
+                break;
+            }
+            inos.insert(name.clone(), ino);
+            names.insert(name, data);
+        }
+        assert!(names.contains_key("hv2/oci-init"));
+        assert_eq!(
+            names.get("hv2/root/hv2/agentd").map(Vec::as_slice),
+            Some(b"ELF-agent".as_slice())
+        );
+        assert!(
+            !names.contains_key("hv2/root/etc/resolv.conf"),
+            "container resolv.conf must be stripped"
+        );
+        assert_eq!(
+            inos.get("hv2/root/bin/busybox"),
+            inos.get("hv2/root/bin/sh"),
+            "hardlinks inside the OCI image must keep sharing one inode"
+        );
+        let defaults: hv2_guest_agent::TemplateDefaults =
+            serde_json::from_slice(names.get("hv2/root/etc/hv2/defaults.json").unwrap()).unwrap();
+        assert_eq!(defaults.cwd.as_deref(), Some("/app"));
+        assert_eq!(defaults.user.as_deref(), Some("1000"));
+        assert_eq!(
+            defaults.env.get("APP_ENV").map(String::as_str),
+            Some("wasm-oci")
+        );
+        assert!(defaults.env.contains_key("PATH"));
     }
 }

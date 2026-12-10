@@ -2018,7 +2018,7 @@ async fn a_wasm_node_prewarms_its_base_template_for_fast_restore_and_supports_no
 
 /// A wasm node builds custom templates via E2B's step-build API (`WORKDIR`,
 /// `COPY`, `ENV`, `RUN`, `startCmd`, `readyCmd`, step cache) and Daytona's
-/// `Dockerfile` builder starting `FROM base`, while refusing OCI `fromImage`.
+/// `Dockerfile` builder starting `FROM base`.
 #[tokio::test]
 async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
     use flate2::write::GzEncoder;
@@ -2104,19 +2104,19 @@ async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
         .map(|b| format!("{b:02x}"))
         .collect();
 
-    // 1. Request build via POST /v3/templates.
+    // 1. Multi-vCPU template builds are refused on wasm (one vCPU); valid
+    //    request via POST /v3/templates succeeds.
+    let (status, bad_cpu) = post(
+        "/v3/templates".to_string(),
+        json!({ "name": "bad-cpu-wasm", "cpuCount": 2 }),
+    )
+    .await;
+    assert_eq!(status, 400, "multi-vCPU build must be refused: {bad_cpu}");
+
     let (status, requested) =
         post("/v3/templates".to_string(), json!({ "name": "app-wasm" })).await;
     assert_eq!(status, 202, "request build: {requested}\n{}", log());
     let build_id = requested["buildID"].as_str().expect("buildID").to_string();
-
-    // OCI fromImage is cleanly refused (400) and leaves the build waiting.
-    let (status, refused) = post(
-        format!("/v2/templates/app-wasm/builds/{build_id}"),
-        json!({ "fromImage": "alpine:3.20", "steps": [] }),
-    )
-    .await;
-    assert_eq!(status, 400, "fromImage must be refused on wasm: {refused}");
 
     // 2. Upload COPY archive via GET + PUT /templates/{id}/files/{hash}.
     let link_resp = client
@@ -2263,20 +2263,7 @@ async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
     });
     assert!(hit_cache, "expected step cache hit in logs: {st2}");
 
-    // 5. Daytona Dockerfile build starting FROM base works; FROM an OCI image is refused.
-    let (status, dt_refused) = post(
-        "/api/sandbox".to_string(),
-        json!({
-            "buildInfo": { "dockerfileContent": "FROM alpine:3.20\nRUN true\n" },
-            "autoStopInterval": 0,
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "Daytona OCI Dockerfile must be refused on wasm: {dt_refused}"
-    );
-
+    // 5. Daytona Dockerfile build starting FROM base works.
     let (status, dt) = post(
         "/api/sandbox".to_string(),
         json!({
@@ -2978,6 +2965,666 @@ async fn wasm_standby_warm_pool_and_sized_templates() {
     for id in [&big_id, &b, &a] {
         let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
     }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A wasm node builds and runs templates from `linux/arm64` OCI images with no
+/// `--guest-kit` and no Docker daemon:
+/// - `POST /templates` pulls `linux/arm64` from a multi-arch OCI index,
+///   pivots cleanly into the OCI rootfs (zero unkernel initrd pollution),
+///   preserves `ENV`/`WORKDIR`/`ENTRYPOINT`/`CMD`, brings up `eth0` DHCP
+///   before `pivot_root`, pre-warms `template.iusnap`, and supports pause,
+///   resume, and fork.
+/// - Shell-free / distroless `linux/arm64` OCI images build and boot cleanly
+///   even on `--network` nodes.
+/// - Single-manifest `amd64`-only images are cleanly refused with `linux/arm64`.
+/// - E2B `fromImage` step builds and Daytona `Dockerfile` `FROM <oci-image>`
+///   builds work end-to-end on `--backend wasm`.
+#[tokio::test]
+async fn wasm_builds_and_runs_oci_image_templates_from_image_and_daytona_dockerfiles() {
+    use axum::extract::{Path as AxumPath, State as AxumState};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("oci");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--allow-private-registries",
+            "--memory-mb",
+            "256",
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 30 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // Extract the genuine aarch64 `/bin/busybox` binary from a short-lived
+    // base wasm sandbox via a 9P volume so the test constructs a real
+    // `linux/arm64` OCI image with zero external internet dependency.
+    let (status, vol) = post("/volumes".to_string(), json!({ "name": "bb-extract" })).await;
+    assert_eq!(status, 201, "create extract volume: {vol}\n{}", log());
+    let vol_id = vol["volumeID"].as_str().expect("vol_id").to_string();
+    let vol_token = vol["token"].as_str().expect("vol_token").to_string();
+    let (status, donor) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 120,
+            "allowInternetAccess": false,
+            "volumeMounts": [{ "name": "bb-extract", "path": "/out" }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create donor: {donor}\n{}", log());
+    let donor_id = donor["sandboxID"].as_str().expect("donor").to_string();
+    assert_eq!(
+        exec(donor_id.clone(), "cp /bin/busybox /out/busybox && echo ok").await,
+        "ok"
+    );
+    let busybox = client
+        .get(format!("{base}/volumecontent/{vol_id}/file?path=/busybox"))
+        .header("Authorization", format!("Bearer {vol_token}"))
+        .send()
+        .await
+        .expect("download busybox")
+        .bytes()
+        .await
+        .expect("busybox bytes")
+        .to_vec();
+    assert!(
+        busybox.starts_with(b"\x7fELF"),
+        "expected ELF busybox, got {} bytes",
+        busybox.len()
+    );
+    let _ = client
+        .delete(format!("{base}/sandboxes/{donor_id}"))
+        .send()
+        .await;
+
+    // Build real OCI blobs + manifests for a local Distribution v2 HTTP registry.
+    let sha = |bytes: &[u8]| -> String {
+        let h: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{h}")
+    };
+    let make_layer = |build: &dyn Fn(&mut tar::Builder<GzEncoder<Vec<u8>>>)| -> Vec<u8> {
+        let gz = GzEncoder::new(Vec::new(), Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        build(&mut tar);
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    let add_dir = |tar: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_data(&mut h, path, std::io::empty()).unwrap();
+    };
+    let add_file =
+        |tar: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str, mode: u32, data: &[u8]| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(mode);
+            h.set_size(data.len() as u64);
+            h.set_cksum();
+            tar.append_data(&mut h, path, data).unwrap();
+        };
+    let add_symlink = |tar: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str, target: &str| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_mode(0o777);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, path, target).unwrap();
+    };
+    let add_hardlink = |tar: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str, target: &str| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Link);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, path, target).unwrap();
+    };
+
+    let mut manifests: HashMap<(String, String), (String, Vec<u8>)> = HashMap::new();
+    let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+
+    // Image 1: multi-arch `org/my-alpine:v1` (arm64/v8 + poisoned amd64).
+    let alpine_layer = make_layer(&|tar| {
+        add_dir(tar, "bin");
+        add_dir(tar, "etc");
+        add_dir(tar, "app");
+        add_file(tar, "bin/busybox", 0o755, &busybox);
+        for applet in [
+            "sh", "echo", "cat", "ls", "env", "pwd", "mkdir", "awk", "tr", "od", "true", "touch",
+            "cp", "rm",
+        ] {
+            add_symlink(tar, &format!("bin/{applet}"), "busybox");
+        }
+        add_hardlink(tar, "bin/ash", "bin/busybox");
+        add_file(tar, "etc/os-release", 0o644, b"NAME=\"HV2-OCI-Wasm\"\n");
+        add_file(tar, "etc/resolv.conf", 0o644, b"nameserver 192.0.2.99\n");
+        add_file(tar, "app/banner.txt", 0o644, b"hello-from-oci-layer\n");
+    });
+    let alpine_layer_digest = sha(&alpine_layer);
+    let alpine_cfg = serde_json::to_vec(&json!({
+        "architecture": "arm64",
+        "os": "linux",
+        "config": {
+            "Env": ["APP_MODE=from-oci-arm64", "PATH=/bin:/usr/bin"],
+            "WorkingDir": "/app",
+            "Entrypoint": ["/bin/sh"],
+            "Cmd": ["-c", "echo hi"],
+        }
+    }))
+    .unwrap();
+    let alpine_cfg_digest = sha(&alpine_cfg);
+    let alpine_arm64_manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": { "digest": alpine_cfg_digest, "size": alpine_cfg.len() },
+        "layers": [{ "digest": alpine_layer_digest, "size": alpine_layer.len() }],
+    }))
+    .unwrap();
+    let alpine_arm64_digest = sha(&alpine_arm64_manifest);
+    let alpine_index = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {
+                "digest": "sha256:000000000000000000000000000000000000000000000000000000000000dead",
+                "platform": { "os": "linux", "architecture": "amd64" }
+            },
+            {
+                "digest": alpine_arm64_digest,
+                "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" }
+            }
+        ]
+    }))
+    .unwrap();
+    blobs.insert(alpine_layer_digest, alpine_layer);
+    blobs.insert(alpine_cfg_digest, alpine_cfg);
+    manifests.insert(
+        ("org/my-alpine".into(), "v1".into()),
+        (
+            "application/vnd.oci.image.index.v1+json".into(),
+            alpine_index,
+        ),
+    );
+    manifests.insert(
+        ("org/my-alpine".into(), alpine_arm64_digest),
+        (
+            "application/vnd.oci.image.manifest.v1+json".into(),
+            alpine_arm64_manifest,
+        ),
+    );
+
+    // Image 2: shell-free / distroless `org/distroless:v1` (`linux/arm64`).
+    let distro_layer = make_layer(&|tar| {
+        add_dir(tar, "etc");
+        add_file(tar, "etc/marker.txt", 0o644, b"distroless-ok\n");
+    });
+    let distro_layer_digest = sha(&distro_layer);
+    let distro_cfg = serde_json::to_vec(&json!({
+        "architecture": "arm64",
+        "os": "linux",
+        "config": { "Env": ["MODE=distroless"] }
+    }))
+    .unwrap();
+    let distro_cfg_digest = sha(&distro_cfg);
+    let distro_manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": { "digest": distro_cfg_digest, "size": distro_cfg.len() },
+        "layers": [{ "digest": distro_layer_digest, "size": distro_layer.len() }],
+    }))
+    .unwrap();
+    blobs.insert(distro_layer_digest, distro_layer);
+    blobs.insert(distro_cfg_digest, distro_cfg);
+    manifests.insert(
+        ("org/distroless".into(), "v1".into()),
+        (
+            "application/vnd.oci.image.manifest.v1+json".into(),
+            distro_manifest,
+        ),
+    );
+
+    // Image 3: single-manifest `amd64`-only `org/amd64-only:v1`.
+    let amd_cfg = serde_json::to_vec(&json!({
+        "architecture": "amd64",
+        "os": "linux",
+        "config": {}
+    }))
+    .unwrap();
+    let amd_cfg_digest = sha(&amd_cfg);
+    let amd_manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": { "digest": amd_cfg_digest, "size": amd_cfg.len() },
+        "layers": [],
+    }))
+    .unwrap();
+    blobs.insert(amd_cfg_digest, amd_cfg);
+    manifests.insert(
+        ("org/amd64-only".into(), "v1".into()),
+        (
+            "application/vnd.oci.image.manifest.v1+json".into(),
+            amd_manifest,
+        ),
+    );
+
+    #[derive(Clone)]
+    struct RegState {
+        manifests: Arc<HashMap<(String, String), (String, Vec<u8>)>>,
+        blobs: Arc<HashMap<String, Vec<u8>>>,
+    }
+    let reg_state = RegState {
+        manifests: Arc::new(manifests),
+        blobs: Arc::new(blobs),
+    };
+    let reg_app = axum::Router::new()
+        .route(
+            "/v2/{org}/{repo}/manifests/{reference}",
+            get(
+                |AxumState(st): AxumState<RegState>,
+                 AxumPath((org, repo, reference)): AxumPath<(String, String, String)>| async move {
+                    let key = (format!("{org}/{repo}"), reference);
+                    match st.manifests.get(&key) {
+                        Some((ct, body)) => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, ct.clone())],
+                            body.clone(),
+                        )
+                            .into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v2/{org}/{repo}/blobs/{digest}",
+            get(
+                |AxumState(st): AxumState<RegState>,
+                 AxumPath((_org, _repo, digest)): AxumPath<(String, String, String)>| async move {
+                    match st.blobs.get(&digest) {
+                        Some(body) => (StatusCode::OK, body.clone()).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(reg_state);
+    let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local oci registry");
+    let reg_addr = reg_listener.local_addr().expect("reg addr");
+    let reg_task = tokio::spawn(async move {
+        let _ = axum::serve(reg_listener, reg_app).await;
+    });
+
+    let wait_template = |name: &'static str| {
+        let client = client.clone();
+        let base = base.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let list: Value = client
+                    .get(format!("{base}/templates"))
+                    .send()
+                    .await
+                    .expect("list templates")
+                    .json()
+                    .await
+                    .expect("templates json");
+                if let Some(entry) = list
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|t| t["templateID"].as_str() == Some(name)))
+                {
+                    let st = entry["buildStatus"].as_str().unwrap_or_default();
+                    if st == "ready" || st == "error" {
+                        return entry.clone();
+                    }
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "template {name} did not finish: {list}"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+
+    // 1. Build multi-arch `org/my-alpine:v1` via POST /templates (picks linux/arm64).
+    let alpine_ref = format!("{reg_addr}/org/my-alpine:v1");
+    let (status, accepted) = post(
+        "/templates".to_string(),
+        json!({ "templateID": "oci-alpine", "image": alpine_ref }),
+    )
+    .await;
+    assert_eq!(status, 202, "build oci-alpine: {accepted}\n{}", log());
+    let ready = wait_template("oci-alpine").await;
+    assert_eq!(
+        ready["buildStatus"].as_str(),
+        Some("ready"),
+        "oci-alpine failed: {ready}\n{}",
+        log()
+    );
+
+    // Create a sandbox from the OCI wasm template and verify clean pivot_root,
+    // ENV, WORKDIR, hardlinks, DHCP resolv.conf, pause/resume, and fork.
+    let t0 = Instant::now();
+    let (status, s1) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "oci-alpine",
+            "timeout": 300,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    let t_s1 = t0.elapsed();
+    assert_eq!(status, 201, "create oci-alpine sandbox: {s1}\n{}", log());
+    eprintln!("OCI wasm template sandbox created in {t_s1:?}");
+    let s1_id = s1["sandboxID"].as_str().expect("s1").to_string();
+
+    assert_eq!(
+        exec(s1_id.clone(), "cat /etc/os-release").await,
+        "NAME=\"HV2-OCI-Wasm\""
+    );
+    assert_eq!(
+        exec(s1_id.clone(), "pwd && cat banner.txt && echo $APP_MODE").await,
+        "/app\nhello-from-oci-layer\nfrom-oci-arm64"
+    );
+    assert_eq!(
+        exec(s1_id.clone(), "[ -e /kw ] && echo leaked || echo clean").await,
+        "clean",
+        "pivot_root must leave zero unkernel initrd files in /"
+    );
+    assert_eq!(
+        exec(s1_id.clone(), "/bin/ash -c 'echo hardlink-ok'").await,
+        "hardlink-ok"
+    );
+    let resolv = exec(s1_id.clone(), "cat /etc/resolv.conf").await;
+    assert!(
+        !resolv.contains("192.0.2.99") && resolv.contains("10.0.2.3"),
+        "expected gateway DHCP resolv.conf, got {resolv:?}"
+    );
+    let image_json = exec(s1_id.clone(), "cat /etc/hv2/image.json").await;
+    assert!(
+        image_json.contains("\"/bin/sh\""),
+        "expected OCI entrypoint in image.json: {image_json}"
+    );
+
+    // Pause, resume, and fork the OCI-backed wasm sandbox.
+    assert_eq!(
+        exec(s1_id.clone(), "echo kept > /app/state.txt && echo ok").await,
+        "ok"
+    );
+    let pause = client
+        .post(format!("{base}/sandboxes/{s1_id}/pause"))
+        .send()
+        .await
+        .expect("pause oci");
+    assert_eq!(pause.status(), 204, "pause oci\n{}", log());
+    let resume = client
+        .post(format!("{base}/sandboxes/{s1_id}/resume"))
+        .json(&json!({ "timeout": 300 }))
+        .send()
+        .await
+        .expect("resume oci");
+    assert_eq!(resume.status(), 201, "resume oci\n{}", log());
+    assert_eq!(exec(s1_id.clone(), "cat /app/state.txt").await, "kept");
+
+    let (status, forks) = post(format!("/sandboxes/{s1_id}/fork"), json!({ "count": 1 })).await;
+    assert_eq!(status, 201, "fork oci: {forks}\n{}", log());
+    let fork_id = forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .expect("fork_id")
+        .to_string();
+    assert_eq!(
+        exec(fork_id.clone(), "cat /app/state.txt && echo $APP_MODE").await,
+        "kept\nfrom-oci-arm64"
+    );
+
+    // 2. Build and boot shell-free / distroless `org/distroless:v1` on `--network`.
+    let distro_ref = format!("{reg_addr}/org/distroless:v1");
+    let (status, accepted) = post(
+        "/templates".to_string(),
+        json!({ "templateID": "oci-distroless", "image": distro_ref }),
+    )
+    .await;
+    assert_eq!(status, 202, "build distroless: {accepted}\n{}", log());
+    let ready_distro = wait_template("oci-distroless").await;
+    assert_eq!(
+        ready_distro["buildStatus"].as_str(),
+        Some("ready"),
+        "distroless failed: {ready_distro}\n{}",
+        log()
+    );
+    let (status, d1) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "oci-distroless",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create distroless sandbox: {d1}\n{}", log());
+    let d1_id = d1["sandboxID"].as_str().expect("d1").to_string();
+    let (status, cp) = post(
+        format!("/sandboxes/{d1_id}/checkpoints"),
+        json!({ "name": "inspect" }),
+    )
+    .await;
+    assert_eq!(status, 201, "checkpoint distroless: {cp}\n{}", log());
+    let marker = client
+        .get(format!(
+            "{base}/sandboxes/{d1_id}/checkpoints/inspect/file?path=/etc/marker.txt"
+        ))
+        .send()
+        .await
+        .expect("read distroless marker")
+        .text()
+        .await
+        .expect("marker text");
+    assert_eq!(marker, "distroless-ok\n");
+
+    // 3. Single-manifest `amd64`-only image fails cleanly mentioning linux/arm64.
+    let amd_ref = format!("{reg_addr}/org/amd64-only:v1");
+    let (status, _) = post(
+        "/templates".to_string(),
+        json!({ "templateID": "wrong-arch", "image": amd_ref }),
+    )
+    .await;
+    assert_eq!(status, 202);
+    let failed = wait_template("wrong-arch").await;
+    assert_eq!(failed["buildStatus"].as_str(), Some("error"), "{failed}");
+    let err = failed["detail"].as_str().unwrap_or_default();
+    assert!(
+        err.contains("linux/arm64"),
+        "expected arm64 error: {failed}"
+    );
+
+    // 4. E2B step build with `fromImage` on `--backend wasm`.
+    let (status, req_build) = post(
+        "/v3/templates".to_string(),
+        json!({ "name": "oci-step-app" }),
+    )
+    .await;
+    assert_eq!(status, 202, "request step build: {req_build}\n{}", log());
+    let build_id = req_build["buildID"].as_str().expect("buildID").to_string();
+    let (status, started) = post(
+        format!("/v2/templates/oci-step-app/builds/{build_id}"),
+        json!({
+            "fromImage": alpine_ref,
+            "steps": [
+                { "type": "ENV", "args": ["STEP_BAKED", "yes-wasm-oci"] },
+                { "type": "RUN", "args": ["echo built-on-oci > /app/step.txt"] },
+            ],
+        }),
+    )
+    .await;
+    assert!(
+        status == 202 || status == 204 || status == 200,
+        "start fromImage build: {status} {started}\n{}",
+        log()
+    );
+    let step_deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let st: Value = client
+            .get(format!(
+                "{base}/templates/oci-step-app/builds/{build_id}/status"
+            ))
+            .send()
+            .await
+            .expect("step build status")
+            .json()
+            .await
+            .expect("step build status json");
+        match st["status"].as_str() {
+            Some("ready") => break,
+            Some("error") => panic!("fromImage step build failed: {st}\n{}", log()),
+            _ => {}
+        }
+        assert!(
+            Instant::now() < step_deadline,
+            "fromImage step build timed out: {st}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (status, step_sbx) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "oci-step-app",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "create from oci-step-app: {step_sbx}\n{}",
+        log()
+    );
+    let step_sbx_id = step_sbx["sandboxID"]
+        .as_str()
+        .expect("step_sbx")
+        .to_string();
+    assert_eq!(
+        exec(
+            step_sbx_id.clone(),
+            "cat /app/banner.txt && cat /app/step.txt && echo $STEP_BAKED"
+        )
+        .await,
+        "hello-from-oci-layer\nbuilt-on-oci\nyes-wasm-oci"
+    );
+
+    // 5. Daytona Dockerfile build starting `FROM <oci-image>` on `--backend wasm`.
+    let (status, dt) = post(
+        "/api/sandbox".to_string(),
+        json!({
+            "buildInfo": {
+                "dockerfileContent": format!("FROM {alpine_ref}\nRUN echo daytona-oci > /app/dt.txt\n"),
+            },
+            "autoStopInterval": 0,
+        }),
+    )
+    .await;
+    assert!(
+        status == 200 || status == 201,
+        "Daytona OCI Dockerfile build: {status} {dt}\n{}",
+        log()
+    );
+    let dt_id = dt["id"].as_str().expect("daytona id").to_string();
+    let dt_exec: Value = client
+        .post(format!("{base}/api/toolbox/{dt_id}/process/execute"))
+        .json(&json!({ "command": "cat /app/banner.txt && cat /app/dt.txt" }))
+        .send()
+        .await
+        .expect("daytona exec")
+        .json()
+        .await
+        .expect("daytona exec json");
+    assert_eq!(
+        dt_exec["result"].as_str().unwrap_or_default().trim(),
+        "hello-from-oci-layer\ndaytona-oci",
+        "{dt_exec}"
+    );
+
+    for id in [&dt_id, &step_sbx_id, &d1_id, &fork_id, &s1_id] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    reg_task.abort();
     let _ = child.kill();
     let _ = child.wait();
 }

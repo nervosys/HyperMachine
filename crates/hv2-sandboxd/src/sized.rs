@@ -115,7 +115,15 @@ pub(crate) fn want(state: &Arc<AppState>, template: &str, size: Sizes) {
         let built =
             if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(&state)) {
                 let wasm_name = format!("{}-{suffix}", name.replace(['@', '/'], "-"));
-                crate::build_wasm_template(proc_cfg, &opts, &wasm_name, &initrd).await
+                let initrd_extra = state.wasm_initrds.read().get(&key_template(&name)).cloned();
+                crate::build_wasm_template(
+                    proc_cfg,
+                    &opts,
+                    &wasm_name,
+                    &initrd,
+                    initrd_extra.as_deref(),
+                )
+                .await
             } else {
                 let dir = std::env::temp_dir().join(format!(
                     "hv2-sandboxd-{}-{}-{suffix}",

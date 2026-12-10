@@ -267,6 +267,7 @@ async fn warm_wasm(
         Some(&template.snapshot),
         None,
         Some(&run_dir),
+        None,
     )
     .await;
     let vm = match started {

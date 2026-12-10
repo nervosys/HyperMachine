@@ -5409,8 +5409,9 @@ impl HyperMachineOntology {
                     shared persistent 9P volumes (`volumeMounts`, over vsock). Pausing it \
                     (by request, autoPause at its timeout, or \
                     idleTimeout), taking a named or automatic checkpoint, taking a named \
-                    snapshot, running template step builds (`fromTemplate` / Daytona \
-                    `FROM base`), pre-warming base and sized templates (`--template-size`), \
+                    snapshot, pulling `linux/arm64` OCI image templates (`POST /templates`), \
+                    running template step builds (`fromTemplate`, `fromImage`, or Daytona \
+                    `Dockerfile`), pre-warming base and sized templates (`--template-size`), \
                     keeping pre-restored spares (`--warm-pool`), or forking writes \
                     that whole memory to an owner-only, unencrypted `.iusnap` image under \
                     `--process-dir`: its files, its processes and whatever they held \
@@ -5429,8 +5430,7 @@ impl HyperMachineOntology {
                     reaches this node's private networks but not the cluster's. That policy \
                     holds only while the wasm boundary does: a guest that escaped into `iu` \
                     has the daemon's uid and can open host sockets directly. Resuming or \
-                    forking at another size, `--disk-slot`, templates from OCI images, and \
-                    machines are refused."
+                    forking at another size, `--disk-slot`, and machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",

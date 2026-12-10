@@ -256,6 +256,12 @@ pub(crate) async fn request(
     }
     let sizes = if req.cpu_count.is_some() || req.memory_mb.is_some() {
         match Sizes::requested(req.cpu_count, req.memory_mb, Sizes::of(&state.opts)) {
+            Ok(sizes) if wasm && sizes.cpus != 1 => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+                );
+            }
             Ok(sizes) => Some(sizes),
             Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
         }
@@ -634,13 +640,6 @@ pub(crate) async fn build_steps(
     if !wasm && state.opts.guest_kit.is_none() {
         return Err("this node builds no templates: start it with --guest-kit DIR".into());
     }
-    if wasm && !from_template {
-        return Err(
-            "Dockerfile builds on --backend wasm must start FROM a template or snapshot \
-             (OCI base images are not available with --backend wasm)"
-                .into(),
-        );
-    }
     let base = if from_template {
         "fromTemplate"
     } else {
@@ -701,14 +700,6 @@ pub(crate) async fn start(
         return api_error(
             StatusCode::BAD_REQUEST,
             "exactly one of fromImage and fromTemplate",
-        );
-    }
-    if wasm && spec.from_image.is_some() {
-        build.set_status("waiting");
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "fromImage is not available with --backend wasm; use fromTemplate (for example \
-             \"base\" or an existing wasm snapshot)",
         );
     }
     tokio::spawn(async move {
