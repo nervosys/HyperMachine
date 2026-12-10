@@ -5405,8 +5405,9 @@ impl HyperMachineOntology {
                     virtualization: a bug in either escapes every sandbox on the node. The \
                     node trusts `iu` and the kernel files it was given. Each machine has one \
                     vCPU; its root is in its memory and is gone when it ends or is deleted, \
-                    with optional writable ext4 block disks attached via `diskMount` \
-                    (`/dev/wda`). Pausing it (by request, autoPause at its timeout, or \
+                    with optional writable ext4 block disks (`diskMount`, `/dev/wda`) and \
+                    shared persistent 9P volumes (`volumeMounts`, over vsock). Pausing it \
+                    (by request, autoPause at its timeout, or \
                     idleTimeout), taking a named or automatic checkpoint, taking a named \
                     snapshot, running template step builds (`fromTemplate` / Daytona \
                     `FROM base`), pre-warming base templates at startup, or forking writes \
@@ -5424,8 +5425,8 @@ impl HyperMachineOntology {
                     reaches this node's private networks but not the cluster's. That policy \
                     holds only while the wasm boundary does: a guest that escaped into `iu` \
                     has the daemon's uid and can open host sockets directly. Standby, \
-                    resuming or forking at another size, templates from OCI images, \
-                    machines, and 9P volumes are refused."
+                    resuming or forking at another size, templates from OCI images, and \
+                    machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",

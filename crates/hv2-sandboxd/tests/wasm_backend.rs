@@ -1727,7 +1727,9 @@ async fn a_wasm_machine_snapshots_and_starts_new_sandboxes_from_the_snapshot() {
         .send()
         .await
         .expect("pause s1");
-    assert_eq!(pause.status(), 204);
+    let pause_status = pause.status();
+    let pause_body = pause.text().await.unwrap_or_default();
+    assert_eq!(pause_status, 204, "pause s1: {pause_body}\n{}", log());
     let (status, _) = post(
         format!("/sandboxes/{s1_id}/connect"),
         json!({ "memory": false }),
@@ -2308,6 +2310,272 @@ async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
         .delete(format!("{base}/api/sandbox/{dt_id}"))
         .send()
         .await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Wasm sandboxes mount persistent 9P volumes (`volumeMounts`) over vsock,
+/// share files live across multiple sandboxes and the volume content API,
+/// keep them mounted across pause/resume, fork (both source and child), and
+/// checkpoint/restore (memory rolls back while shared volume data persists),
+/// and outlive every sandbox that mounted them.
+#[tokio::test]
+async fn wasm_machines_share_9p_volumes_live_across_pause_fork_and_checkpoints() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("volumes");
+    let vol_dir = scratch.base.join("volumes");
+    let vol_dir_arg = vol_dir.to_string_lossy().to_string();
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &["--memory-mb", "256", "--volume-dir", &vol_dir_arg],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // 1. Create a volume and seed a file via the content API.
+    let (status, vol) = post("/volumes".to_string(), json!({ "name": "shared" })).await;
+    assert_eq!(status, 201, "create volume: {vol}\n{}", log());
+    let vol_id = vol["volumeID"].as_str().expect("volumeID").to_string();
+    let vol_token = vol["token"].as_str().expect("token").to_string();
+
+    let put = client
+        .put(format!("{base}/volumecontent/{vol_id}/file?path=/seed.txt"))
+        .header("Authorization", format!("Bearer {vol_token}"))
+        .body("from-content-api\n")
+        .send()
+        .await
+        .expect("upload seed");
+    assert!(
+        put.status().is_success(),
+        "upload volume seed: {}",
+        put.status()
+    );
+
+    // 2. Mount the same volume simultaneously into two wasm sandboxes.
+    let with_vol = json!({
+        "templateID": "base",
+        "timeout": 300,
+        "volumeMounts": [{ "name": "shared", "path": "/shared" }],
+    });
+    let (status, sa) = post("/sandboxes".to_string(), with_vol.clone()).await;
+    assert_eq!(status, 201, "create a: {sa}\n{}", log());
+    let a = sa["sandboxID"].as_str().expect("a").to_string();
+    let (status, sb) = post("/sandboxes".to_string(), with_vol).await;
+    assert_eq!(status, 201, "create b: {sb}\n{}", log());
+    let b = sb["sandboxID"].as_str().expect("b").to_string();
+
+    let mounted = exec(
+        a.clone(),
+        "grep ' /shared 9p ' /proc/mounts && cat /shared/seed.txt",
+    )
+    .await;
+    assert!(
+        mounted.contains("/shared 9p") && mounted.contains("from-content-api"),
+        "9P mount in a: {mounted:?}\n{}",
+        log()
+    );
+
+    // Live bidirectional visibility: a -> b and a -> content API.
+    assert_eq!(
+        exec(
+            a.clone(),
+            "echo live-from-a > /shared/from-a.txt && echo ok"
+        )
+        .await,
+        "ok"
+    );
+    assert_eq!(
+        exec(b.clone(), "cat /shared/from-a.txt").await,
+        "live-from-a",
+        "b must see a's write live"
+    );
+    let got_api = client
+        .get(format!(
+            "{base}/volumecontent/{vol_id}/file?path=/from-a.txt"
+        ))
+        .header("Authorization", format!("Bearer {vol_token}"))
+        .send()
+        .await
+        .expect("get via content api")
+        .text()
+        .await
+        .expect("content text");
+    assert_eq!(got_api, "live-from-a\n");
+
+    // 3. Pause and resume `a`: 9P mount detaches stale socket and re-mounts live.
+    let pause = client
+        .post(format!("{base}/sandboxes/{a}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status(), 204, "pause\n{}", log());
+    let resume = client
+        .post(format!("{base}/sandboxes/{a}/resume"))
+        .json(&json!({ "timeout": 300 }))
+        .send()
+        .await
+        .expect("resume");
+    let resume_status = resume.status();
+    let resume_body = resume.text().await.unwrap_or_default();
+    assert_eq!(resume_status, 201, "resume: {resume_body}\n{}", log());
+    assert_eq!(
+        exec(
+            a.clone(),
+            "cat /shared/from-a.txt && echo after-resume > /shared/resumed.txt && echo ok"
+        )
+        .await,
+        "live-from-a\nok",
+        "9P mount must work after resume\n{}",
+        log()
+    );
+    assert_eq!(
+        exec(b.clone(), "cat /shared/resumed.txt").await,
+        "after-resume"
+    );
+
+    // 4. Fork `a` into `f`: BOTH the running source `a` (re-mounted after
+    //    `save_running`) and the fork `f` share `/shared` live.
+    let (status, forks) = post(format!("/sandboxes/{a}/fork"), json!({ "count": 1 })).await;
+    assert_eq!(status, 201, "fork: {forks}\n{}", log());
+    let f = forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("fork: {forks}\n{}", log()))
+        .to_string();
+    assert_eq!(
+        exec(
+            a.clone(),
+            "echo src-after-fork > /shared/src-fork.txt && echo ok"
+        )
+        .await,
+        "ok",
+        "source 9P mount must stay live after wasm fork\n{}",
+        log()
+    );
+    assert_eq!(
+        exec(
+            f.clone(),
+            "cat /shared/src-fork.txt && echo fork-write > /shared/from-fork.txt && echo ok"
+        )
+        .await,
+        "src-after-fork\nok",
+        "fork 9P mount must work live\n{}",
+        log()
+    );
+    assert_eq!(
+        exec(b.clone(), "cat /shared/from-fork.txt").await,
+        "fork-write"
+    );
+
+    // 5. Checkpoint `a`, mutate rootfs + shared volume, restore checkpoint:
+    //    rootfs rolls back while shared volume retains live writes and stays mounted.
+    assert_eq!(
+        exec(a.clone(), "echo root-v1 > /root/mem.txt && echo ok").await,
+        "ok"
+    );
+    let (status, cp) = post(
+        format!("/sandboxes/{a}/checkpoints"),
+        json!({ "name": "cp1" }),
+    )
+    .await;
+    assert_eq!(status, 201, "checkpoint: {cp}\n{}", log());
+    assert_eq!(
+        exec(
+            a.clone(),
+            "echo root-v2 > /root/mem.txt && echo shared-post-cp > /shared/post-cp.txt && echo ok"
+        )
+        .await,
+        "ok",
+        "source 9P mount must stay live after wasm checkpoint\n{}",
+        log()
+    );
+    let restore = client
+        .post(format!("{base}/sandboxes/{a}/checkpoints/cp1/restore"))
+        .send()
+        .await
+        .expect("restore");
+    assert_eq!(restore.status(), 200, "restore\n{}", log());
+    assert_eq!(
+        exec(
+            a.clone(),
+            "cat /root/mem.txt; cat /shared/post-cp.txt; echo after-restore > /shared/restored.txt && echo ok"
+        )
+        .await,
+        "root-v1\nshared-post-cp\nok",
+        "restore rolls back rootfs while keeping live shared volume\n{}",
+        log()
+    );
+
+    // 6. End every sandbox: volume files outlive them and remain readable via content API.
+    for id in [&f, &b, &a] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let persisted = client
+        .get(format!(
+            "{base}/volumecontent/{vol_id}/file?path=/restored.txt"
+        ))
+        .header("Authorization", format!("Bearer {vol_token}"))
+        .send()
+        .await
+        .expect("read persisted file")
+        .text()
+        .await
+        .expect("persisted text");
+    assert_eq!(persisted, "after-restore\n");
+
     let _ = child.kill();
     let _ = child.wait();
 }

@@ -194,16 +194,20 @@ async fn save(state: &Arc<AppState>, sandbox_id: &str, name: &str) -> Result<u64
     // A sandbox of a size of its own booted it, or was restored from a
     // template built for it: either way what it changed is not against its
     // template's image, so its memory is written whole, as a pause does.
-    let Some((vm, sizes, whole)) = state.sandboxes.lock().get(sandbox_id).map(|live| {
-        (
-            Arc::clone(&live.vm),
-            super::Sizes {
-                cpus: live.record.cpu_count,
-                memory_mb: live.record.memory_mb,
-            },
-            super::resized(state, &live.record),
-        )
-    }) else {
+    let Some((vm, sizes, whole, volume_mounts, team)) =
+        state.sandboxes.lock().get(sandbox_id).map(|live| {
+            (
+                Arc::clone(&live.vm),
+                super::Sizes {
+                    cpus: live.record.cpu_count,
+                    memory_mb: live.record.memory_mb,
+                },
+                super::resized(state, &live.record),
+                live.record.volume_mounts.clone(),
+                live.record.team_id.clone(),
+            )
+        })
+    else {
         return Err(Refused::NotRunning);
     };
     if !automatic {
@@ -243,7 +247,15 @@ async fn save(state: &Arc<AppState>, sandbox_id: &str, name: &str) -> Result<u64
     let written: Result<Option<crate::disks::DiskCopy>, String> = if wasm {
         let _ = std::fs::remove_file(&writing);
         let _ = std::fs::remove_file(crate::process_backend::checkpoint_disk(&writing));
-        match crate::process_backend::save_wasm_image(&vm, &writing, with_disk).await {
+        let saved = crate::process_backend::save_wasm_image(&vm, &writing, with_disk).await;
+        // `iu` closes open vsock streams on save, including 9P `trans=fd`
+        // volume mounts: re-attach them on the live sandbox immediately.
+        if saved.is_ok() && !volume_mounts.is_empty() {
+            if let Err(e) = crate::volumes::mount(state, team.as_ref(), &vm, &volume_mounts).await {
+                tracing::warn!("re-mounting {sandbox_id}'s volumes after wasm checkpoint: {e}");
+            }
+        }
+        match saved {
             Ok(_) if with_disk => {
                 let state_for_disk = Arc::clone(state);
                 let id_for_disk = sandbox_id.to_string();

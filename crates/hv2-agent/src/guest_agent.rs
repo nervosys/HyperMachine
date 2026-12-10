@@ -309,9 +309,65 @@ impl UnixChannel {
         port: u32,
         timeout: Duration,
     ) -> Result<Self> {
+        Self::connect_vsock_port_once(path, port, timeout).map_err(VsockConnectErr::into_error)
+    }
+
+    /// Connect to `port`, retrying past host-side ephemeral port collisions
+    /// after a wasm machine restore (`iu --restore`).
+    ///
+    /// Unlike our microVM vsock device (which saves and restores its next
+    /// ephemeral host port), a restored `iu` process restarts its host-side
+    /// ephemeral port counter from the bottom of its range while the restored
+    /// guest kernel can still hold open sockets from before the save (such as
+    /// active 9P volume mounts or in-flight streams). A `CONNECT` that picks
+    /// one of those ports hits the existing four-tuple in the guest kernel,
+    /// which answers with `RST`; `iu` closes the Unix stream (EOF) and advances
+    /// its host port counter, so retrying reaches the listener on the next free
+    /// port.
+    pub(crate) fn connect_vsock_port_retrying(
+        path: &std::path::Path,
+        port: u32,
+        timeout: Duration,
+        max_attempts: usize,
+    ) -> Result<Self> {
+        let attempts = max_attempts.max(1);
+        let deadline = Instant::now() + timeout;
+        let mut last_refused = None;
+        for attempt in 0..attempts {
+            let remaining = if attempt == 0 {
+                timeout
+            } else {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                left
+            };
+            match Self::connect_vsock_port_once(path, port, remaining) {
+                Ok(channel) => return Ok(channel),
+                Err(VsockConnectErr::Refused(err)) => last_refused = Some(err),
+                Err(VsockConnectErr::Other(err)) => return Err(err),
+            }
+        }
+        Err(last_refused.unwrap_or_else(|| {
+            AgentError::Script(format!(
+                "nothing in the guest is listening on vsock port {port} (at {})",
+                path.display()
+            ))
+        }))
+    }
+
+    fn connect_vsock_port_once(
+        path: &std::path::Path,
+        port: u32,
+        timeout: Duration,
+    ) -> std::result::Result<Self, VsockConnectErr> {
         use std::io::{Read, Write};
         let failed = |e: std::io::Error| {
-            AgentError::Script(format!("vsock port {port} at {}: {e}", path.display()))
+            VsockConnectErr::Other(AgentError::Script(format!(
+                "vsock port {port} at {}: {e}",
+                path.display()
+            )))
         };
         let mut stream = std::os::unix::net::UnixStream::connect(path).map_err(failed)?;
         let bound = Some(timeout.max(Duration::from_millis(1)));
@@ -324,17 +380,17 @@ impl UnixChannel {
         let mut byte = [0u8; 1];
         while line.last() != Some(&b'\n') {
             if line.len() > 64 {
-                return Err(AgentError::Script(format!(
+                return Err(VsockConnectErr::Other(AgentError::Script(format!(
                     "vsock port {port} at {}: the answer to CONNECT is too long",
                     path.display()
-                )));
+                ))));
             }
             match stream.read(&mut byte) {
                 Ok(0) => {
-                    return Err(AgentError::Script(format!(
+                    return Err(VsockConnectErr::Refused(AgentError::Script(format!(
                         "nothing in the guest is listening on vsock port {port} (at {})",
                         path.display()
-                    )))
+                    ))))
                 }
                 Ok(_) => line.push(byte[0]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -344,25 +400,40 @@ impl UnixChannel {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Err(AgentError::Timeout(format!(
+                    return Err(VsockConnectErr::Other(AgentError::Timeout(format!(
                         "vsock port {port} at {}: no answer to CONNECT within {timeout:?}",
                         path.display()
-                    )))
+                    ))))
                 }
                 Err(e) => return Err(failed(e)),
             }
         }
         if !line.starts_with(b"OK ") {
-            return Err(AgentError::Script(format!(
+            return Err(VsockConnectErr::Other(AgentError::Script(format!(
                 "vsock port {port} at {}: the device answered {:?} to CONNECT",
                 path.display(),
                 String::from_utf8_lossy(&line).trim()
-            )));
+            ))));
         }
         stream.set_read_timeout(None).map_err(failed)?;
         stream.set_write_timeout(None).map_err(failed)?;
         stream.set_nonblocking(true).map_err(failed)?;
         Ok(Self { stream, open: true })
+    }
+}
+
+#[cfg(unix)]
+enum VsockConnectErr {
+    Refused(AgentError),
+    Other(AgentError),
+}
+
+#[cfg(unix)]
+impl VsockConnectErr {
+    fn into_error(self) -> AgentError {
+        match self {
+            Self::Refused(err) | Self::Other(err) => err,
+        }
     }
 }
 
@@ -757,6 +828,21 @@ impl GuestAgent {
         Ok(Self::new(Box::new(UnixChannel::connect_vsock_port(
             path, port, timeout,
         )?)))
+    }
+
+    /// Like [`Self::over_unix_vsock`], retrying past host-side ephemeral port
+    /// collisions after a wasm machine restore (see
+    /// [`UnixChannel::connect_vsock_port_retrying`]).
+    #[cfg(unix)]
+    pub(crate) fn over_unix_vsock_retrying(
+        path: &std::path::Path,
+        port: u32,
+        timeout: Duration,
+        max_attempts: usize,
+    ) -> Result<Self> {
+        Ok(Self::new(Box::new(
+            UnixChannel::connect_vsock_port_retrying(path, port, timeout, max_attempts)?,
+        )))
     }
 
     /// Ask the agent to identify itself.

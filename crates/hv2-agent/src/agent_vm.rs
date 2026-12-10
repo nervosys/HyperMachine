@@ -220,7 +220,13 @@ impl ChannelTarget {
             #[cfg(target_os = "linux")]
             Self::Unix(path) => GuestAgent::over_unix(path),
             #[cfg(target_os = "linux")]
-            Self::UnixVsock(path, port) => GuestAgent::over_unix_vsock(path, *port, timeout),
+            Self::UnixVsock(path, port) => {
+                // Restored `iu` processes restart their host-side ephemeral
+                // vsock port counter from the bottom of the range while the
+                // restored guest kernel can still hold open sockets (e.g. 9P
+                // volume mounts) on those four-tuples. Retry past collisions.
+                GuestAgent::over_unix_vsock_retrying(path, *port, timeout, 64)
+            }
         }
     }
 }
