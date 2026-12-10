@@ -3629,6 +3629,877 @@ async fn wasm_builds_and_runs_oci_image_templates_from_image_and_daytona_dockerf
     let _ = child.wait();
 }
 
+/// Long-lived persistent machines on `--backend wasm`:
+/// - `POST /machines` from `base` (seeded ext4 `/dev/wda`) and from a pulled
+///   `linux/arm64` OCI image template (`POST /templates`)
+/// - Refusal of `cpuCount != 1` and firmware `image`
+/// - Persistence across `stop`/`start`, `exec`, `files`, `processes`, `runs`,
+///   published `ports`, `console` (`GET`/`POST`), and `network` + decisions
+/// - Offline disk `snapshots`, `debugfs` file/archive inspection, and `restore`
+/// - `PATCH /machines/{name}` resizing `memoryMB` and growing `diskGiB`
+/// - `machines::supervise`: auto-restart on guest `reboot -f`, staying stopped
+///   on guest `poweroff -f`, and `autostart` across a daemon restart
+#[tokio::test]
+async fn wasm_machines_persist_resize_snapshot_network_ports_and_supervise() {
+    use axum::extract::{Path as AxumPath, State as AxumState};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("machines");
+    let machine_dir = scratch.base.join("machines");
+    let machine_dir_arg = machine_dir.to_str().expect("utf-8 machine_dir").to_string();
+    let pub_port = free_port();
+    let pub_range = format!("{pub_port}-{}", pub_port.saturating_add(4));
+
+    let start_daemon = |tag: &str| {
+        let extra = [
+            "--no-template",
+            "--machine-dir",
+            machine_dir_arg.as_str(),
+            "--machine-ports",
+            pub_range.as_str(),
+            "--allow-private-registries",
+            "--allow-unconfined-e2fs-tools",
+        ];
+        let api_port = free_port();
+        let log_path = scratch.base.join(format!("daemon-{tag}.log"));
+        let log_file = std::fs::File::create(&log_path).expect("log file");
+        let log_err = log_file.try_clone().expect("clone log file");
+        let child = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+            .env_remove("HV2_KERNEL")
+            .env_remove("HV2_INITRD")
+            .env_remove("HV2_CLUSTER_TOKEN")
+            .env_remove("HV2_IU")
+            .env_remove("HV2_WASM_KERNEL")
+            .env_remove("HV2_WASM_AGENTD")
+            .arg("--backend")
+            .arg("wasm")
+            .arg("--wasm-iu")
+            .arg(&iu)
+            .arg("--wasm-kernel")
+            .arg(&kernel)
+            .arg("--guest-agent")
+            .arg(&agent)
+            .arg("--process-dir")
+            .arg(scratch.base.join("wasm"))
+            .args([
+                "--port",
+                &api_port.to_string(),
+                "--proxy-port",
+                &free_port().to_string(),
+            ])
+            .args(extra)
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn hv2-sandboxd");
+        (child, api_port, log_path)
+    };
+
+    let client = reqwest::Client::new();
+    async fn wait_ready(client: &reqwest::Client, child: &mut Child, base: &str, log_path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                let log = std::fs::read_to_string(log_path).unwrap_or_default();
+                panic!("hv2-sandboxd exited early ({status}):\n{log}");
+            }
+            let ready = client
+                .get(format!("{base}/machines"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "hv2-sandboxd did not become ready:\n{}",
+                std::fs::read_to_string(log_path).unwrap_or_default()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let (mut child, api_port, log_path) = start_daemon("1");
+    let base = format!("http://127.0.0.1:{api_port}");
+    wait_ready(&client, &mut child, &base, &log_path).await;
+    let log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+
+    let post_json = |base_url: &str, path: &str, body: Value| {
+        let req = client.post(format!("{base_url}{path}")).json(&body);
+        async move {
+            let resp = req.send().await.expect("POST");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec_m = |base_url: &str, name: &str, cmd: &str| {
+        let cmd_owned = cmd.to_string();
+        let req = client
+            .post(format!("{base_url}/machines/{name}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 30 }));
+        async move {
+            let resp = req.send().await.expect("machine exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` failed ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    // 1. Validation refusals: multi-vCPU and firmware disk image.
+    let (status, bad_cpu) = post_json(
+        &base,
+        "/machines",
+        json!({ "name": "bad-cpu", "cpuCount": 2, "diskGiB": 1 }),
+    )
+    .await;
+    assert_eq!(status, 400, "multi-vCPU refused: {bad_cpu}");
+    assert!(
+        bad_cpu.to_string().contains("one vCPU"),
+        "clear vCPU message: {bad_cpu}"
+    );
+    let (status, bad_img) = post_json(
+        &base,
+        "/machines",
+        json!({ "name": "bad-img", "image": "ubuntu.raw" }),
+    )
+    .await;
+    assert_eq!(status, 400, "firmware image refused: {bad_img}");
+    assert!(
+        bad_img.to_string().contains("firmware"),
+        "clear firmware message: {bad_img}"
+    );
+
+    // 2. Create and start a persistent `base` wasm machine with egress rules.
+    let (status, created) = post_json(
+        &base,
+        "/machines",
+        json!({
+            "name": "m1",
+            "templateID": "base",
+            "memoryMB": 256,
+            "diskGiB": 1,
+            "autostart": true,
+            "restartPolicy": "always",
+            "network": {
+                "allowInternetAccess": false,
+                "allowOut": ["198.51.100.2/32"],
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "create wasm machine: {created}\n{}",
+        log(&log_path)
+    );
+    assert_eq!(created["cpuCount"].as_u64(), Some(1), "{created}");
+    assert_eq!(created["memoryMB"].as_u64(), Some(256), "{created}");
+    assert_eq!(created["diskGiB"].as_u64(), Some(1), "{created}");
+    assert_eq!(created["state"].as_str(), Some("running"), "{created}");
+    assert_eq!(created["boot"].as_str(), Some("kernel"), "{created}");
+
+    // Root filesystem is ext4 on `/dev/wda`, not RAM.
+    let fs_type = exec_m(&base, "m1", "df -T / | tail -n 1").await;
+    assert!(
+        fs_type.contains("/dev/wda") && fs_type.contains("ext4"),
+        "expected /dev/wda ext4 root, got: {fs_type}"
+    );
+
+    // 3. Files API, processes, console (summary, tail, input), and runs.
+    let put_resp = client
+        .put(format!("{base}/machines/m1/files?path=/etc/persist.txt"))
+        .body("version-one\n")
+        .send()
+        .await
+        .expect("PUT file");
+    assert_eq!(put_resp.status().as_u16(), 204);
+    let read_back = client
+        .get(format!("{base}/machines/m1/files?path=/etc/persist.txt"))
+        .send()
+        .await
+        .expect("GET file")
+        .text()
+        .await
+        .expect("file text");
+    assert_eq!(read_back, "version-one\n");
+
+    let procs: Value = client
+        .get(format!("{base}/machines/m1/processes"))
+        .send()
+        .await
+        .expect("processes")
+        .json()
+        .await
+        .expect("processes json");
+    assert!(
+        procs["processes"].as_array().is_some_and(|a| !a.is_empty()),
+        "processes: {procs}"
+    );
+
+    let console_summary = client
+        .get(format!("{base}/machines/m1/console"))
+        .send()
+        .await
+        .expect("console summary")
+        .text()
+        .await
+        .expect("summary text");
+    assert!(!console_summary.is_empty());
+    let console_tail = client
+        .get(format!("{base}/machines/m1/console?tail=1024"))
+        .send()
+        .await
+        .expect("console tail")
+        .text()
+        .await
+        .expect("tail text");
+    assert!(
+        console_tail.contains("EXT4-fs") || console_tail.contains("Linux"),
+        "expected kernel boot output on console tail, got: {console_tail}"
+    );
+    let console_in = client
+        .post(format!("{base}/machines/m1/console"))
+        .body("noop\n")
+        .send()
+        .await
+        .expect("console input");
+    assert_eq!(console_in.status().as_u16(), 204);
+
+    // Async run with streaming output.
+    let (status, started_run) = post_json(
+        &base,
+        "/machines/m1/runs",
+        json!({ "cmd": "echo run-line-1 && echo run-line-2" }),
+    )
+    .await;
+    assert_eq!(status, 201, "start run: {started_run}");
+    let run_id = started_run["runID"].as_u64().expect("runID");
+    let run_deadline = Instant::now() + Duration::from_secs(15);
+    let finished_run = loop {
+        let r: Value = client
+            .get(format!("{base}/machines/m1/runs/{run_id}?stdout=0"))
+            .send()
+            .await
+            .expect("get run")
+            .json()
+            .await
+            .expect("run json");
+        if r["state"].as_str() == Some("exited") {
+            break r;
+        }
+        assert!(Instant::now() < run_deadline, "run did not finish: {r}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(finished_run["exitCode"].as_i64(), Some(0));
+    assert!(
+        finished_run["stdout"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("run-line-2"),
+        "run stdout: {finished_run}"
+    );
+
+    // 4. Machine egress gateway: eth0 configured by DHCP, blocked TCP & DNS
+    //    egress refused and recorded in `/network/decisions`.
+    let net_cfg = exec_m(
+        &base,
+        "m1",
+        "ip -4 addr show eth0; ip route; cat /etc/resolv.conf",
+    )
+    .await;
+    assert!(net_cfg.contains("inet 10.0.2.15/24"), "{net_cfg}");
+    assert!(net_cfg.contains("default via 10.0.2.2"), "{net_cfg}");
+    assert!(net_cfg.contains("nameserver 10.0.2.3"), "{net_cfg}");
+
+    let _ = client
+        .post(format!("{base}/machines/m1/exec"))
+        .json(&json!({
+            "cmd": "wget -T 3 -qO- http://198.51.100.1/ || true; wget -T 3 -qO- http://example.com/ || true",
+            "timeout_secs": 15,
+        }))
+        .send()
+        .await
+        .expect("blocked egress");
+    let decisions: Value = client
+        .get(format!("{base}/machines/m1/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    let logged = |kind: &str, what: &str| {
+        decisions["decisions"].as_array().is_some_and(|all| {
+            all.iter().any(|d| {
+                d["kind"] == kind
+                    && d["verdict"] == "deny"
+                    && (d["destination"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with(what))
+                        || d["name"] == what)
+            })
+        })
+    };
+    assert!(logged("tcp", "198.51.100.1:80"), "{decisions}");
+    assert!(logged("dns", "example.com"), "{decisions}");
+
+    // 5. Published TCP port reaches a listener inside the wasm machine.
+    let (status, _) = post_json(
+        &base,
+        "/machines/m1/runs",
+        json!({
+            "cmd": "busybox nc -lk -p 18080 -e /bin/sh -c 'printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 9\\r\\n\\r\\nport-pong\"'",
+        }),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, pub_info) = post_json(
+        &base,
+        "/machines/m1/ports",
+        json!({ "guestPort": 18080, "hostPort": pub_port }),
+    )
+    .await;
+    assert_eq!(status, 201, "publish port: {pub_info}");
+    let port_deadline = Instant::now() + Duration::from_secs(10);
+    let port_body = loop {
+        match client
+            .get(format!("http://127.0.0.1:{pub_port}/"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                break resp.text().await.unwrap_or_default();
+            }
+            _ => {}
+        }
+        assert!(
+            Instant::now() < port_deadline,
+            "published port never answered"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(port_body, "port-pong");
+
+    // 6. Stop + Start preserves root disk files.
+    let (status, stopped) = post_json(&base, "/machines/m1/stop", json!({})).await;
+    assert_eq!(status, 200, "stop m1: {stopped}");
+    assert_eq!(stopped["state"].as_str(), Some("stopped"));
+
+    let (status, started) = post_json(&base, "/machines/m1/start", json!({})).await;
+    assert_eq!(status, 200, "start m1: {started}\n{}", log(&log_path));
+    assert_eq!(started["state"].as_str(), Some("running"));
+    assert_eq!(
+        exec_m(&base, "m1", "cat /etc/persist.txt").await,
+        "version-one"
+    );
+
+    // 7. Offline disk snapshot, `debugfs` file/archive inspection, and restore.
+    let (status, _) = post_json(&base, "/machines/m1/stop", json!({})).await;
+    assert_eq!(status, 200);
+    let (status, snap) = post_json(&base, "/machines/m1/snapshots", json!({ "name": "v1" })).await;
+    assert_eq!(status, 201, "snapshot m1: {snap}\n{}", log(&log_path));
+    let snap_id = snap["snapshotID"].as_str().expect("snapshotID").to_string();
+
+    let snap_file = client
+        .get(format!(
+            "{base}/machines/m1/snapshots/{snap_id}/file?path=/etc/persist.txt"
+        ))
+        .send()
+        .await
+        .expect("snapshot file");
+    assert_eq!(snap_file.status().as_u16(), 200, "{}", log(&log_path));
+    assert_eq!(snap_file.text().await.expect("snap text"), "version-one\n");
+
+    let snap_list: Value = client
+        .get(format!(
+            "{base}/machines/m1/snapshots/{snap_id}/files?path=/etc"
+        ))
+        .send()
+        .await
+        .expect("snapshot files")
+        .json()
+        .await
+        .expect("snapshot files json");
+    assert!(
+        snap_list["entries"]
+            .as_array()
+            .is_some_and(|e| e.iter().any(|x| x["name"].as_str() == Some("persist.txt"))),
+        "snapshot listing: {snap_list}"
+    );
+
+    let snap_archive = client
+        .get(format!(
+            "{base}/machines/m1/snapshots/{snap_id}/archive?path=/etc"
+        ))
+        .send()
+        .await
+        .expect("snapshot archive");
+    assert_eq!(snap_archive.status().as_u16(), 200);
+    assert!(!snap_archive
+        .bytes()
+        .await
+        .expect("archive bytes")
+        .is_empty());
+
+    // Mutate file, stop, restore snapshot, start, confirm rollback.
+    let (status, _) = post_json(&base, "/machines/m1/start", json!({})).await;
+    assert_eq!(status, 200);
+    let _ = exec_m(&base, "m1", "echo mutated > /etc/persist.txt").await;
+    assert_eq!(exec_m(&base, "m1", "cat /etc/persist.txt").await, "mutated");
+    let (status, _) = post_json(&base, "/machines/m1/stop", json!({})).await;
+    assert_eq!(status, 200);
+    let (status, restored) = post_json(
+        &base,
+        &format!("/machines/m1/snapshots/{snap_id}/restore"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "restore snapshot: {restored}");
+
+    // 8. PATCH resize while stopped: refuses `cpuCount: 2`, grows `diskGiB`
+    //    and raises `memoryMB`.
+    let patch_bad = client
+        .patch(format!("{base}/machines/m1"))
+        .json(&json!({ "cpuCount": 2 }))
+        .send()
+        .await
+        .expect("patch bad cpu");
+    assert_eq!(patch_bad.status().as_u16(), 400);
+
+    let patch_ok = client
+        .patch(format!("{base}/machines/m1"))
+        .json(&json!({ "memoryMB": 384, "diskGiB": 2 }))
+        .send()
+        .await
+        .expect("patch resize");
+    assert_eq!(patch_ok.status().as_u16(), 200, "{}", log(&log_path));
+    let resized: Value = patch_ok.json().await.expect("resized json");
+    assert_eq!(resized["memoryMB"].as_u64(), Some(384));
+    assert_eq!(resized["diskGiB"].as_u64(), Some(2));
+
+    let (status, _) = post_json(&base, "/machines/m1/start", json!({})).await;
+    assert_eq!(status, 200);
+    // Snapshot restore reverted `/etc/persist.txt` AND `resize2fs` grew `/`.
+    assert_eq!(
+        exec_m(&base, "m1", "cat /etc/persist.txt").await,
+        "version-one"
+    );
+    let df_kb: u64 = exec_m(&base, "m1", "df -k / | tail -n 1 | awk '{print $2}'")
+        .await
+        .parse()
+        .expect("df kb");
+    assert!(
+        df_kb > 1_500_000,
+        "expected grown ~2 GiB ext4 root (>1.5 GiB), got {df_kb} KiB"
+    );
+    let mem_kb: u64 = exec_m(&base, "m1", "awk '/MemTotal/{print $2}' /proc/meminfo")
+        .await
+        .parse()
+        .expect("meminfo kb");
+    assert!(
+        mem_kb > 300_000,
+        "expected ~384 MiB MemTotal (>300 MiB), got {mem_kb} KiB"
+    );
+
+    // 9. `supervise`: guest `reboot -f` restarts automatically under
+    //    `restartPolicy: always`, while guest `poweroff -f` stays stopped.
+    let before_reboot: Value = client
+        .get(format!("{base}/machines/m1"))
+        .send()
+        .await
+        .expect("get m1")
+        .json()
+        .await
+        .expect("m1 json");
+    let before_started = before_reboot["startedAt"].as_u64().expect("startedAt");
+    let _ = client
+        .post(format!("{base}/machines/m1/runs"))
+        .json(&json!({ "cmd": "sleep 0.1 && /bin/busybox reboot -f" }))
+        .send()
+        .await
+        .expect("trigger reboot");
+    let reboot_deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let cur: Value = client
+            .get(format!("{base}/machines/m1"))
+            .send()
+            .await
+            .expect("poll reboot")
+            .json()
+            .await
+            .expect("poll reboot json");
+        if cur["state"].as_str() == Some("running")
+            && cur["startedAt"].as_u64().unwrap_or(0) > before_started
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < reboot_deadline,
+            "supervise did not restart machine after reboot: {cur}\n{}",
+            log(&log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(
+        exec_m(&base, "m1", "cat /etc/persist.txt").await,
+        "version-one"
+    );
+
+    let _ = client
+        .post(format!("{base}/machines/m1/runs"))
+        .json(&json!({ "cmd": "sleep 0.1 && /bin/busybox poweroff -f" }))
+        .send()
+        .await
+        .expect("trigger poweroff");
+    let po_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let cur: Value = client
+            .get(format!("{base}/machines/m1"))
+            .send()
+            .await
+            .expect("poll poweroff")
+            .json()
+            .await
+            .expect("poll poweroff json");
+        if cur["state"].as_str() == Some("stopped")
+            && cur["desiredState"].as_str() == Some("stopped")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < po_deadline,
+            "supervise did not leave powered-off machine stopped: {cur}\n{}",
+            log(&log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    // Start `m1` again before testing daemon restart `autostart` and also
+    // grab `/bin/busybox` from it to build a real `linux/arm64` OCI image.
+    let (status, _) = post_json(&base, "/machines/m1/start", json!({})).await;
+    assert_eq!(status, 200);
+    let busybox = client
+        .get(format!("{base}/machines/m1/files?path=/bin/busybox"))
+        .send()
+        .await
+        .expect("read busybox")
+        .bytes()
+        .await
+        .expect("busybox bytes")
+        .to_vec();
+    assert!(busybox.starts_with(b"\x7fELF"));
+
+    // 10. Daemon restart + `autostart: true`: kill daemon 1, boot daemon 2 on
+    //     the same `--machine-dir`, and confirm `m1` restarts automatically.
+    let _ = child.kill();
+    let _ = child.wait();
+    let (mut child2, api_port2, log_path2) = start_daemon("2");
+    let base2 = format!("http://127.0.0.1:{api_port2}");
+    wait_ready(&client, &mut child2, &base2, &log_path2).await;
+
+    let auto_deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let cur: Value = client
+            .get(format!("{base2}/machines/m1"))
+            .send()
+            .await
+            .expect("poll autostart")
+            .json()
+            .await
+            .expect("autostart json");
+        if cur["state"].as_str() == Some("running") {
+            break;
+        }
+        assert!(
+            Instant::now() < auto_deadline,
+            "autostart did not bring m1 back after daemon restart: {cur}\n{}",
+            log(&log_path2)
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(
+        exec_m(&base2, "m1", "cat /etc/persist.txt").await,
+        "version-one"
+    );
+    // Run history persisted across daemon restart.
+    let kept_runs: Value = client
+        .get(format!("{base2}/machines/m1/runs"))
+        .send()
+        .await
+        .expect("list runs")
+        .json()
+        .await
+        .expect("runs json");
+    assert!(
+        kept_runs
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r["runID"].as_u64() == Some(run_id))),
+        "expected run {run_id} kept across daemon restart: {kept_runs}"
+    );
+
+    // 11. Machine created from a real `linux/arm64` OCI image template.
+    let sha = |bytes: &[u8]| -> String {
+        let h: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{h}")
+    };
+    let gz = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for dir in ["bin", "app", "etc"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_data(&mut h, dir, std::io::empty()).unwrap();
+    }
+    {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o755);
+        h.set_size(busybox.len() as u64);
+        h.set_cksum();
+        tar.append_data(&mut h, "bin/busybox", busybox.as_slice())
+            .unwrap();
+    }
+    // Hardlink `bin/sh` -> `bin/busybox` to verify hardlink extraction into ext4.
+    {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Link);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, "bin/sh", "bin/busybox").unwrap();
+    }
+    for applet in ["cat", "echo", "mkdir", "mount", "sync", "df", "pwd", "env"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_mode(0o777);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, format!("bin/{applet}"), "busybox")
+            .unwrap();
+    }
+    {
+        let banner = b"oci-machine-banner\n";
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o644);
+        h.set_size(banner.len() as u64);
+        h.set_cksum();
+        tar.append_data(&mut h, "app/banner.txt", &banner[..])
+            .unwrap();
+    }
+    let layer = tar.into_inner().unwrap().finish().unwrap();
+    let layer_digest = sha(&layer);
+    let cfg = serde_json::to_vec(&json!({
+        "architecture": "arm64",
+        "os": "linux",
+        "config": {
+            "Env": ["PATH=/bin", "OCI_MACHINE_ENV=persistent"],
+            "WorkingDir": "/app",
+        },
+        "rootfs": { "type": "layers", "diff_ids": [layer_digest] },
+    }))
+    .unwrap();
+    let cfg_digest = sha(&cfg);
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": cfg_digest,
+            "size": cfg.len(),
+        },
+        "layers": [{
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "digest": layer_digest,
+            "size": layer.len(),
+        }],
+    }))
+    .unwrap();
+
+    #[derive(Clone)]
+    struct Reg {
+        blobs: Arc<HashMap<String, Vec<u8>>>,
+        manifest: Arc<Vec<u8>>,
+    }
+    let mut blobs = HashMap::new();
+    blobs.insert(cfg_digest, cfg);
+    blobs.insert(layer_digest, layer);
+    let reg_state = Reg {
+        blobs: Arc::new(blobs),
+        manifest: Arc::new(manifest),
+    };
+    let reg_app = axum::Router::new()
+        .route(
+            "/v2/{ns}/{name}/manifests/{reference}",
+            get(|AxumState(s): AxumState<Reg>| async move {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/vnd.oci.image.manifest.v1+json",
+                    )],
+                    (*s.manifest).clone(),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v2/{ns}/{name}/blobs/{digest}",
+            get(
+                |AxumState(s): AxumState<Reg>,
+                 AxumPath((_, _, digest)): AxumPath<(String, String, String)>| async move {
+                    match s.blobs.get(&digest) {
+                        Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(reg_state);
+    let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind oci reg");
+    let reg_addr = reg_listener.local_addr().expect("reg addr");
+    let reg_task = tokio::spawn(async move {
+        let _ = axum::serve(reg_listener, reg_app).await;
+    });
+
+    let (status, accepted) = post_json(
+        &base2,
+        "/templates",
+        json!({
+            "templateID": "oci-machine-tpl",
+            "image": format!("{reg_addr}/org/app:v1"),
+        }),
+    )
+    .await;
+    assert_eq!(status, 202, "pull oci tpl: {accepted}\n{}", log(&log_path2));
+    let tpl_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list: Vec<Value> = client
+            .get(format!("{base2}/templates"))
+            .send()
+            .await
+            .expect("templates")
+            .json()
+            .await
+            .expect("templates json");
+        if let Some(t) = list
+            .iter()
+            .find(|t| t["templateID"].as_str() == Some("oci-machine-tpl"))
+        {
+            match t["buildStatus"].as_str() {
+                Some("ready") => break,
+                Some("error") => panic!("oci template failed: {t}\n{}", log(&log_path2)),
+                _ => {}
+            }
+        }
+        assert!(Instant::now() < tpl_deadline, "oci template timed out");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (status, oci_m) = post_json(
+        &base2,
+        "/machines",
+        json!({
+            "name": "oci-m1",
+            "templateID": "oci-machine-tpl",
+            "memoryMB": 256,
+            "diskGiB": 1,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "create oci wasm machine: {oci_m}\n{}",
+        log(&log_path2)
+    );
+    assert_eq!(
+        exec_m(
+            &base2,
+            "oci-m1",
+            "pwd && cat /app/banner.txt && echo $OCI_MACHINE_ENV"
+        )
+        .await,
+        "/app\noci-machine-banner\npersistent"
+    );
+    let _ = exec_m(&base2, "oci-m1", "echo kept-on-oci-disk > /app/kept.txt").await;
+    let (status, _) = post_json(&base2, "/machines/oci-m1/stop", json!({})).await;
+    assert_eq!(status, 200);
+    let (status, oci_snap) = post_json(
+        &base2,
+        "/machines/oci-m1/snapshots",
+        json!({ "name": "oci-v1" }),
+    )
+    .await;
+    assert_eq!(status, 201, "oci machine snapshot: {oci_snap}");
+    let oci_snap_id = oci_snap["snapshotID"].as_str().expect("oci snap id");
+    let kept_offline = client
+        .get(format!(
+            "{base2}/machines/oci-m1/snapshots/{oci_snap_id}/file?path=/app/kept.txt"
+        ))
+        .send()
+        .await
+        .expect("oci snap file")
+        .text()
+        .await
+        .expect("oci snap text");
+    assert_eq!(kept_offline, "kept-on-oci-disk\n");
+
+    let (status, _) = post_json(&base2, "/machines/oci-m1/start", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        exec_m(&base2, "oci-m1", "cat /app/kept.txt").await,
+        "kept-on-oci-disk"
+    );
+
+    // Clean stop and delete of both machines.
+    for name in ["oci-m1", "m1"] {
+        let (status, _) = post_json(&base2, &format!("/machines/{name}/stop"), json!({})).await;
+        assert_eq!(status, 200);
+        let del = client
+            .delete(format!("{base2}/machines/{name}"))
+            .send()
+            .await
+            .expect("delete machine");
+        assert_eq!(del.status().as_u16(), 204);
+    }
+    let remaining: Vec<Value> = client
+        .get(format!("{base2}/machines"))
+        .send()
+        .await
+        .expect("list final machines")
+        .json()
+        .await
+        .expect("final machines json");
+    assert!(remaining.is_empty(), "expected 0 machines: {remaining:?}");
+
+    reg_task.abort();
+    let _ = child2.kill();
+    let _ = child2.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

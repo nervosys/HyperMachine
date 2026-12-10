@@ -5403,10 +5403,16 @@ impl HyperMachineOntology {
                     calls reach the guest's kernel, not the host's, but the boundary is \
                     Wasmtime's validator and Cranelift compiler, not the CPU's \
                     virtualization: a bug in either escapes every sandbox on the node. The \
-                    node trusts `iu` and the kernel files it was given. Each machine has one \
-                    vCPU; its root is in its memory and is gone when it ends or is deleted, \
-                    with optional writable ext4 block disks (`diskMount`, `/dev/wda`) and \
-                    shared persistent 9P volumes (`volumeMounts`, over vsock). Pausing it \
+                    The node trusts `iu` and the kernel files it was given. Each machine has one \
+                    vCPU; a sandbox's root is in its memory and is gone when it ends or is \
+                    deleted, with optional writable ext4 block disks (`diskMount`, `/dev/wda`) \
+                    and shared persistent 9P volumes (`volumeMounts`, over vsock). Long-lived \
+                    persistent machines (`POST /machines`, under `--machine-dir`) boot from \
+                    their own ext4 `root.img` (`/dev/wda`) made from `base` or a `linux/arm64` \
+                    OCI template and support `exec`, `files`, `processes`, `runs`, published \
+                    `ports`, `console`, egress `network`, offline `snapshots` + `debugfs` file \
+                    reads, `PATCH` memory/disk resizing, `autostart`, and `restartPolicy` \
+                    (refusing multi-vCPU and firmware disk `image` boot). Pausing a sandbox \
                     (by request, autoPause at its timeout, or \
                     idleTimeout), taking a named or automatic checkpoint, taking a named \
                     snapshot, pulling `linux/arm64` OCI image templates (`POST /templates`), \
@@ -5425,12 +5431,13 @@ impl HyperMachineOntology {
                     clock set and RNG reseeded; open connections end, listeners survive. \
                     Reading checkpoint files restores the checkpoint into a temporary wasm \
                     machine with zero network egress and a scratch copy of any checkpointed \
-                    disk. On a `--network` node its `eth0` is behind its own sandbox \
-                    gateway, with the same policy, DNS and decision log as a VM sandbox; it \
-                    reaches this node's private networks but not the cluster's. That policy \
-                    holds only while the wasm boundary does: a guest that escaped into `iu` \
-                    has the daemon's uid and can open host sockets directly. Resuming or \
-                    forking at another size, `--disk-slot`, and machines are refused."
+                    disk. On a `--network` node (or a machine with `network`) its `eth0` is \
+                    behind its own egress gateway, with the same policy, DNS and decision log \
+                    as a VM; it reaches this node's private networks but not the cluster's. \
+                    That policy holds only while the wasm boundary does: a guest that escaped \
+                    into `iu` has the daemon's uid and can open host sockets directly. \
+                    Resuming or forking at another size, `--disk-slot`, multi-vCPU requests, \
+                    and firmware disk `image` machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5450,6 +5457,8 @@ impl HyperMachineOntology {
                     "node_snapshot_sandbox",
                     "node_request_template_build",
                     "node_start_template_build",
+                    "node_create_machine",
+                    "node_resize_machine",
                     "get_sandbox_network_decisions",
                 ]
                 .into_iter()

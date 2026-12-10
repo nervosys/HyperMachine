@@ -166,9 +166,43 @@ Wasm snapshots hold unencrypted guest memory in owner-only `--process-dir/snapsh
   spare, wake it, attach the sandbox's own gateway policy, and trigger
   background refill.
 
+## Machines
+
+Long-lived persistent [machines](MACHINES.md) (`POST /machines` and its
+lifecycle, `exec`, `files`, `processes`, `runs`, `prompts`, `conversations`,
+published `ports`, `reverse` tunnels, `console`, `network` /
+`network/decisions`, offline disk `snapshots` + `debugfs` file/archive reads,
+and `PATCH` resizing) work on `--backend wasm` under `--machine-dir`:
+
+- **Persistent ext4 root disk (`/dev/wda`).** For a `linux/arm64` OCI template
+  (`POST /templates`), the node unpacks its root tree into a sparse ext4
+  `root.img` with `mkfs.ext4`. For a kernel-bundled template (`base` or
+  `--template NAME=FILE.wasm`), the node formats `root.img` and runs a short
+  one-shot seed boot (`rdinit=/hv2/seed-disk`) that copies the bundled
+  initramfs and `hv2-guest-agentd` onto `/dev/wda`, syncs, unmounts cleanly,
+  and powers off.
+- **Boot and shutdown.** Each start runs `unkernel.wasm` with `--disk root.img`
+  and `rdinit=/hv2/machine-init`, which brings up `lo` and optional DHCP `eth0`
+  via unkernel's busybox, mounts `/dev/wda` as ext4, copies DHCP's
+  `/etc/resolv.conf`, pivots root cleanly onto `/dev/wda`, and execs
+  `/hv2/agentd` as PID 1. Stopping runs `sync` and remounts `/` read-only
+  before stopping `iu` so offline `debugfs` snapshot reads and `e2fsck`
+  (`PATCH` `diskGiB` growth) see a clean filesystem.
+- **Supervision and cleanup.** `machines::supervise` runs on `--backend wasm`,
+  so `autostart` brings machines back after a daemon restart, `restartPolicy:
+  "always"` restarts machines after a guest reboot or crash, and a guest
+  `poweroff` leaves the machine stopped (`iu` exits 0 on `poweroff`, non-zero
+  on `reboot`). Every `iu` child is spawned from a dedicated process-lifetime
+  thread with `PR_SET_PDEATHSIG(SIGKILL)` so a daemon crash or kill never
+  leaves orphan `iu` processes holding `root.img` locks.
+- **Limits.** One vCPU (`cpuCount` must be 1 or omitted on create and `PATCH`),
+  and raw disk `image` boot via PVH firmware (along with `userData`,
+  `guestAgent`, `agents`, and `desktop`) is refused (`--backend vm` only).
+
 ## What is refused
 
-Resuming or forking at another size, `--disk-slot`, and machines.
+Resuming or forking at another size, `--disk-slot`, multi-vCPU requests, and
+firmware disk `image` machines.
 
 ## Volumes
 

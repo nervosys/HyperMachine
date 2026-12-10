@@ -11,11 +11,14 @@ kind from a sandbox:
 | The daemon restarting | the sandbox is lost | the machine starts again by itself (`autostart`) |
 | Starts in | milliseconds (snapshot restore) | seconds (a cold boot from disk) |
 
-Machines are served by Linux nodes (`hv2-sandboxd`) with KVM. Each machine lives
-in a directory under `--machine-dir`, which must be durable storage on that
-node. The default is `<temp>/hv2-sandboxd-machines`. The directory holds
-`machine.json` (what the machine is and whether it should be running) and
-`root.img`.
+Machines are served by Linux nodes (`hv2-sandboxd`) on `--backend vm` (with
+KVM) or `--backend wasm` (software-isolated wasm machines, one vCPU, template
+and `linux/arm64` OCI roots on ext4 `/dev/wda`; see
+[WASM_BACKEND.md](WASM_BACKEND.md#machines) — raw disk `image` firmware boot
+requires `--backend vm`). Each machine lives in a directory under
+`--machine-dir`, which must be durable storage on that node. The default is
+`<temp>/hv2-sandboxd-machines`. The directory holds `machine.json` (what the
+machine is and whether it should be running) and `root.img`.
 
 ## Using one
 

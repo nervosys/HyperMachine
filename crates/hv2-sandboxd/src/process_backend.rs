@@ -400,6 +400,153 @@ async fn start_wasm_machine(
     .map_err(|e| format!("starting wasm machine task failed: {e}"))?
 }
 
+/// Write (atomically) the tiny `machine-init.cpio` archive used to boot every
+/// persistent wasm machine from its ext4 root disk (`/dev/wda`).
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_wasm_machine_init(cfg: &ProcessConfig) -> Result<PathBuf, String> {
+    let bytes = crate::initramfs::build_wasm_machine_init()?;
+    let target = cfg.root_dir.join("machine-init.cpio");
+    let tmp = cfg.root_dir.join(format!(
+        ".machine-init-{}.cpio",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("installing {}: {e}", target.display())
+    })?;
+    Ok(target)
+}
+
+/// Seed a freshly formatted ext4 `disk` with the bundled initramfs of `kernel`
+/// and `cfg.agent` by running `iu` once with [`crate::initramfs::build_wasm_seed_init`].
+#[cfg(target_os = "linux")]
+pub(crate) fn seed_wasm_root_disk(
+    cfg: &ProcessConfig,
+    kernel: &Path,
+    disk: &Path,
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let wasm = cfg
+        .wasm
+        .as_ref()
+        .ok_or_else(|| "seeding a wasm machine disk requires --backend wasm".to_string())?;
+    let agent = std::fs::read(&cfg.agent)
+        .map_err(|e| format!("reading guest agent {}: {e}", cfg.agent.display()))?;
+    let cpio = crate::initramfs::build_wasm_seed_init(&agent)?;
+    let run_dir = next_wasm_run_dir(cfg);
+    make_owner_only_dir(&run_dir)?;
+    let seed_cpio = run_dir.join("seed.cpio");
+    let log_path = run_dir.join("seed.log");
+    let result = (|| -> Result<(), String> {
+        std::fs::write(&seed_cpio, &cpio)
+            .map_err(|e| format!("writing {}: {e}", seed_cpio.display()))?;
+        let log_out = std::fs::File::create(&log_path)
+            .map_err(|e| format!("creating {}: {e}", log_path.display()))?;
+        let log_err = log_out
+            .try_clone()
+            .map_err(|e| format!("cloning {}: {e}", log_path.display()))?;
+        let mut cmd = Command::new(&wasm.iu);
+        cmd.arg("run")
+            .arg(kernel)
+            .arg("--mem")
+            .arg("256")
+            .arg("--disk")
+            .arg(disk)
+            .arg("--initrd-append")
+            .arg(&seed_cpio)
+            .arg("--cmdline")
+            .arg(crate::initramfs::WASM_SEED_CMDLINE)
+            .env("IU_CACHE", &wasm.cache_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_out))
+            .stderr(Stdio::from(log_err));
+        let mut child = hv2_agent::wasm_guest::spawn_tied_to_parent(cmd)
+            .map_err(|e| format!("starting {} to seed root disk: {e}", wasm.iu.display()))?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                        return Err(format!(
+                            "seeding the wasm machine's root disk timed out after 60 s: {}",
+                            log.trim()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("waiting for iu while seeding root disk: {e}"));
+                }
+            }
+        };
+        if !status.success() {
+            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(format!(
+                "seeding the wasm machine's root disk failed ({status}): {}",
+                log.trim()
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&run_dir);
+    result
+}
+
+/// Boot a persistent wasm machine from its ext4 root disk `disk` (`/dev/wda`)
+/// and wrap it as an [`AgentVM`].
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_wasm_machine_from_disk(
+    cfg: &ProcessConfig,
+    kernel: &Path,
+    disk: &Path,
+    memory_mb: u64,
+    ready_timeout: Duration,
+    net: Option<&Path>,
+    run_dir: Option<&Path>,
+) -> Result<AgentVM, String> {
+    use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
+    use hv2_agent::CapabilitySet;
+
+    let wasm = cfg
+        .wasm
+        .as_ref()
+        .ok_or_else(|| "starting a wasm machine requires --backend wasm".to_string())?;
+    let init_cpio = ensure_wasm_machine_init(cfg)?;
+    let run_dir = run_dir.map_or_else(|| next_wasm_run_dir(cfg), Path::to_path_buf);
+    let mut config = WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, run_dir);
+    config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
+    config.cache_dir = Some(wasm.cache_dir.clone());
+    config.net = net.map(Path::to_path_buf);
+    config.disks = vec![disk.to_path_buf()];
+    config.initrd_extra = Some(init_cpio);
+    config.cmdline = Some(crate::initramfs::WASM_MACHINE_CMDLINE.to_string());
+    let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
+    tokio::task::spawn_blocking(move || {
+        let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
+        if let Err(e) = guest.wait_ready(ready_timeout) {
+            let _ = guest.stop();
+            return Err(format!("wasm machine never became ready: {e}"));
+        }
+        Ok(AgentVM::from_wasm(
+            guest,
+            CapabilitySet::all(),
+            memory_bytes,
+        ))
+    })
+    .await
+    .map_err(|e| format!("starting wasm machine task failed: {e}"))?
+}
+
 #[cfg(not(target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_sandbox(

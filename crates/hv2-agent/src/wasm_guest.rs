@@ -42,10 +42,11 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::guest_agent::GuestAgent;
@@ -280,13 +281,69 @@ impl WasmStandby {
     }
 }
 
+/// Spawn `command` from a dedicated process-lifetime spawner thread with
+/// `PR_SET_PDEATHSIG(SIGKILL)` so the child (`iu`) is killed immediately by
+/// the kernel if this process ever dies (including `SIGKILL` / OOM), releasing
+/// exclusive disk locks and memory without leaking orphans.
+///
+/// Linux delivers `PR_SET_PDEATHSIG` when the *spawning thread* exits, not
+/// only when the process exits — so spawning from an ephemeral Tokio blocking
+/// worker thread would kill live `iu` processes when the worker goes idle.
+/// Funneling spawns through one immortal thread ties `PDEATHSIG` strictly to
+/// the process lifetime.
+pub fn spawn_tied_to_parent(command: Command) -> std::io::Result<Child> {
+    type SpawnReq = (Command, mpsc::Sender<std::io::Result<Child>>);
+    static SPAWNER: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
+
+    let tx = SPAWNER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("hv2-wasm-spawn".to_string())
+            .spawn(move || {
+                // SAFETY: `getpid` has no preconditions and always succeeds.
+                let parent_pid = unsafe { libc::getpid() };
+                while let Ok((mut cmd, reply)) = rx.recv() {
+                    // SAFETY: the `pre_exec` closure runs after `fork` and
+                    // before `exec` and invokes only async-signal-safe
+                    // syscalls (`prctl`, `getppid`, `_exit`) with no
+                    // allocations or locks.
+                    unsafe {
+                        cmd.pre_exec(move || {
+                            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                                return Err(std::io::Error::last_os_error());
+                            }
+                            // Close the race where the parent died between
+                            // `fork` and `prctl`.
+                            if libc::getppid() != parent_pid {
+                                libc::_exit(1);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let _ = reply.send(cmd.spawn());
+                }
+            })
+            .expect("start hv2-wasm-spawn thread");
+        Mutex::new(tx)
+    });
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    tx.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .send((command, reply_tx))
+        .map_err(|_| std::io::Error::other("hv2-wasm-spawn thread stopped"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| std::io::Error::other("hv2-wasm-spawn reply dropped"))?
+}
+
 /// A running wasm machine. Stopped when dropped.
 pub struct WasmGuest {
     process: Arc<WasmStandby>,
-    /// Held open and never written: the console's input. At end of input
-    /// the guest's console shell would exit, and init start it again, over
-    /// and over.
-    _console: Option<ChildStdin>,
+    /// Held open for the machine's console input (`iu`'s stdin). Kept open
+    /// when unused because at EOF a guest's console shell would exit and init
+    /// would respawn it in a loop; written to by [`Self::write_console`].
+    console: Mutex<Option<ChildStdin>>,
     run_dir: PathBuf,
     socket: PathBuf,
     control: PathBuf,
@@ -404,7 +461,7 @@ impl WasmGuest {
         if let Some(dir) = &config.cache_dir {
             command.env("IU_CACHE", dir);
         }
-        let mut child = command.spawn().map_err(|e| {
+        let mut child = spawn_tied_to_parent(command).map_err(|e| {
             if config.restore.is_none() && config.initrd_extra.is_none() {
                 let _ = std::fs::remove_file(&archive);
             }
@@ -421,7 +478,7 @@ impl WasmGuest {
         }
         Ok(Self {
             process: Arc::new(WasmStandby::new(child)),
-            _console: console,
+            console: Mutex::new(console),
             run_dir: config.run_dir.clone(),
             socket,
             control,
@@ -475,6 +532,34 @@ impl WasmGuest {
     /// Whether the machine is still running.
     pub fn running(&self) -> bool {
         self.exit_status().is_none()
+    }
+
+    /// Whether the guest powered itself off cleanly (as opposed to asking to
+    /// restart, crashing, or being stopped by the host). `iu` exits with
+    /// status 0 on guest `poweroff` and non-zero on `reboot` or errors.
+    pub fn powered_off(&self) -> bool {
+        !self.process.stopped.load(Ordering::SeqCst)
+            && self.exit_status().is_some_and(|status| status.success())
+    }
+
+    /// Write `bytes` to the machine's console input (`iu`'s stdin).
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] if the machine has no console input or writing
+    /// fails.
+    pub fn write_console(&self, bytes: &[u8]) -> Result<()> {
+        let _ = self.wake()?;
+        let mut guard = self.console.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stdin) = guard.as_mut() else {
+            return Err(AgentError::Script(
+                "the wasm machine has no console input".to_string(),
+            ));
+        };
+        stdin
+            .write_all(bytes)
+            .and_then(|()| stdin.flush())
+            .map_err(|e| AgentError::Script(format!("writing wasm console input: {e}")))
     }
 
     fn exit_status(&self) -> Option<std::process::ExitStatus> {
@@ -988,6 +1073,71 @@ mod tests {
             "standby after exit must be refused"
         );
         assert!(!standby.wake().unwrap(), "wake after exit is a no-op");
+    }
+
+    #[test]
+    fn wasm_guest_powered_off_distinguishes_clean_poweroff_from_reboot_and_host_stop() {
+        let make = |cmd: &str, args: &[&str]| -> WasmGuest {
+            let mut child = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn child");
+            let log = Arc::new(Mutex::new(VecDeque::new()));
+            let console = child.stdin.take();
+            if let Some(out) = child.stdout.take() {
+                keep_tail(out, Arc::clone(&log));
+            }
+            if let Some(err) = child.stderr.take() {
+                keep_tail(err, Arc::clone(&log));
+            }
+            WasmGuest {
+                process: Arc::new(WasmStandby::new(child)),
+                console: Mutex::new(console),
+                run_dir: PathBuf::from("/nonexistent-wasm-test-dir"),
+                socket: PathBuf::from("/nonexistent-wasm-test-dir/vsock.sock"),
+                control: PathBuf::from("/nonexistent-wasm-test-dir/control.sock"),
+                archive: PathBuf::from("/nonexistent-wasm-test-dir/agent.cpio"),
+                log,
+            }
+        };
+
+        // Clean exit 0 (guest poweroff) -> powered_off() is true even on repeated polls.
+        let ok_guest = make("/bin/true", &[]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ok_guest.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!ok_guest.running());
+        assert!(ok_guest.powered_off());
+        assert!(ok_guest.powered_off());
+
+        // Non-zero exit (guest reboot / crash) -> powered_off() is false.
+        let reboot_guest = make("/bin/false", &[]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reboot_guest.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!reboot_guest.running());
+        assert!(!reboot_guest.powered_off());
+
+        // Console input writes to stdin and reaches the child's stdout log.
+        let mut cat_guest = make("/bin/cat", &[]);
+        cat_guest.write_console(b"hello console\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cat_guest.log_text().contains("hello console") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            cat_guest.log_text().contains("hello console"),
+            "{}",
+            cat_guest.log_text()
+        );
+        // Host stop -> powered_off() stays false.
+        let _ = cat_guest.end();
+        assert!(!cat_guest.powered_off());
     }
 
     #[test]
