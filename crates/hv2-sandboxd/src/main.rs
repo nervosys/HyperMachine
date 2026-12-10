@@ -830,9 +830,10 @@ fn parse_options() -> Result<Options, String> {
                         .to_string(),
                 );
             }
-            if opts.require_template {
+            if opts.require_template && opts.backend == Backend::Process {
                 return Err(
-                    "--require-template applies to VM snapshot templates, not --backend process"
+                    "--require-template applies to snapshot templates (--backend vm or \
+                     --backend wasm), not --backend process"
                         .to_string(),
                 );
             }
@@ -2339,7 +2340,8 @@ async fn bring_up(
     let swap = plain_create && disk.is_some() && state.opts.disk_slot;
     // Of another size, restored from the template built at that size when
     // there is one, and otherwise booted while one is built (see sized.rs).
-    let sized = if resized_create && disk.is_none() {
+    // Wasm machines at another size simply cold-boot at that memory size.
+    let sized = if resized_create && disk.is_none() && state.process.is_none() {
         let sized = sized::get(state, template_id, sizes);
         if sized.is_none() {
             sized::want(state, template_id, sizes);
@@ -5836,6 +5838,69 @@ fn start_wasm_network(
     Err("--backend wasm requires Linux".to_string())
 }
 
+/// Temporary deny-all gateway used once while pre-warming a wasm base template
+/// on a `--network` node: answers the guest's DHCP at boot so `eth0` is
+/// configured inside the saved template image while allowing zero egress.
+#[cfg(target_os = "linux")]
+fn start_wasm_template_network(
+    run_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, tokio::task::JoinHandle<()>), String> {
+    struct NetSocketCleanup {
+        socket: std::path::PathBuf,
+        run_dir: std::path::PathBuf,
+    }
+    impl Drop for NetSocketCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.socket);
+            let _ = std::fs::remove_dir(&self.run_dir);
+        }
+    }
+
+    process_backend::make_owner_only_dir(run_dir)?;
+    let socket = run_dir.join("net.sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| {
+        let _ = std::fs::remove_dir(run_dir);
+        format!(
+            "binding the template's network socket {}: {e}",
+            socket.display()
+        )
+    })?;
+    let policy = NetworkPolicy::from_e2b(Some(false), &[], &[], &[], Verdict::Deny)
+        .map_err(|e| e.to_string())?;
+    let gateway = match Gateway::builder(policy)
+        .config(GatewayConfig::default())
+        .build()
+    {
+        Ok(gateway) => gateway,
+        Err(e) => {
+            drop(listener);
+            let _ = std::fs::remove_file(&socket);
+            let _ = std::fs::remove_dir(run_dir);
+            return Err(format!("starting template gateway: {e}"));
+        }
+    };
+    let cleanup = NetSocketCleanup {
+        socket: socket.clone(),
+        run_dir: run_dir.to_path_buf(),
+    };
+    let carrier = tokio::spawn(async move {
+        let _cleanup = cleanup;
+        if let Ok((stream, _)) = listener.accept().await {
+            drop(listener);
+            let _ = hv2_net::stream_link::carry(stream, &gateway).await;
+        }
+    });
+    Ok((socket, carrier))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_wasm_template_network(
+    _run_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, tokio::task::JoinHandle<()>), String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
 /// Wait for a wasm machine's own DHCP client to configure `eth0` from its
 /// gateway, and give the guest the gateway's CA when it intercepts. The
 /// guest's init starts the client at boot; its agent can answer first.
@@ -6957,6 +7022,96 @@ async fn build_template(
     Ok(template)
 }
 
+/// Boot a wasm template kernel once at startup, wait for its agent (and DHCP
+/// when `--network` is enabled), warm `/bin/sh`, and save it to an owner-only
+/// `template.iusnap` image under `--process-dir/templates/`. Plain sandboxes
+/// created from this template restore from that image copy-on-write instead
+/// of cold-booting.
+async fn build_wasm_template(
+    proc_cfg: &process_backend::ProcessConfig,
+    opts: &Options,
+    name: &str,
+    kernel: &str,
+) -> Result<Template, String> {
+    let dir = proc_cfg
+        .root_dir
+        .join("templates")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    process_backend::make_owner_only_dir(&dir)?;
+    let template = Template {
+        snapshot: dir.join("template.iusnap"),
+        dir,
+        owned: true,
+        working_set: Vec::new(),
+    };
+
+    let started = std::time::Instant::now();
+    let run_dir = process_backend::next_wasm_run_dir(proc_cfg);
+    let template_net = if opts.network {
+        Some(start_wasm_template_network(&run_dir)?)
+    } else {
+        None
+    };
+    let vm = match process_backend::start_sandbox(
+        proc_cfg,
+        &format!("template-{name}"),
+        std::path::Path::new(kernel),
+        1,
+        opts.memory_mb,
+        opts.ready_timeout.max(TEMPLATE_BOOT_TIMEOUT),
+        template_net.as_ref().map(|(sock, _)| sock.as_path()),
+        None,
+        None,
+        Some(&run_dir),
+    )
+    .await
+    {
+        Ok(vm) => vm,
+        Err(e) => {
+            if let Some((_, carrier)) = template_net {
+                carrier.abort();
+            }
+            let _ = std::fs::remove_dir(&run_dir);
+            return Err(e);
+        }
+    };
+    let result = async {
+        if opts.network {
+            configure_wasm_guest_network(&vm, None).await?;
+        }
+        if let Err(e) = vm
+            .exec_in_guest(
+                "/bin/sh",
+                &["-c".into(), "true".into()],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            if !guest_has_no_shell(&e.to_string()) {
+                return Err(format!("warming the wasm template: {e}"));
+            }
+        }
+        process_backend::save_wasm_and_stop(&vm, &template.snapshot)
+            .await
+            .map(|_| ())
+    }
+    .await;
+    if let Some((_, carrier)) = template_net {
+        carrier.abort();
+    }
+    if let Err(e) = result {
+        let _ = vm.stop().await;
+        return Err(e);
+    }
+    tracing::info!(
+        "wasm template {name} ready in {:?} at {}",
+        started.elapsed(),
+        template.snapshot.display()
+    );
+    Ok(template)
+}
+
 /// The pages a guest restored from `snapshot` touches to answer its first
 /// request, found by restoring one and asking it.
 async fn working_set(
@@ -7643,7 +7798,24 @@ async fn main() -> std::process::ExitCode {
         }
     }
     let mut templates = BTreeMap::new();
-    if opts.backend == Backend::Vm && !opts.no_template {
+    if opts.backend == Backend::Wasm && !opts.no_template {
+        if let Some(proc_cfg) = &process {
+            for (name, kernel) in &initrds {
+                match build_wasm_template(proc_cfg, &opts, name, kernel).await {
+                    Ok(template) => {
+                        templates.insert(name.clone(), Arc::new(template));
+                    }
+                    Err(e) if opts.require_template => {
+                        eprintln!("hv2-sandboxd: required wasm template {name} failed: {e}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                    Err(e) => tracing::warn!(
+                        "no snapshot for wasm template {name} ({e}); its sandboxes will boot instead"
+                    ),
+                }
+            }
+        }
+    } else if opts.backend == Backend::Vm && !opts.no_template {
         for (name, initrd) in &initrds {
             // Each template is the guest its own initramfs boots: the same
             // build, with that initramfs.
@@ -7672,12 +7844,21 @@ async fn main() -> std::process::ExitCode {
         }
     }
     let template_line = if process.as_ref().is_some_and(|p| p.wasm.is_some()) {
-        format!(
-            "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
-             software isolation, a weaker boundary than a VM); one vCPU, no disk, no network, \
-             no pause; kernel templates: {}",
-            initrds.keys().cloned().collect::<Vec<_>>().join(", ")
-        )
+        if templates.is_empty() {
+            format!(
+                "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
+                 software isolation, a weaker boundary than a VM); one vCPU; kernel templates \
+                 (cold boot): {}",
+                initrds.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        } else {
+            format!(
+                "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
+                 software isolation, a weaker boundary than a VM); one vCPU; sandboxes are restored \
+                 from template images: {}",
+                templates.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        }
     } else if let Some(proc_cfg) = &process {
         let names = if initrds.is_empty() {
             "none (pull OCI images on demand)".to_string()
@@ -8403,7 +8584,7 @@ async fn main() -> std::process::ExitCode {
     // draining a node loses no sandbox. Without one, everything ends --
     // paused ones too, whose snapshots are layered over a template this
     // process is about to delete.
-    if state.store.is_some() && !state.templates.read().is_empty() {
+    if state.process.is_none() && state.store.is_some() && !state.templates.read().is_empty() {
         let running: Vec<String> = state.sandboxes.lock().keys().cloned().collect();
         for id in running {
             match pause_sandbox(&state, &id, false).await {
@@ -8412,7 +8593,7 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    let ids: Vec<String> = if state.store.is_some() {
+    let ids: Vec<String> = if state.process.is_none() && state.store.is_some() {
         state.sandboxes.lock().keys().cloned().collect()
     } else {
         state

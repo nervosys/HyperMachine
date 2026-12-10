@@ -414,6 +414,30 @@ pub(crate) async fn start_sandbox(
 #[cfg(target_os = "linux")]
 const MEMORY_IMAGE: &str = "memory.iusnap";
 
+/// Write a running wasm machine's memory to `image` (in an owner-only parent
+/// directory) and stop it: used for pausing and pre-warming base templates.
+/// Returns what `iu` said it wrote. On an error, any partial `image` is
+/// removed and the machine stays running unless it had already ended.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save_wasm_and_stop(vm: &AgentVM, image: &Path) -> Result<String, String> {
+    if let Some(parent) = image.parent() {
+        make_owner_only_dir(parent)?;
+    }
+    let _ = std::fs::remove_file(image);
+    match vm.save_and_stop(image).await {
+        Ok(written) => Ok(written),
+        Err(e) => {
+            let _ = std::fs::remove_file(image);
+            Err(format!("saving the wasm machine's memory: {e}"))
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn save_wasm_and_stop(_vm: &AgentVM, _image: &Path) -> Result<String, String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
 /// Pause a wasm machine: write its memory to an image in the sandbox's own
 /// directory (owner-only) and stop it. Returns the image, which
 /// [`start_sandbox`] restores from, and what `iu` said it wrote.
@@ -428,14 +452,8 @@ pub(crate) async fn save_wasm_machine(
     let dir = sandbox_dir(cfg, sandbox_id);
     make_owner_only_dir(&dir)?;
     let image = dir.join(MEMORY_IMAGE);
-    let _ = std::fs::remove_file(&image);
-    match vm.save_and_stop(&image).await {
-        Ok(written) => Ok((image, written)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&image);
-            Err(format!("saving the wasm machine's memory: {e}"))
-        }
-    }
+    let written = save_wasm_and_stop(vm, &image).await?;
+    Ok((image, written))
 }
 
 /// Write a running wasm machine's memory to `image` (in an owner-only

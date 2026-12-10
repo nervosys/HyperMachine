@@ -1757,6 +1757,561 @@ async fn a_wasm_machine_snapshots_and_starts_new_sandboxes_from_the_snapshot() {
     let _ = child.wait();
 }
 
+/// A wasm node pre-warms its base template at startup (unless `--no-template`),
+/// honours `--require-template`, restores plain sandboxes copy-on-write with
+/// pre-configured DHCP on `--network` and fresh per-sandbox gateways/RNG, and
+/// falls back to cold boot for sandboxes requesting a custom `memoryMB`.
+#[tokio::test]
+async fn a_wasm_node_prewarms_its_base_template_for_fast_restore_and_supports_no_template() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("prewarm");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &["--memory-mb", "256", "--network", "--require-template"],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // GET /templates reports `base` backed by a snapshot template image.
+    let templates: Value = client
+        .get(format!("{base}/templates"))
+        .send()
+        .await
+        .expect("list templates")
+        .json()
+        .await
+        .expect("templates json");
+    let base_tpl = templates
+        .as_array()
+        .expect("templates array")
+        .iter()
+        .find(|t| t["templateID"] == "base")
+        .expect("base template");
+    assert_eq!(base_tpl["snapshot"], true, "{templates}");
+    assert_eq!(base_tpl["memoryMB"], 256, "{templates}");
+
+    let tpl_images: Vec<_> = walk(&scratch.base.join("wasm/templates"))
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == "template.iusnap"))
+        .collect();
+    assert_eq!(tpl_images.len(), 1, "template image: {tpl_images:?}");
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir_meta =
+            std::fs::metadata(tpl_images[0].parent().expect("parent")).expect("template dir");
+        assert_eq!(
+            dir_meta.mode() & 0o777,
+            0o700,
+            "wasm template dir must be owner-only"
+        );
+    }
+
+    // Plain creates restore from the pre-warmed image behind their own gateways.
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let t0 = Instant::now();
+        let (status, created) = post(
+            "/sandboxes".to_string(),
+            json!({
+                "templateID": "base",
+                "timeout": 120,
+                "allowInternetAccess": false,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            201,
+            "create from pre-warmed base: {created}\n{}",
+            log()
+        );
+        eprintln!("pre-warmed wasm sandbox created in {:.2?}", t0.elapsed());
+        ids.push(
+            created["sandboxID"]
+                .as_str()
+                .expect("sandboxID")
+                .to_string(),
+        );
+    }
+    let (a, b) = (&ids[0], &ids[1]);
+
+    // Independent randomness, pre-configured DHCP, isolated writes, and per-sandbox deny policy.
+    let rng_a = exec(
+        a.clone(),
+        "ip -4 addr show eth0 | grep -q '10.0.2.15/24' && echo ip-ok; \
+         echo only-a > /root/tag.txt; \
+         head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'",
+    )
+    .await;
+    let rng_b = exec(
+        b.clone(),
+        "ip -4 addr show eth0 | grep -q '10.0.2.15/24' && echo ip-ok; \
+         [ -e /root/tag.txt ] && echo leaked || echo own; \
+         head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'",
+    )
+    .await;
+    let lines_a: Vec<&str> = rng_a.lines().collect();
+    let lines_b: Vec<&str> = rng_b.lines().collect();
+    assert_eq!(lines_a.first(), Some(&"ip-ok"), "{rng_a}");
+    assert_eq!(lines_b.get(..2), Some(&["ip-ok", "own"][..]), "{rng_b}");
+    assert_ne!(
+        lines_a.get(1),
+        lines_b.get(2),
+        "sandboxes from pre-warmed template must have independent RNG"
+    );
+
+    let denied = exec(
+        a.clone(),
+        "wget -T 10 -qO- http://1.1.1.1/ 2>&1; echo rc=$?",
+    )
+    .await;
+    assert!(
+        !denied.contains("rc=0"),
+        "policy must deny egress: {denied}"
+    );
+    let decisions: Value = client
+        .get(format!("{base}/sandboxes/{a}/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    assert!(
+        decisions["decisions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|d| d["kind"] == "tcp"
+                && d["verdict"] == "deny"
+                && d["destination"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("1.1.1.1:80")))),
+        "per-sandbox gateway must log deny: {decisions}"
+    );
+
+    // Custom memoryMB differs from the 256 MiB template: falls back to cold boot cleanly.
+    let (status, custom) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 120,
+            "memoryMB": 384,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "resized create: {custom}\n{}", log());
+    let custom_id = custom["sandboxID"].as_str().expect("custom id").to_string();
+    assert_eq!(exec(custom_id.clone(), "echo custom-ok").await, "custom-ok");
+
+    for id in [a, b, &custom_id] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // `--no-template` skips pre-warming and cold-boots sandboxes.
+    let scratch2 = Scratch::new("notpl");
+    let (mut child2, api_port2, log_path2) = daemon(
+        &scratch2,
+        &iu,
+        &kernel,
+        &agent,
+        &["--memory-mb", "256", "--no-template"],
+    );
+    let base2 = format!("http://127.0.0.1:{api_port2}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child2.try_wait().expect("try_wait") {
+            let log2 = std::fs::read_to_string(&log_path2).unwrap_or_default();
+            panic!("--no-template daemon exited early ({status}):\n{log2}");
+        }
+        if client
+            .get(format!("{base2}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "--no-template daemon not ready");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let templates2: Value = client
+        .get(format!("{base2}/templates"))
+        .send()
+        .await
+        .expect("list templates2")
+        .json()
+        .await
+        .expect("templates2 json");
+    let base_tpl2 = templates2
+        .as_array()
+        .expect("templates2 array")
+        .iter()
+        .find(|t| t["templateID"] == "base")
+        .expect("base template2");
+    assert_eq!(base_tpl2["snapshot"], false, "{templates2}");
+    assert!(
+        !scratch2.base.join("wasm/templates").exists(),
+        "--no-template must not write template images"
+    );
+    let _ = child2.kill();
+    let _ = child2.wait();
+}
+
+/// A wasm node builds custom templates via E2B's step-build API (`WORKDIR`,
+/// `COPY`, `ENV`, `RUN`, `startCmd`, `readyCmd`, step cache) and Daytona's
+/// `Dockerfile` builder starting `FROM base`, while refusing OCI `fromImage`.
+#[tokio::test]
+async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::Digest;
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("stepbuild");
+    let (mut child, api_port, log_path) =
+        daemon(&scratch, &iu, &kernel, &agent, &["--memory-mb", "256"]);
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // Build a gzipped tar containing `hello.txt` for the COPY step.
+    let tar_gz = {
+        let gz = GzEncoder::new(Vec::new(), Compression::default());
+        let mut tar = tar::Builder::new(gz);
+        let data = b"from-copy\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, "hello.txt", &data[..])
+            .expect("append tar entry");
+        tar.into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gz")
+    };
+    let files_hash: String = sha2::Sha256::digest(&tar_gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    // 1. Request build via POST /v3/templates.
+    let (status, requested) =
+        post("/v3/templates".to_string(), json!({ "name": "app-wasm" })).await;
+    assert_eq!(status, 202, "request build: {requested}\n{}", log());
+    let build_id = requested["buildID"].as_str().expect("buildID").to_string();
+
+    // OCI fromImage is cleanly refused (400) and leaves the build waiting.
+    let (status, refused) = post(
+        format!("/v2/templates/app-wasm/builds/{build_id}"),
+        json!({ "fromImage": "alpine:3.20", "steps": [] }),
+    )
+    .await;
+    assert_eq!(status, 400, "fromImage must be refused on wasm: {refused}");
+
+    // 2. Upload COPY archive via GET + PUT /templates/{id}/files/{hash}.
+    let link_resp = client
+        .get(format!("{base}/templates/app-wasm/files/{files_hash}"))
+        .send()
+        .await
+        .expect("file link");
+    assert_eq!(link_resp.status(), 201);
+    let link: Value = link_resp.json().await.expect("link json");
+    assert_eq!(link["present"], false, "{link}");
+    let upload_url = link["url"].as_str().expect("upload url");
+    let put = client
+        .put(upload_url)
+        .body(tar_gz)
+        .send()
+        .await
+        .expect("upload copy tar");
+    assert_eq!(put.status(), 200, "upload COPY tar failed");
+
+    // 3. Start step build from `base` with WORKDIR, COPY, ENV, RUN, startCmd & readyCmd.
+    let steps = json!([
+        { "type": "WORKDIR", "args": ["/app"] },
+        { "type": "COPY", "args": ["hello.txt", "/app/hello.txt"], "filesHash": files_hash },
+        { "type": "ENV", "args": ["GREETING", "from-build"] },
+        { "type": "RUN", "args": ["echo built >> /app/hello.txt"] },
+    ]);
+    let start_resp = client
+        .post(format!("{base}/v2/templates/app-wasm/builds/{build_id}"))
+        .json(&json!({
+            "fromTemplate": "base",
+            "steps": steps,
+            "startCmd": "setsid sh -c 'i=0; while :; do i=$((i+1)); echo $i > /app/ticks; sleep 0.2; done' </dev/null >/dev/null 2>&1",
+            "readyCmd": "[ -s /app/ticks ]",
+        }))
+        .send()
+        .await
+        .expect("start build");
+    assert_eq!(start_resp.status(), 202, "start build\n{}", log());
+
+    // Poll until ready.
+    let build_deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st: Value = client
+            .get(format!(
+                "{base}/templates/app-wasm/builds/{build_id}/status"
+            ))
+            .send()
+            .await
+            .expect("build status")
+            .json()
+            .await
+            .expect("status json");
+        match st["status"].as_str() {
+            Some("ready") => break,
+            Some("error") => panic!("build failed: {st}\n{}", log()),
+            _ => {
+                assert!(
+                    Instant::now() < build_deadline,
+                    "build timed out: {st}\n{}",
+                    log()
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+
+    let alias = client
+        .get(format!("{base}/templates/aliases/app-wasm"))
+        .send()
+        .await
+        .expect("alias");
+    assert_eq!(alias.status(), 200);
+
+    // Sandbox started from the built template has WORKDIR, ENV, COPY+RUN output, and live startCmd.
+    let (status, sbx) = post(
+        "/sandboxes".to_string(),
+        json!({ "templateID": "app-wasm", "timeout": 120 }),
+    )
+    .await;
+    assert_eq!(status, 201, "create from built template: {sbx}\n{}", log());
+    let sbx_id = sbx["sandboxID"].as_str().expect("sbx_id").to_string();
+    let check = exec(
+        sbx_id.clone(),
+        "pwd; echo \"$GREETING\"; cat /app/hello.txt; \
+         a=$(cat /app/ticks); sleep 0.6; b=$(cat /app/ticks); \
+         [ \"$b\" -gt \"$a\" ] && echo ticking || echo stopped",
+    )
+    .await;
+    assert_eq!(
+        check,
+        "/app\nfrom-build\nfrom-copy\nbuilt\nticking",
+        "built template state mismatch\n{}",
+        log()
+    );
+    let _ = client
+        .delete(format!("{base}/sandboxes/{sbx_id}"))
+        .send()
+        .await;
+
+    // 4. Second build with identical steps hits the step cache.
+    let (status, req2) = post(
+        "/v3/templates".to_string(),
+        json!({ "name": "app-wasm-cached" }),
+    )
+    .await;
+    assert_eq!(status, 202, "request build2: {req2}");
+    let build2_id = req2["buildID"].as_str().expect("build2").to_string();
+    let start2 = client
+        .post(format!(
+            "{base}/v2/templates/app-wasm-cached/builds/{build2_id}"
+        ))
+        .json(&json!({ "fromTemplate": "base", "steps": steps }))
+        .send()
+        .await
+        .expect("start build2");
+    assert_eq!(start2.status(), 202);
+    let build2_deadline = Instant::now() + Duration::from_secs(60);
+    let st2 = loop {
+        let st: Value = client
+            .get(format!(
+                "{base}/templates/app-wasm-cached/builds/{build2_id}/status"
+            ))
+            .send()
+            .await
+            .expect("build2 status")
+            .json()
+            .await
+            .expect("status2 json");
+        match st["status"].as_str() {
+            Some("ready") => break st,
+            Some("error") => panic!("build2 failed: {st}\n{}", log()),
+            _ => {
+                assert!(Instant::now() < build2_deadline, "build2 timed out: {st}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    };
+    let hit_cache = st2["logEntries"].as_array().is_some_and(|entries| {
+        entries.iter().any(|e| {
+            e["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Steps unchanged: starting from build-cache-"))
+        })
+    });
+    assert!(hit_cache, "expected step cache hit in logs: {st2}");
+
+    // 5. Daytona Dockerfile build starting FROM base works; FROM an OCI image is refused.
+    let (status, dt_refused) = post(
+        "/api/sandbox".to_string(),
+        json!({
+            "buildInfo": { "dockerfileContent": "FROM alpine:3.20\nRUN true\n" },
+            "autoStopInterval": 0,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "Daytona OCI Dockerfile must be refused on wasm: {dt_refused}"
+    );
+
+    let (status, dt) = post(
+        "/api/sandbox".to_string(),
+        json!({
+            "buildInfo": {
+                "dockerfileContent": "FROM base\nWORKDIR /dt\nENV DT_BUILT=yes\nRUN echo daytona-wasm > /dt/proof.txt\n"
+            },
+            "autoStopInterval": 0,
+        }),
+    )
+    .await;
+    assert!(
+        status == 200 || status == 201,
+        "Daytona Dockerfile build on wasm: {status} {dt}\n{}",
+        log()
+    );
+    assert_eq!(dt["state"], "started", "{dt}");
+    let dt_id = dt["id"].as_str().expect("dt id").to_string();
+    let dt_exec: Value = client
+        .post(format!("{base}/api/toolbox/{dt_id}/process/execute"))
+        .json(&json!({ "command": "pwd; echo \"$DT_BUILT\"; cat /dt/proof.txt" }))
+        .send()
+        .await
+        .expect("dt exec")
+        .json()
+        .await
+        .expect("dt exec json");
+    assert_eq!(dt_exec["exitCode"], 0, "{dt_exec}");
+    assert_eq!(dt_exec["result"], "/dt\nyes\ndaytona-wasm\n", "{dt_exec}");
+
+    let _ = client
+        .delete(format!("{base}/api/sandbox/{dt_id}"))
+        .send()
+        .await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
