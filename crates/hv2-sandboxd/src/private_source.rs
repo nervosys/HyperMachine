@@ -5,7 +5,7 @@ use hv2_agent::AgentVM;
 use hv2_cluster::{model::SandboxRecord, private_node::PrivateSourceLease};
 use std::{
     io,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 fn refused() -> io::Error {
@@ -97,17 +97,42 @@ pub(crate) fn acquire(
     Ok((record, Box::new(lease)))
 }
 
+/// How a gateway's [`LocalSourceFactory`] reaches its own fixed [`AgentVM`].
+///
+/// MicroVM sandboxes and warm-pool wasm spares already hold their [`AgentVM`]
+/// when the gateway is built ([`Self::Ready`]). Cold-booting or restoring a
+/// wasm sandbox binds its `net.sock` gateway before `WasmGuest::start` returns
+/// the [`AgentVM`], so it uses [`Self::Deferred`] — returning `WouldBlock`
+/// until [`crate::bring_up`] populates the slot right after launch.
+enum SourceVm {
+    Ready(Weak<AgentVM>),
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Deferred(Arc<OnceLock<Weak<AgentVM>>>),
+}
+
+impl SourceVm {
+    fn upgrade(&self) -> io::Result<Arc<AgentVM>> {
+        match self {
+            Self::Ready(vm) => vm.upgrade().ok_or_else(refused),
+            Self::Deferred(slot) => match slot.get() {
+                None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                Some(vm) => vm.upgrade().ok_or_else(refused),
+            },
+        }
+    }
+}
+
 /// A gateway's fixed source VM. Weak references make late callbacks refuse
 /// after deletion, replacement or daemon teardown rather than retain a VM.
 struct LocalSourceFactory {
     state: Weak<AppState>,
-    vm: Weak<AgentVM>,
+    vm: SourceVm,
     source_id: String,
 }
 impl LocalSourceFactory {
     fn source(&self) -> io::Result<(SandboxRecord, Box<dyn PrivateSourceLease>)> {
         let state = self.state.upgrade().ok_or_else(refused)?;
-        let vm = self.vm.upgrade().ok_or_else(refused)?;
+        let vm = self.vm.upgrade()?;
         acquire(&state, &self.source_id, &vm)
     }
 }
@@ -198,6 +223,26 @@ pub(crate) fn for_gateway(
     source_id: &str,
     vm: &Arc<AgentVM>,
 ) -> io::Result<Option<Arc<dyn hv2_net::gateway::PrivateNetwork>>> {
+    for_gateway_with(state, source_id, SourceVm::Ready(Arc::downgrade(vm)))
+}
+
+/// [`for_gateway`] when the gateway's [`AgentVM`] is bound immediately after
+/// the gateway socket starts (used by `--backend wasm`, which binds `net.sock`
+/// before spawning `iu`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn for_gateway_deferred(
+    state: &Arc<AppState>,
+    source_id: &str,
+    vm_slot: Arc<OnceLock<Weak<AgentVM>>>,
+) -> io::Result<Option<Arc<dyn hv2_net::gateway::PrivateNetwork>>> {
+    for_gateway_with(state, source_id, SourceVm::Deferred(vm_slot))
+}
+
+fn for_gateway_with(
+    state: &Arc<AppState>,
+    source_id: &str,
+    vm: SourceVm,
+) -> io::Result<Option<Arc<dyn hv2_net::gateway::PrivateNetwork>>> {
     if !super::forwards::private_transport_enabled(
         state.node.is_some(),
         state.opts.cluster_token.as_deref(),
@@ -220,7 +265,7 @@ pub(crate) fn for_gateway(
     Ok(Some(Arc::new(GatewayPrivateRouter {
         factory: Arc::new(LocalSourceFactory {
             state: Arc::downgrade(state),
-            vm: Arc::downgrade(vm),
+            vm,
             source_id: source_id.into(),
         }),
         store: node.store().clone(),
@@ -295,7 +340,7 @@ mod tests {
         use hv2_cluster::private_router::PrivateSourceLeaseFactory;
         let factory = LocalSourceFactory {
             state: Weak::new(),
-            vm: Weak::new(),
+            vm: SourceVm::Ready(Weak::new()),
             source_id: "source".into(),
         };
         assert!(
@@ -304,5 +349,22 @@ mod tests {
         assert!(hv2_cluster::private_router::PrivateSourceRouter::owns_name(
             "unknown.team.hv2.internal"
         ));
+    }
+
+    #[test]
+    fn deferred_source_vm_blocks_until_bound_then_refuses_when_dropped() {
+        let slot: Arc<OnceLock<Weak<AgentVM>>> = Arc::new(OnceLock::new());
+        let deferred = SourceVm::Deferred(Arc::clone(&slot));
+        assert_eq!(
+            deferred.upgrade().err().map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        // Once bound to a dead weak handle, it immediately refuses (never
+        // spins on WouldBlock again).
+        let _ = slot.set(Weak::new());
+        assert_eq!(
+            deferred.upgrade().err().map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
     }
 }

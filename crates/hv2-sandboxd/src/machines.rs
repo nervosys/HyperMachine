@@ -871,11 +871,12 @@ async fn boot_wasm(state: &Arc<AppState>, machine: &Stored, slot: Slot) -> Resul
     let run_dir = crate::process_backend::next_wasm_run_dir(proc_cfg);
     let (net_sock, live_net, wake_slot) = match spec {
         Some(spec) => {
-            let (sock, net, slot) = crate::start_wasm_network(
+            let (sock, net, slot, _) = crate::start_wasm_network(
                 state,
                 &run_dir,
                 &machine.id,
                 spec,
+                false,
                 machine.team.as_ref(),
             )?;
             (Some(sock), Some(net), Some(slot))
