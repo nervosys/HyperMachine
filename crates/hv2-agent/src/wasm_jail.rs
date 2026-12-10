@@ -21,6 +21,20 @@
 //!     reads of unencrypted guest memory);
 //!   - `RLIMIT_CORE = 0` (prevents crashing `iu` from dumping guest memory to
 //!     a core file).
+//! * **Seccomp-BPF** (Linux `x86_64` and `aarch64`, zero privilege):
+//!   - Rejects foreign syscall architectures and x32 ABI (`SECCOMP_RET_KILL_PROCESS`)
+//!     so 32-bit `socketcall` / `int 0x80` cannot bypass filtering;
+//!   - Restricts `socket` and `socketpair` strictly to `AF_UNIX` (used for
+//!     `vsock.sock`, `control.sock`, `net.sock`), returning `EPERM` for every
+//!     other family (`AF_INET`, `AF_INET6`, `AF_PACKET`, `AF_NETLINK`,
+//!     `AF_VSOCK`, etc.) — closing UDP, ICMP, raw, and netlink sockets that
+//!     Landlock does not cover;
+//!   - Denies `io_uring_*` (preventing io_uring seccomp bypass), `ptrace`,
+//!     `process_vm_{readv,writev}`, `pidfd_getfd`, `bpf`, `perf_event_open`,
+//!     `userfaultfd`, `unshare`, `setns`, `mount`/`umount2`/`pivot_root`/
+//!     `chroot`/`open_tree`/`move_mount`/`fsopen`/`fsmount`, kernel keyring
+//!     syscalls (`keyctl`, `add_key`, `request_key`), and `kexec_load` with
+//!     `EPERM`.
 //! * **Landlock** (Linux 5.13+, zero privilege, zero namespaces):
 //!   - **ABI >= 1 (filesystem)**: allows read/exec of system libraries and
 //!     `iu`, read-only access to the guest kernel, optional initrd/restore
@@ -69,6 +83,202 @@ const NET_CONNECT_TCP: u64 = 1 << 1;
 const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
 
+// Classic BPF and seccomp ABI constants, matching `<linux/filter.h>` and
+// `<linux/seccomp.h>`.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+))]
+mod seccomp {
+    pub const BPF_LD: u16 = 0x00;
+    pub const BPF_W: u16 = 0x00;
+    pub const BPF_ABS: u16 = 0x20;
+    pub const BPF_JMP: u16 = 0x05;
+    pub const BPF_JEQ: u16 = 0x10;
+    #[cfg(target_arch = "x86_64")]
+    pub const BPF_JGE: u16 = 0x30;
+    pub const BPF_K: u16 = 0x00;
+    pub const BPF_RET: u16 = 0x06;
+
+    pub const SECCOMP_SET_MODE_FILTER: libc::c_ulong = 1;
+    pub const SECCOMP_GET_ACTION_AVAIL: libc::c_ulong = 2;
+    pub const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+    pub const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+    pub const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+
+    /// `struct seccomp_data` field byte offsets (little-endian 64-bit).
+    pub const OFFSET_NR: u32 = 0;
+    pub const OFFSET_ARCH: u32 = 4;
+    pub const OFFSET_ARG0_LO: u32 = 16;
+    pub const OFFSET_ARG0_HI: u32 = 20;
+
+    #[cfg(target_arch = "x86_64")]
+    pub const AUDIT_ARCH: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    pub const AUDIT_ARCH: u32 = 0xC000_00B7;
+    #[cfg(target_arch = "x86_64")]
+    pub const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+
+    /// High-risk host syscalls `iu` never needs. Denied with `EPERM`.
+    pub const DENIED_SYSCALLS: &[libc::c_long] = &[
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_pidfd_getfd,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_userfaultfd,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_open_tree,
+        libc::SYS_move_mount,
+        libc::SYS_fsopen,
+        libc::SYS_fsmount,
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_kexec_load,
+    ];
+
+    fn stmt(code: u16, k: u32) -> libc::sock_filter {
+        libc::sock_filter {
+            code,
+            jt: 0,
+            jf: 0,
+            k,
+        }
+    }
+
+    fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+        libc::sock_filter { code, jt, jf, k }
+    }
+
+    pub fn supported() -> bool {
+        let action: u32 = SECCOMP_RET_ERRNO;
+        // SAFETY: `SECCOMP_GET_ACTION_AVAIL` only queries kernel support and
+        // does not modify the calling thread's seccomp state.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                SECCOMP_GET_ACTION_AVAIL,
+                0usize,
+                &raw const action,
+            )
+        };
+        if rc == 0 {
+            return true;
+        }
+        // SAFETY: querying seccomp mode has no side effects.
+        unsafe { libc::prctl(libc::PR_GET_SECCOMP, 0, 0, 0, 0) >= 0 }
+    }
+
+    /// Build the BPF filter program before `fork` so `pre_exec` performs zero
+    /// allocations.
+    pub fn build_filter() -> Vec<libc::sock_filter> {
+        let denied_count = u8::try_from(DENIED_SYSCALLS.len())
+            .expect("DENIED_SYSCALLS must stay below 240 entries");
+        let mut prog = Vec::with_capacity(DENIED_SYSCALLS.len() + 16);
+
+        // 1. Validate host syscall architecture (closes 32-bit int 0x80 /
+        //    socketcall ABI bypasses).
+        prog.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARCH));
+        prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 1, 0));
+        prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
+
+        // 2. Load syscall number (and reject x32 ABI on x86_64).
+        prog.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_NR));
+        #[cfg(target_arch = "x86_64")]
+        {
+            prog.push(jump(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1));
+            prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
+        }
+
+        // 3. Always-denied syscalls jump straight to the trailing `RET_EPERM`.
+        //    Layout after this loop (8 instructions, indices T..=T+7):
+        //      T+0: jeq SYS_socket      -> T+2 (check_af_unix), else T+1
+        //      T+1: jeq SYS_socketpair  -> T+2 (check_af_unix), else T+6 (RET_ALLOW)
+        //      T+2: ld  arg0_hi
+        //      T+3: jeq 0               -> T+4, else T+7 (RET_EPERM)
+        //      T+4: ld  arg0_lo
+        //      T+5: jeq AF_UNIX         -> T+6 (RET_ALLOW), else T+7 (RET_EPERM)
+        //      T+6: ret SECCOMP_RET_ALLOW
+        //      T+7: ret SECCOMP_RET_ERRNO | EPERM
+        for (idx, &nr) in DENIED_SYSCALLS.iter().enumerate() {
+            let remaining = denied_count - (idx as u8);
+            prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, remaining + 6, 0));
+        }
+
+        // 4. Restrict `socket` and `socketpair` strictly to `AF_UNIX`.
+        prog.push(jump(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            libc::SYS_socket as u32,
+            1,
+            0,
+        ));
+        prog.push(jump(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            libc::SYS_socketpair as u32,
+            0,
+            4,
+        ));
+        prog.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARG0_HI));
+        prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 3));
+        prog.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARG0_LO));
+        prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, libc::AF_UNIX as u32, 0, 1));
+
+        prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        prog.push(stmt(
+            BPF_RET | BPF_K,
+            SECCOMP_RET_ERRNO | (libc::EPERM as u32),
+        ));
+        prog
+    }
+
+    /// Install `program` on the calling thread (`PR_SET_NO_NEW_PRIVS` must
+    /// already be set). Async-signal-safe: zero allocations, zero locks.
+    pub unsafe fn install(program: &[libc::sock_filter]) -> std::io::Result<()> {
+        let fprog = libc::sock_fprog {
+            len: program.len() as libc::c_ushort,
+            filter: program.as_ptr().cast_mut(),
+        };
+        let rc = libc::syscall(
+            libc::SYS_seccomp,
+            SECCOMP_SET_MODE_FILTER,
+            0usize,
+            &raw const fprog,
+        );
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_endian = "little"
+)))]
+mod seccomp {
+    pub fn supported() -> bool {
+        false
+    }
+
+    pub fn build_filter() -> Vec<libc::sock_filter> {
+        Vec::new()
+    }
+
+    pub unsafe fn install(_program: &[libc::sock_filter]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
@@ -107,12 +317,20 @@ pub struct ConfinementStatus {
     pub tcp_network: bool,
     /// Cross-domain signal and abstract-Unix-socket blocking (Landlock ABI >= 6).
     pub ipc_scope: bool,
+    /// Seccomp-BPF `AF_UNIX`-only socket and dangerous-syscall filtering
+    /// (Linux `x86_64` and `aarch64`).
+    pub seccomp: bool,
 }
 
 impl ConfinementStatus {
     /// Human-readable one-line summary for daemon startup logs.
     #[must_use]
     pub fn summary(&self) -> String {
+        let seccomp_part = if self.seccomp {
+            "seccomp(unix-only-sockets), "
+        } else {
+            ""
+        };
         match self.landlock_abi {
             Some(abi) => {
                 let mut layers = vec!["fs"];
@@ -123,18 +341,20 @@ impl ConfinementStatus {
                     layers.push("signal+unix-scope");
                 }
                 format!(
-                    "Landlock ABI {abi} ({}), no_new_privs, dumpable=0, core=0, env_clear",
+                    "Landlock ABI {abi} ({}), {seccomp_part}no_new_privs, dumpable=0, core=0, \
+                     env_clear",
                     layers.join("+")
                 )
             }
-            None => "basic only (Landlock unavailable on this kernel; no_new_privs, dumpable=0, \
-                 core=0, env_clear)"
-                .to_string(),
+            None => format!(
+                "basic only (Landlock unavailable on this kernel; {seccomp_part}no_new_privs, \
+                 dumpable=0, core=0, env_clear)"
+            ),
         }
     }
 }
 
-/// Probe what Landlock confinement layers this Linux kernel supports.
+/// Probe what Landlock and seccomp confinement layers this Linux kernel supports.
 #[must_use]
 pub fn probe() -> ConfinementStatus {
     let abi = landlock_abi().ok();
@@ -143,6 +363,7 @@ pub fn probe() -> ConfinementStatus {
         filesystem: abi.is_some(),
         tcp_network: abi.is_some_and(|v| v >= 4),
         ipc_scope: abi.is_some_and(|v| v >= 6),
+        seccomp: seccomp::supported(),
     }
 }
 
@@ -416,10 +637,22 @@ pub fn spawn_confined(
         Some(jail) => build_ruleset(jail, confinement).map_err(std::io::Error::other)?,
         None => None,
     };
+    let seccomp_strict = confinement == WasmConfinement::Strict;
+    let seccomp_prog = match jail {
+        Some(_) if seccomp::supported() => Some(seccomp::build_filter()),
+        Some(_) if seccomp_strict => {
+            return Err(std::io::Error::other(
+                "seccomp-bpf confinement is unavailable on this host",
+            ));
+        }
+        _ => None,
+    };
 
     type SpawnReq = (
         Command,
         Option<OwnedFd>,
+        Option<Vec<libc::sock_filter>>,
+        bool,
         mpsc::Sender<std::io::Result<Child>>,
     );
     static SPAWNER: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
@@ -431,7 +664,7 @@ pub fn spawn_confined(
             .spawn(move || {
                 // SAFETY: `getpid` has no preconditions and always succeeds.
                 let parent_pid = unsafe { libc::getpid() };
-                while let Ok((mut cmd, ruleset_fd, reply)) = rx.recv() {
+                while let Ok((mut cmd, ruleset_fd, seccomp_prog, strict, reply)) = rx.recv() {
                     let raw_ruleset = ruleset_fd.as_ref().map_or(-1, AsRawFd::as_raw_fd);
                     // SAFETY: the `pre_exec` closure runs after `fork` and
                     // before `exec` and invokes only async-signal-safe raw
@@ -484,6 +717,13 @@ pub fn spawn_confined(
                                 }
                                 libc::close(raw_ruleset);
                             }
+                            if let Some(prog) = seccomp_prog.as_deref().filter(|p| !p.is_empty()) {
+                                if let Err(e) = seccomp::install(prog) {
+                                    if strict {
+                                        return Err(e);
+                                    }
+                                }
+                            }
                             Ok(())
                         });
                     }
@@ -501,7 +741,7 @@ pub fn spawn_confined(
     let (reply_tx, reply_rx) = mpsc::channel();
     tx.lock()
         .unwrap_or_else(|e| e.into_inner())
-        .send((command, ruleset, reply_tx))
+        .send((command, ruleset, seccomp_prog, seccomp_strict, reply_tx))
         .map_err(|_| std::io::Error::other("hv2-wasm-spawn thread stopped"))?;
     reply_rx
         .recv()
@@ -548,13 +788,14 @@ mod tests {
 
         let probe_script = format!(
             r#"
-import errno, json, os, resource, socket
+import ctypes, errno, json, os, resource, socket
 
 res = {{}}
 res["env_secret_present"] = "HV2_CANARY_TOKEN" in os.environ
 res["rlimit_core"] = list(resource.getrlimit(resource.RLIMIT_CORE))
 status_txt = open("/proc/self/status").read()
 res["no_new_privs"] = "NoNewPrivs:\t1" in status_txt
+res["seccomp_filter"] = "Seccomp:\t2" in status_txt
 
 def check_err(fn):
     try:
@@ -576,6 +817,11 @@ def unix_connect():
     finally:
         s.close()
 res["unix_connect"] = check_err(unix_connect)
+def unix_pair():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    a.close()
+    b.close()
+res["unix_socketpair"] = check_err(unix_pair)
 def tcp_connect():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(2)
@@ -591,6 +837,26 @@ def tcp_bind():
     finally:
         s.close()
 res["tcp_bind"] = check_err(tcp_bind)
+def udp_v4():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.close()
+res["udp_v4"] = check_err(udp_v4)
+def udp_v6():
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    s.close()
+res["udp_v6"] = check_err(udp_v6)
+def netlink():
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+    s.close()
+res["netlink"] = check_err(netlink)
+libc = ctypes.CDLL(None, use_errno=True)
+def call_io_uring():
+    buf = ctypes.create_string_buffer(120)
+    rc = libc.syscall({sys_io_uring_setup}, 1, buf)
+    if rc < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+res["io_uring_setup"] = check_err(call_io_uring)
 res["signal_parent"] = check_err(lambda: os.kill({parent_pid}, 0))
 print(json.dumps(res))
 "#,
@@ -602,6 +868,7 @@ print(json.dumps(res))
             run_file = run_dir.join("ok.txt").to_str().unwrap(),
             unix_sock = unix_sock.to_str().unwrap(),
             tcp_port = tcp_port,
+            sys_io_uring_setup = libc::SYS_io_uring_setup,
         );
 
         let jail = WasmJail {
@@ -643,13 +910,22 @@ print(json.dumps(res))
         assert_eq!(report["read_kernel"], "ok", "{report}");
         assert_eq!(report["write_run_dir"], "ok", "{report}");
         assert_eq!(report["unix_connect"], "ok", "{report}");
+        assert_eq!(report["unix_socketpair"], "ok", "{report}");
 
         if status.filesystem {
             assert_eq!(report["read_secret"], "EACCES", "{report}");
             assert_eq!(report["read_parent_env"], "EACCES", "{report}");
             assert_eq!(report["write_ro_cache"], "EACCES", "{report}");
         }
-        if status.tcp_network {
+        if status.seccomp {
+            assert_eq!(report["seccomp_filter"], true, "{report}");
+            assert_eq!(report["tcp_connect"], "EPERM", "{report}");
+            assert_eq!(report["tcp_bind"], "EPERM", "{report}");
+            assert_eq!(report["udp_v4"], "EPERM", "{report}");
+            assert_eq!(report["udp_v6"], "EPERM", "{report}");
+            assert_eq!(report["netlink"], "EPERM", "{report}");
+            assert_eq!(report["io_uring_setup"], "EPERM", "{report}");
+        } else if status.tcp_network {
             assert_eq!(report["tcp_connect"], "EACCES", "{report}");
             assert_eq!(report["tcp_bind"], "EACCES", "{report}");
         }

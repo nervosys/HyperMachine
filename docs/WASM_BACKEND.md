@@ -284,8 +284,10 @@ no network device at all.
 - **Private networks.** Its gateway routes to both this node's `/networks` and
   authenticated mTLS cluster private networks (`PrivateNetworks::LocalAndCluster`),
   as a VM sandbox's does (a peer is reached through its agent, over vsock).
-  End-to-end tests verify wasm sandboxes and their forks reaching each other by
-  alias while non-members are blocked.
+  End-to-end tests verify both node-local aliases (including forks) and
+  cross-node mTLS `<sandbox-id>.<tag>.hv2.internal` / compose service aliases
+  between two clustered wasm nodes, while non-members and revoked members are
+  blocked.
 
 `tools/check-wasm-gateway.py` exercises the same link with `hv2-net`'s
 `stream_gateway` example, outside sandboxd: an allowed name over TCP both
@@ -293,9 +295,10 @@ ways (a 4 MiB download at about 33 MiB/s in WSL), and a name and an address
 the policy refuses, each in the decision log.
 
 The gateway is the enforcement point only while the wasm boundary holds. On
-Linux 6.7+ (Landlock ABI >= 4), host-side Landlock confinement also denies
-`iu` all direct host TCP `bind`/`connect` calls (`EACCES`), though UDP and
-other non-TCP sockets are not restricted by Landlock; see
+Linux `x86_64` and `aarch64`, host-side `seccomp-bpf` confinement restricts
+`iu`'s `socket` and `socketpair` calls strictly to `AF_UNIX` (blocking direct
+host TCP, UDP, ICMP, raw, packet, netlink, and host vsock sockets with `EPERM`),
+layered with Landlock ABI >= 4 TCP bind/connect denial on Linux 6.7+; see
 [The boundary](#the-boundary).
 
 ## The boundary
@@ -313,8 +316,23 @@ not reachable from the sandbox. But the primary boundary is still software:
     only `IU_CACHE` — daemon secrets like `HV2_CLUSTER_TOKEN` are never
     inherited), `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE(0)`, `RLIMIT_CORE=0`,
     and `PR_SET_PDEATHSIG(SIGKILL)` from an immortal spawner thread.
+  - **Seccomp-BPF (Linux `x86_64` and `aarch64`, automatic when supported;
+    required by `--require-wasm-confinement`):**
+    - Rejects foreign syscall architectures and x32 ABI with
+      `SECCOMP_RET_KILL_PROCESS` (preventing 32-bit `int 0x80` / `socketcall`
+      ABI bypasses).
+    - Restricts `socket` and `socketpair` strictly to `AF_UNIX` (used for
+      `vsock.sock`, `control.sock`, `net.sock`), returning `EPERM` for every
+      other address family (`AF_INET`, `AF_INET6`, `AF_PACKET`, `AF_NETLINK`,
+      `AF_VSOCK`, etc.) — closing direct host TCP, UDP, ICMP, raw, and netlink
+      sockets even on kernels older than Landlock ABI 4.
+    - Denies high-risk escape/bypass syscalls that `iu` never needs
+      (`io_uring_*`, `ptrace`, `process_vm_{readv,writev}`, `pidfd_getfd`,
+      `bpf`, `perf_event_open`, `userfaultfd`, `unshare`, `setns`, `mount`,
+      `umount2`, `pivot_root`, `chroot`, `open_tree`, `move_mount`, `fsopen`,
+      `fsmount`, `keyctl`, `add_key`, `request_key`, `kexec_load`) with `EPERM`.
   - **Landlock (Linux 5.13+, automatic when supported; `--require-wasm-confinement`
-    refuses startup without it):**
+    refuses startup without both Landlock and seccomp-bpf):**
     - **Filesystem (ABI >= 1):** `iu` can read only system libraries, its own
       binary, the guest kernel, optional initrd/restore image, its own
       `/proc/self` (never `/proc/<daemon>`), and a **read-only** precompiled
@@ -323,10 +341,9 @@ not reachable from the sandbox. But the primary boundary is still software:
       snapshots are staged before the daemon moves them out) and its own
       attached disk; host files (`$HOME`, secrets) and sibling sandboxes'
       `.iusnap` images or disks return `EACCES`.
-    - **TCP network (ABI >= 4, Linux 6.7+):** denies all direct host TCP
-      `bind` and `connect` calls (`EACCES`) while keeping `AF_UNIX` sockets
-      (`vsock.sock`, `control.sock`, `net.sock`) working. UDP and non-TCP
-      sockets are not covered by Landlock network rules.
+    - **TCP network (ABI >= 4, Linux 6.7+):** defense-in-depth denial of direct
+      host TCP `bind` and `connect` (`EACCES`) layered alongside seccomp's
+      `AF_UNIX`-only socket filter.
     - **IPC scope (ABI >= 6, Linux 6.12+):** enables `LANDLOCK_SCOPE_SIGNAL`
       and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, blocking an escaped `iu` from
       signalling `hv2-sandboxd` or sibling `iu` processes (`EPERM`) or
@@ -334,7 +351,7 @@ not reachable from the sandbox. But the primary boundary is still software:
 - The node trusts `iu`, the kernel files and the agent it was given. Give
   them from paths only the operator can write.
 
-Even with Landlock confinement, this is still software isolation plus same-uid
-host confinement — weaker than hardware virtualization. Use the microVM
-backend for mutually untrusted tenants. The guardrail
+Even with Landlock and seccomp-bpf confinement, this is still software
+isolation plus same-uid host confinement — weaker than hardware virtualization.
+Use the microVM backend for mutually untrusted tenants. The guardrail
 `wasm-backend-is-software-isolation` in the ontology says the same to agents.

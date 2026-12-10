@@ -10016,3 +10016,557 @@ mod team_scope_tests {
         assert_eq!(both, vec!["sbx-blue".to_owned(), "sbx-red".to_owned()]);
     }
 }
+
+/// Real two-node `--backend wasm` cluster mTLS private networking end-to-end:
+/// verifies that sandboxes booted on two separate clustered wasm nodes resolve
+/// `<sandbox-id>.<tag>.hv2.internal` and compose service aliases over
+/// `PrivateNetworks::LocalAndClusterDeferred` + mTLS + cluster token, while
+/// non-members and revoked members are refused.
+#[cfg(all(test, target_os = "linux"))]
+mod wasm_cluster_private_network_tests {
+    use super::*;
+    use hv2_cluster::model::SandboxRecord;
+    use hv2_cluster::node::{NodeAgent, NodeConfig};
+    use hv2_cluster::ownership::OwnerId;
+    use hv2_cluster::private_networks::{MembershipChange, NetworkMembershipState, NetworkTag};
+    use hv2_cluster::private_router::{COMPOSE_PROJECT, COMPOSE_SERVICE};
+    use hv2_cluster::store::{ClusterStore, MemoryStore};
+    use std::path::{Path, PathBuf};
+
+    fn wasm_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let get = |var: &str| {
+            let v = std::env::var(var).ok()?;
+            let p = PathBuf::from(v);
+            p.is_file().then_some(p)
+        };
+        let iu = get("HV2_IU")?;
+        let kernel = get("HV2_WASM_KERNEL")?;
+        let agent = get("HV2_WASM_AGENTD")?;
+        Some((iu, kernel, agent))
+    }
+
+    fn generate_mtls_pems(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let openssl = Path::new("/usr/bin/openssl");
+        if !openssl.is_file() {
+            return None;
+        }
+        let ca_key = dir.join("ca.key");
+        let ca_pem = dir.join("ca.pem");
+        let node_key = dir.join("node.key");
+        let node_csr = dir.join("node.csr");
+        let node_pem = dir.join("node.pem");
+        let node_ext = dir.join("node.ext");
+        std::fs::write(
+            &node_ext,
+            "basicConstraints=CA:FALSE\n\
+             keyUsage=critical,digitalSignature\n\
+             extendedKeyUsage=serverAuth,clientAuth\n\
+             subjectAltName=DNS:hv2-node,IP:127.0.0.1\n",
+        )
+        .expect("write node.ext");
+
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(openssl)
+                .args(args)
+                .output()
+                .expect("run openssl");
+            assert!(
+                out.status.success(),
+                "openssl {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=hv2-wasm-test-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ]);
+        run(&[
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            node_key.to_str().unwrap(),
+            "-out",
+            node_csr.to_str().unwrap(),
+            "-subj",
+            "/CN=hv2-node",
+        ]);
+        run(&[
+            "x509",
+            "-req",
+            "-in",
+            node_csr.to_str().unwrap(),
+            "-CA",
+            ca_pem.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-out",
+            node_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-extfile",
+            node_ext.to_str().unwrap(),
+        ]);
+        Some((ca_pem, node_pem, node_key))
+    }
+
+    async fn build_wasm_node(
+        node_id: &str,
+        dir: &Path,
+        iu: &Path,
+        kernel: &Path,
+        agent: &Path,
+        store: Arc<dyn ClusterStore>,
+        pems: &(PathBuf, PathBuf, PathBuf),
+        token: &str,
+    ) -> (Arc<AppState>, tokio::sync::oneshot::Sender<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mTLS api");
+        let api_addr = listener.local_addr().expect("api_addr");
+        let api_url = format!("https://127.0.0.1:{}", api_addr.port());
+        let proxy_addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+
+        let proc_dir = dir.join(format!("{node_id}-wasm"));
+        let suspend_dir = dir.join(format!("{node_id}-suspended"));
+        std::fs::create_dir_all(&suspend_dir).expect("suspend_dir");
+        let proc_cfg = process_backend::init_wasm(
+            agent.to_path_buf(),
+            iu.to_path_buf(),
+            proc_dir.clone(),
+            true,
+        )
+        .expect("init_wasm");
+
+        let mut initrds = BTreeMap::new();
+        initrds.insert("base".to_string(), kernel.to_string_lossy().into_owned());
+
+        let node_agent = NodeAgent::new(
+            Arc::clone(&store),
+            NodeConfig {
+                id: node_id.to_string(),
+                api: api_url.clone(),
+                proxy: proxy_addr,
+                capacity: 8,
+                ttl: Duration::from_secs(60),
+                jwk: None,
+                templates: vec!["base".to_string()],
+            },
+        );
+        node_agent.join().await.expect("node join");
+
+        let opts = Options {
+            backend: Backend::Wasm,
+            rootfs: None,
+            process_dir: Some(proc_dir),
+            process_binds: Vec::new(),
+            wasm_iu: Some(iu.to_path_buf()),
+            wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
+            require_wasm_confinement: true,
+            port: api_addr.port(),
+            proxy_port: 1,
+            bind: None,
+            allow_unauthenticated: false,
+            proxy_open: false,
+            bind_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            tls_cert: None,
+            tls_key: None,
+            kernel: String::new(),
+            initrd: String::new(),
+            memory_mb: 256,
+            cpu_cores: 1,
+            ready_timeout: Duration::from_secs(30),
+            cold_start_concurrency: None,
+            guest_transport: GuestTransport::default(),
+            network: true,
+            egress_secrets_file: None,
+            egress_upstream_ca: None,
+            egress_default: Verdict::Deny,
+            allow_private_egress_proxy: false,
+            shields: shields::ShieldOptions::default(),
+            verify_upload_hash: false,
+            tenant_reserved: Vec::new(),
+            capacity: 8,
+            cluster_store: Some("memory:".to_string()),
+            cluster_namespace: "wasm-test".to_string(),
+            node_id: Some(node_id.to_string()),
+            advertise_api: Some(api_url),
+            advertise_proxy: Some(proxy_addr.to_string()),
+            cluster_token: Some(token.to_string()),
+            node_ttl: Duration::from_secs(60),
+            registration_reconcile_interval: None,
+            no_template: true,
+            require_template: false,
+            prefault: false,
+            no_net_offload: false,
+            fips: false,
+            templates: Vec::new(),
+            guest_kit: None,
+            volume_dir: None,
+            disk_dir: None,
+            machine_dir: None,
+            machine_ports: (20000, 29999),
+            machine_port_address: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            firmware: None,
+            guest_agent: None,
+            image_dir: None,
+            lit: None,
+            lit_remotes: Vec::new(),
+            git_remotes: Vec::new(),
+            git_credentials: Vec::new(),
+            git_in_sandbox: false,
+            team_git_credentials: Vec::new(),
+            otlp_flags: hv2_cluster::otlp::Flags::default(),
+            otlp: None,
+            allow_private_webhooks: false,
+            allow_private_registries: false,
+            registry_allow: Vec::new(),
+            allow_unconfined_e2fs_tools: false,
+            snapshot_store: None,
+            mtls_ca: Some(pems.0.to_string_lossy().into_owned()),
+            mtls_cert: Some(pems.1.to_string_lossy().into_owned()),
+            mtls_key: Some(pems.2.to_string_lossy().into_owned()),
+            identity_issuer: None,
+            trust_domain: "hv2.local".to_string(),
+            identity_key: None,
+            evict_idle_after: None,
+            warm_pool: 0,
+            sized_templates: sized::DEFAULT_LIMIT,
+            sized_template_disk_gb: sized::DEFAULT_DISK_GB,
+            template_sizes: Vec::new(),
+            disk_slot: false,
+            idle_pause_after: None,
+            auto_checkpoint_every: None,
+            idle_standby_after: None,
+        };
+
+        let events = hv2_cluster::events::Dispatcher::new(Arc::clone(&store), false);
+        let state = Arc::new(AppState {
+            shields: shields::NodeShields::open(&opts.shields).expect("shields"),
+            events,
+            checkpoints: parking_lot::Mutex::new(HashMap::new()),
+            authority: None,
+            secret_scopes: None,
+            host_git: HostGit {
+                node: None,
+                teams: BTreeMap::new(),
+            },
+            upstream_roots: Vec::new(),
+            opts,
+            process: Some(proc_cfg),
+            sandboxes: Mutex::new(HashMap::new()),
+            next_cid: Mutex::new(0),
+            local_networks: Arc::new(local_network::Registry::default()),
+            routes: Arc::new(PortMap::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            cold_boot_slots: None,
+            templates: parking_lot::RwLock::new(BTreeMap::new()),
+            initrds: parking_lot::RwLock::new(initrds),
+            wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
+            builds: Mutex::new(BTreeMap::new()),
+            sizes: parking_lot::RwLock::new(BTreeMap::new()),
+            sized: sized::SizedTemplates::default(),
+            telemetry: parking_lot::Mutex::new(HashMap::new()),
+            pool: pool::Pool::default(),
+            forwards: forwards::Forwards::default(),
+            snapshots: parking_lot::RwLock::new(BTreeMap::new()),
+            step_builds: parking_lot::Mutex::new(HashMap::new()),
+            uploads: builds::UploadGrants::default(),
+            http: reqwest::Client::new(),
+            metrics: NodeMetrics::default(),
+            node: Some(node_agent),
+            paused: Mutex::new(HashMap::new()),
+            suspend_dir,
+            store: None,
+            identity: None,
+            node_id: node_id.to_string(),
+            transitions: Mutex::new(HashMap::new()),
+        });
+
+        let mtls = hv2_cluster::mtls::Mtls::load(
+            &pems.0,
+            &pems.1,
+            &pems.2,
+            hv2_cluster::mtls::DEFAULT_NODE_NAME,
+        )
+        .expect("load mTLS")
+        .server_config()
+        .expect("mTLS server config");
+        let app = Router::new()
+            .route(
+                "/sandboxes/{sandboxID}/private-ports/{port}/tcp",
+                get(forwards::private_tcp_tunnel),
+            )
+            .route(
+                "/sandboxes/{sandboxID}/private-ports/{port}/udp",
+                get(forwards::private_udp_tunnel),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                require_cluster_token,
+            ))
+            .with_state(Arc::clone(&state));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = hv2_api::tls::serve_tls(
+                listener,
+                app,
+                tokio_rustls::TlsAcceptor::from(Arc::new(mtls)),
+                async {
+                    let _ = shutdown_rx.await;
+                },
+            )
+            .await;
+        });
+
+        (state, shutdown_tx)
+    }
+
+    async fn start_clustered_wasm_sandbox(
+        state: &Arc<AppState>,
+        sandbox_id: &str,
+        owner: &OwnerId,
+        metadata: BTreeMap<String, String>,
+    ) -> SandboxRecord {
+        let slot = reserve(state, None).await.expect("reserve slot");
+        let policy = policy_from(Some(false), None, Verdict::Deny, &[]).expect("policy");
+        let spec = NetworkSpec {
+            policy,
+            proxy: None,
+            tokens: BTreeMap::new(),
+        };
+        let token = format!("tok-{sandbox_id}");
+        let running = bring_up(
+            state,
+            sandbox_id,
+            "base",
+            None,
+            Some(spec),
+            &[],
+            None,
+            None,
+            &BTreeMap::new(),
+            &[],
+            &token,
+            None,
+        )
+        .await
+        .expect("bring_up wasm sandbox");
+        let started_at_ms = now_ms();
+        let descriptor = SandboxResponse {
+            template_id: "base".to_string(),
+            sandbox_id: sandbox_id.to_string(),
+            client_id: sandbox_id.to_string(),
+            envd_version: ENVD_VERSION.to_string(),
+            process_port: running.process_addr.port(),
+            envd_host: format!("{ENVD_PORT}-{sandbox_id}"),
+            proxy_port: state.opts.proxy_port,
+            envd_access_token: token,
+        };
+        let record = SandboxRecord {
+            owner_id: Some(owner.clone()),
+            team_id: None,
+            sandbox_id: sandbox_id.to_string(),
+            node_id: state.node_id.clone(),
+            template_id: "base".to_string(),
+            started_at_ms,
+            end_at_ms: started_at_ms + 300_000,
+            cpu_count: 1,
+            memory_mb: 256,
+            metadata,
+            envd_version: ENVD_VERSION.to_string(),
+            descriptor: serde_json::to_value(&descriptor).unwrap_or_default(),
+            paused: false,
+            portable: false,
+            volume_mounts: Vec::new(),
+        };
+        register(
+            state,
+            slot,
+            running,
+            descriptor,
+            record.clone(),
+            Lifecycle {
+                lifetime_secs: 300,
+                ..Lifecycle::default()
+            },
+            None,
+            RegistrationContext::default(),
+        )
+        .await
+        .expect("register wasm sandbox");
+        record
+    }
+
+    async fn exec_in(state: &Arc<AppState>, sandbox_id: &str, cmd: &str) -> String {
+        let vm = Arc::clone(&state.sandboxes.lock().get(sandbox_id).expect("live").vm);
+        let out = vm
+            .exec_in_guest(
+                "/bin/sh",
+                &["-c".to_string(), cmd.to_string()],
+                Duration::from_secs(30),
+            )
+            .await
+            .expect("exec_in_guest");
+        out.stdout.trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn wasm_sandboxes_communicate_across_nodes_over_mtls_cluster_private_network() {
+        let Some((iu, kernel, agent)) = wasm_files() else {
+            eprintln!(
+                "skipping wasm cluster mTLS test: HV2_IU/HV2_WASM_KERNEL/HV2_WASM_AGENTD unset"
+            );
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let Some(pems) = generate_mtls_pems(tmp.path()) else {
+            eprintln!("skipping wasm cluster mTLS test: /usr/bin/openssl unavailable");
+            return;
+        };
+
+        let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+        let token = "wasm-cluster-mtls-token";
+        let (node_a, stop_a) = build_wasm_node(
+            "node-a",
+            tmp.path(),
+            &iu,
+            &kernel,
+            &agent,
+            Arc::clone(&store),
+            &pems,
+            token,
+        )
+        .await;
+        let (node_b, stop_b) = build_wasm_node(
+            "node-b",
+            tmp.path(),
+            &iu,
+            &kernel,
+            &agent,
+            Arc::clone(&store),
+            &pems,
+            token,
+        )
+        .await;
+
+        let owner = OwnerId::parse("owner-alpha").expect("owner");
+        let mut dst_meta = BTreeMap::new();
+        dst_meta.insert(COMPOSE_PROJECT.to_string(), "team".to_string());
+        dst_meta.insert(COMPOSE_SERVICE.to_string(), "api".to_string());
+
+        let src_rec =
+            start_clustered_wasm_sandbox(&node_a, "sbx-src", &owner, BTreeMap::new()).await;
+        let _outsider_rec =
+            start_clustered_wasm_sandbox(&node_a, "sbx-outsider", &owner, BTreeMap::new()).await;
+        let dst_rec = start_clustered_wasm_sandbox(&node_b, "sbx-dst", &owner, dst_meta).await;
+
+        // Join `sbx-src` (node-a) and `sbx-dst` (node-b) to cluster network `team`.
+        let tag = NetworkTag::parse("team").expect("tag");
+        let src_mem = NetworkMembershipState::new(&src_rec, Some(vec![tag.clone()])).expect("sm");
+        let dst_mem = NetworkMembershipState::new(&dst_rec, Some(vec![tag])).expect("dm");
+        assert_eq!(
+            store
+                .compare_private_membership(None, &src_mem)
+                .await
+                .unwrap(),
+            MembershipChange::Applied
+        );
+        assert_eq!(
+            store
+                .compare_private_membership(None, &dst_mem)
+                .await
+                .unwrap(),
+            MembershipChange::Applied
+        );
+
+        // Start a TCP responder inside `sbx-dst` on `node-b`.
+        assert_eq!(
+            exec_in(
+                &node_b,
+                "sbx-dst",
+                "setsid sh -c 'while :; do echo hello-over-wasm-mtls | nc -l -p 9000; done' \
+                 </dev/null >/dev/null 2>&1 & echo serving"
+            )
+            .await,
+            "serving"
+        );
+
+        let ask = |host: &str| {
+            format!(
+                "i=0; while [ $i -lt 20 ]; do i=$((i+1)); \
+                 out=$(nc -w 3 {host} 9000 </dev/null 2>/dev/null); \
+                 [ -n \"$out\" ] && {{ echo \"$out\"; exit 0; }}; sleep 0.3; done; echo none"
+            )
+        };
+        let ask_once = |host: &str| {
+            format!("out=$(nc -w 3 {host} 9000 </dev/null 2>/dev/null); echo \"${{out:-none}}\"")
+        };
+
+        // 1. Cross-node reachability by sandbox ID over mTLS cluster private network.
+        assert_eq!(
+            exec_in(&node_a, "sbx-src", &ask("sbx-dst.team.hv2.internal")).await,
+            "hello-over-wasm-mtls",
+            "sbx-src on node-a must reach sbx-dst on node-b over mTLS"
+        );
+        // 2. Cross-node reachability by compose service alias.
+        assert_eq!(
+            exec_in(&node_a, "sbx-src", &ask("api.team.hv2.internal")).await,
+            "hello-over-wasm-mtls",
+            "sbx-src on node-a must reach compose alias api.team.hv2.internal on node-b"
+        );
+        // 3. Same-owner outsider NOT in `team` is refused.
+        assert_eq!(
+            exec_in(
+                &node_a,
+                "sbx-outsider",
+                &ask_once("sbx-dst.team.hv2.internal")
+            )
+            .await,
+            "none",
+            "outsider sandbox must not reach cluster private network member"
+        );
+        // 4. Revoking `sbx-src`'s membership immediately refuses new connections.
+        let revoked = NetworkMembershipState::new(&src_rec, None).expect("revoked");
+        assert_eq!(
+            store
+                .compare_private_membership(Some(src_mem.revision()), &revoked)
+                .await
+                .unwrap(),
+            MembershipChange::Applied
+        );
+        assert_eq!(
+            exec_in(&node_a, "sbx-src", &ask_once("sbx-dst.team.hv2.internal")).await,
+            "none",
+            "revoked member must no longer reach sbx-dst over mTLS"
+        );
+
+        end_sandbox(&node_a, "sbx-src", "sandbox-deleted").await;
+        end_sandbox(&node_a, "sbx-outsider", "sandbox-deleted").await;
+        end_sandbox(&node_b, "sbx-dst", "sandbox-deleted").await;
+        let _ = stop_a.send(());
+        let _ = stop_b.send(());
+    }
+}

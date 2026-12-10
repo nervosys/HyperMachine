@@ -4605,6 +4605,13 @@ async fn wasm_confinement_hardens_iu_processes_and_resize_enforces_one_vcpu() {
             log()
         );
     }
+    if status.seccomp {
+        assert!(
+            log().contains("seccomp(unix-only-sockets)"),
+            "expected seccomp confinement in startup banner:\n{}",
+            log()
+        );
+    }
 
     // Create a sandbox and inspect the live `iu` child process from `/proc`.
     let created: Value = client
@@ -4654,6 +4661,12 @@ async fn wasm_confinement_hardens_iu_processes_and_resize_enforces_one_vcpu() {
             status_txt.contains("NoNewPrivs:\t1"),
             "iu pid {pid} must have NoNewPrivs=1:\n{status_txt}"
         );
+        if status.seccomp {
+            assert!(
+                status_txt.contains("Seccomp:\t2"),
+                "iu pid {pid} must have Seccomp=2 (filter mode):\n{status_txt}"
+            );
+        }
         let env_bytes = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
         let env_text = String::from_utf8_lossy(&env_bytes);
         assert!(
