@@ -5095,6 +5095,380 @@ async fn wasm_resizes_on_resume_and_fork_keeping_disks_volumes_env_and_network()
     let _ = child.wait();
 }
 
+/// Full runtime lifecycle on `--backend wasm` under strict confinement:
+/// - HTTP/1.1 sandbox proxy port forwarding (`{port}-{sandboxID}.local`)
+/// - `autoPause` at timeout + transparent `autoResume` on incoming proxy traffic
+/// - Live guest telemetry (`GET /sandboxes/{id}/metrics`, `GET /sandboxes/metrics`),
+///   lifecycle logs (`GET /sandboxes/{id}/logs`), and Prometheus `/metrics`
+/// - Capacity eviction (`--capacity 1 --evict-idle-after 1`) pausing an idle
+///   `autoResume` sandbox to make room for a new create
+/// - Explicit `POST /sandboxes/{id}/reboot` (carrying disk + envVars, clearing RAM)
+///   and automatic crash self-recovery (`reboot::reboot_stopped`) when the guest
+///   exits unexpectedly (`poweroff -f`)
+#[tokio::test]
+async fn wasm_lifecycle_proxy_autoresume_eviction_reboot_and_telemetry() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("lifecycle");
+    let disk_dir = scratch.base.join("disks");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--memory-mb",
+            "256",
+            "--capacity",
+            "1",
+            "--evict-idle-after",
+            "1",
+            "--require-wasm-confinement",
+            "--disk-dir",
+            disk_dir.to_str().expect("disk_dir"),
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({exited}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let post = |path: String, body: Value| {
+        let req = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = req.send().await.expect("POST");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let cmd_owned = cmd.to_string();
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 30 }));
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+    let prom_value = |text: &str, metric: &str| -> Option<f64> {
+        text.lines().find_map(|l| {
+            l.strip_prefix(metric)
+                .and_then(|rest| rest.trim().parse().ok())
+        })
+    };
+
+    // Provision a disk so we also verify disk durability across reboot + auto-reboot.
+    let (status, disk) = post(
+        "/disks".to_string(),
+        json!({ "name": "lc-disk", "sizeMiB": 64 }),
+    )
+    .await;
+    assert_eq!(status, 201, "create disk: {disk}\n{}", log());
+
+    // 1. Create sandbox A with short timeout (4s), autoPause, and autoResume.
+    let (status, sbx_a) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 4,
+            "autoPause": true,
+            "autoResume": { "enabled": true },
+            "allowInternetAccess": false,
+            "diskMount": { "name": "lc-disk", "path": "/data" },
+            "envVars": { "PERSIST_ENV": "kept-on-reboot" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create A: {sbx_a}\n{}", log());
+    let a = sbx_a["sandboxID"].as_str().expect("id A").to_string();
+    let proxy_port = sbx_a["proxyPort"].as_u64().expect("proxyPort");
+
+    // Start a live HTTP/1.1 responder on port 8080 inside sandbox A and seed files.
+    let start_http = r#"
+mkdir -p /root/www
+printf 'hello-from-wasm-proxy' > /root/www/index.html
+cat <<'EOF' > /root/reply.sh
+#!/bin/sh
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  [ -z "$line" ] && break
+done
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 21\r\nConnection: close\r\n\r\nhello-from-wasm-proxy'
+EOF
+chmod +x /root/reply.sh
+if busybox --list 2>/dev/null | grep -qx httpd; then
+  busybox httpd -p 8080 -h /root/www
+else
+  setsid nc -lk -p 8080 -e /root/reply.sh </dev/null >/dev/null 2>&1 &
+fi
+echo ram-v1 > /root/ram.txt
+echo disk-v1 > /data/lifecycle.txt
+echo ready
+"#;
+    assert_eq!(exec(a.clone(), start_http).await, "ready");
+
+    // Verify sandbox proxy forwards `{port}-{sandboxID}.local` directly to guest :8080.
+    let proxy_hit = |id: &str| {
+        let host = format!("8080-{id}.local");
+        let url = format!("http://127.0.0.1:{proxy_port}/");
+        let req = client
+            .get(url)
+            .header("Host", host)
+            .timeout(Duration::from_secs(20));
+        async move {
+            let resp = req.send().await.expect("proxy request");
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            (status, body)
+        }
+    };
+    let (status, body) = proxy_hit(&a).await;
+    assert_eq!(status, 200, "initial proxy hit: {body}\n{}", log());
+    assert_eq!(body, "hello-from-wasm-proxy");
+
+    // 2. Wait for `timeout: 4` + `autoPause: true` to pause sandbox A to `.iusnap`.
+    let pause_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let m = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .expect("metrics")
+            .text()
+            .await
+            .unwrap_or_default();
+        if prom_value(&m, "hv2_node_sandboxes_paused ") == Some(1.0) {
+            break;
+        }
+        assert!(
+            Instant::now() < pause_deadline,
+            "sandbox A did not auto-pause:\n{m}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    // 3. Incoming proxy traffic transparently auto-resumes sandbox A with live listener + RAM intact.
+    let (status, body) = proxy_hit(&a).await;
+    assert_eq!(status, 200, "auto-resume proxy hit: {body}\n{}", log());
+    assert_eq!(body, "hello-from-wasm-proxy");
+    // Extend A's lifetime so it stays alive for telemetry + eviction + reboot checks.
+    let extend = client
+        .post(format!("{base}/sandboxes/{a}/timeout"))
+        .json(&json!({ "timeout": 180 }))
+        .send()
+        .await
+        .expect("extend timeout");
+    assert_eq!(extend.status().as_u16(), 204, "{}", log());
+    assert_eq!(exec(a.clone(), "cat /root/ram.txt").await, "ram-v1");
+    let metrics_txt = client
+        .get(format!("{base}/metrics"))
+        .send()
+        .await
+        .expect("metrics")
+        .text()
+        .await
+        .unwrap_or_default();
+    assert!(
+        prom_value(
+            &metrics_txt,
+            "hv2_node_transitions_total{kind=\"auto_resume\"} "
+        )
+        .unwrap_or(0.0)
+            >= 1.0,
+        "expected auto_resume transition counter >= 1:\n{metrics_txt}"
+    );
+
+    // 4. Live guest telemetry (`GET /sandboxes/{id}/metrics`, `GET /sandboxes/metrics`)
+    //    and lifecycle logs (`GET /sandboxes/{id}/logs`).
+    let sample_deadline = Instant::now() + Duration::from_secs(12);
+    let samples: Value = loop {
+        let v: Value = client
+            .get(format!("{base}/sandboxes/{a}/metrics"))
+            .send()
+            .await
+            .expect("sandbox metrics")
+            .json()
+            .await
+            .expect("sandbox metrics json");
+        if v.as_array().is_some_and(|arr| !arr.is_empty()) {
+            break v;
+        }
+        assert!(
+            Instant::now() < sample_deadline,
+            "telemetry never sampled wasm sandbox A:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let latest_sample = samples.as_array().unwrap().last().unwrap();
+    assert_eq!(
+        latest_sample["cpuCount"].as_u64(),
+        Some(1),
+        "{latest_sample}"
+    );
+    assert!(
+        latest_sample["memTotal"].as_u64().unwrap_or(0) > 100_000_000,
+        "{latest_sample}"
+    );
+    assert!(
+        latest_sample["memUsed"].as_u64().unwrap_or(0) > 0,
+        "{latest_sample}"
+    );
+    let batch: Value = client
+        .get(format!("{base}/sandboxes/metrics?sandbox_ids={a}"))
+        .send()
+        .await
+        .expect("batch metrics")
+        .json()
+        .await
+        .expect("batch metrics json");
+    assert!(
+        batch["sandboxes"][&a].is_object(),
+        "batch metrics missing A: {batch}"
+    );
+    let logs: Value = client
+        .get(format!("{base}/sandboxes/{a}/logs"))
+        .send()
+        .await
+        .expect("sandbox logs")
+        .json()
+        .await
+        .expect("sandbox logs json");
+    let logs_str = logs.to_string();
+    assert!(
+        logs_str.contains("sandbox paused") && logs_str.contains("sandbox resumed"),
+        "expected pause + resume lifecycle entries in logs: {logs}"
+    );
+
+    // 5. Capacity eviction (`--capacity 1 --evict-idle-after 1`): wait >1.2s so A is
+    //    idle, then create B — node evicts (pauses) A to make room for B.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let (status, sbx_b) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create B under capacity=1: {sbx_b}\n{}", log());
+    let b = sbx_b["sandboxID"].as_str().expect("id B").to_string();
+    assert_eq!(exec(b.clone(), "echo b-alive").await, "b-alive");
+    let metrics_txt = client
+        .get(format!("{base}/metrics"))
+        .send()
+        .await
+        .expect("metrics after evict")
+        .text()
+        .await
+        .unwrap_or_default();
+    assert!(
+        prom_value(&metrics_txt, "hv2_node_transitions_total{kind=\"evict\"} ").unwrap_or(0.0)
+            >= 1.0,
+        "expected evict transition counter >= 1:\n{metrics_txt}"
+    );
+
+    // Delete B so capacity is free, then wake evicted A through the proxy.
+    let del_b = client
+        .delete(format!("{base}/sandboxes/{b}"))
+        .send()
+        .await
+        .expect("delete B");
+    assert_eq!(del_b.status().as_u16(), 204);
+    let (status, body) = proxy_hit(&a).await;
+    assert_eq!(status, 200, "wake evicted A via proxy: {body}\n{}", log());
+    assert_eq!(body, "hello-from-wasm-proxy");
+    assert_eq!(exec(a.clone(), "cat /root/ram.txt").await, "ram-v1");
+
+    // 6. Explicit `POST /sandboxes/{id}/reboot`: clears RAM, keeps disk (including
+    //    an unsynced write right before reboot) and envVars.
+    let _ = exec(a.clone(), "echo before-reboot > /data/reboot.txt").await;
+    let (status, rebooted) = post(format!("/sandboxes/{a}/reboot"), json!({})).await;
+    assert_eq!(status, 200, "explicit reboot: {rebooted}\n{}", log());
+    assert_eq!(
+        exec(
+            a.clone(),
+            "[ -e /root/ram.txt ] && echo stale || echo fresh; \
+             cat /data/lifecycle.txt; cat /data/reboot.txt; echo $PERSIST_ENV"
+        )
+        .await,
+        "fresh\ndisk-v1\nbefore-reboot\nkept-on-reboot"
+    );
+
+    // 7. Automatic crash self-recovery (`reboot::reboot_stopped`): when the guest
+    //    exits itself (`poweroff -f`), `hv2-sandboxd` detects `VMState::Stopped`
+    //    and reboots sandbox A in place within seconds.
+    let _ = exec(a.clone(), "echo crash-marker > /root/crash.txt && sync").await;
+    let _ = client
+        .post(format!("{base}/sandboxes/{a}/exec"))
+        .json(&json!({ "cmd": "poweroff -f", "timeout_secs": 5 }))
+        .send()
+        .await;
+    let recover_deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let m = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .expect("metrics after crash")
+            .text()
+            .await
+            .unwrap_or_default();
+        if prom_value(&m, "hv2_node_transitions_total{kind=\"reboot\"} ").unwrap_or(0.0) >= 2.0 {
+            break;
+        }
+        assert!(
+            Instant::now() < recover_deadline,
+            "sandbox A was not automatically rebooted after guest exit:\n{m}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(
+        exec(
+            a.clone(),
+            "[ -e /root/crash.txt ] && echo stale || echo recovered; \
+             cat /data/reboot.txt; echo $PERSIST_ENV"
+        )
+        .await,
+        "recovered\nbefore-reboot\nkept-on-reboot"
+    );
+
+    let _ = client.delete(format!("{base}/sandboxes/{a}")).send().await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

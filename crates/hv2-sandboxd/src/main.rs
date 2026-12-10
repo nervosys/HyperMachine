@@ -7263,7 +7263,12 @@ async fn console_tail(vm: &AgentVM) -> String {
 async fn guest_report(vm: &AgentVM) -> String {
     let console = console_tail(vm).await;
     let Some(machine) = vm.try_vm() else {
-        return format!("{console}; process sandbox {:?}", vm.state());
+        let kind = if vm.wasm_waker().is_some() {
+            "wasm machine"
+        } else {
+            "process sandbox"
+        };
+        return format!("{console}; {kind} {:?}", vm.state());
     };
     let stats = machine.all_vcpu_stats();
     let before: Vec<(u64, u64)> = stats

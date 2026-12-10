@@ -121,6 +121,22 @@ fork at the requested size (restoring a sized template when cached) with its
 own copy of any `diskMount`, plus the source's `volumeMounts`, `network`, and
 `envVars`.
 
+## Lifecycle, proxy, telemetry, and reboot
+
+- **Sandbox proxy & auto-resume.** The sandbox proxy (`--proxy-port`) forwards
+  `{port}-{sandboxID}.{domain}` directly into the wasm guest over vsock. With
+  `autoPause: true` and `autoResume: { enabled: true }`, a wasm sandbox pauses
+  to `.iusnap` at timeout (or on capacity eviction under `--evict-idle-after`)
+  and wakes transparently on incoming proxy traffic with its live listeners and
+  memory intact.
+- **Telemetry & logs.** Periodic guest sampling (`GET /sandboxes/{id}/metrics`,
+  `GET /sandboxes/metrics`), lifecycle logs (`GET /sandboxes/{id}/logs`), and
+  Prometheus node counters (`GET /metrics`) work identically to `--backend vm`.
+- **Reboot & self-recovery.** `POST /sandboxes/{id}/reboot` (and automatic
+  recovery when a guest exits unexpectedly, up to the reboot-loop cap) syncs
+  any attached `/dev/wda` disk and boots a fresh wasm guest carrying its
+  `diskMount`, `volumeMounts`, `network`, and `envVars`.
+
 ## Checkpoints
 
 A running wasm sandbox can be checkpointed by name (`POST /sandboxes/{id}/checkpoints`), listed (`GET`), deleted (`DELETE`), and rolled back in place (`POST /sandboxes/{id}/checkpoints/{name}/restore`) — keeping its sandbox ID, access token, URL, and network policy — as well as automatically on an interval (`autoCheckpoint` or `--auto-checkpoint-every`, stored under `auto`).
