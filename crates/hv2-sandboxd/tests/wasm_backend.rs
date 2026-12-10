@@ -4500,6 +4500,280 @@ async fn wasm_machines_persist_resize_snapshot_network_ports_and_supervise() {
     let _ = child2.wait();
 }
 
+#[test]
+fn a_non_wasm_node_refuses_require_wasm_confinement_at_startup() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+        .env_remove("HV2_KERNEL")
+        .env_remove("HV2_INITRD")
+        .args(["--backend", "vm", "--require-wasm-confinement"])
+        .output()
+        .expect("run hv2-sandboxd");
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--require-wasm-confinement requires --backend wasm"),
+        "{err}"
+    );
+}
+
+/// Strict host-process confinement (`--require-wasm-confinement`) on
+/// `--backend wasm`:
+/// - `iu` runs with `NoNewPrivs: 1`, `RLIMIT_CORE = 0`, scrubbed environment
+///   (daemon canary secret absent from `/proc/<iu_pid>/environ`), read-only
+///   `IU_CACHE`, and Landlock FS/TCP/scope restrictions
+/// - Snapshot staging inside per-sandbox `run_dir` keeps pause/resume, fork,
+///   and checkpoints working while `iu` has zero write access to shared dirs
+/// - `POST /sandboxes/{id}/resize` refuses `cpuCount != 1` (400) and succeeds
+///   for `memoryMB` changes
+#[tokio::test]
+async fn wasm_confinement_hardens_iu_processes_and_resize_enforces_one_vcpu() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let status = hv2_agent::wasm_jail::probe();
+    let scratch = Scratch::new("confine");
+    let api_port = free_port();
+    let log_path = scratch.base.join("daemon.log");
+    let log_file = std::fs::File::create(&log_path).expect("log file");
+    let log_err = log_file.try_clone().expect("clone log file");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"));
+    cmd.env_remove("HV2_KERNEL")
+        .env_remove("HV2_INITRD")
+        .env_remove("HV2_CLUSTER_TOKEN")
+        .env_remove("HV2_IU")
+        .env_remove("HV2_WASM_KERNEL")
+        .env_remove("HV2_WASM_AGENTD")
+        .env("HV2_CONFINEMENT_CANARY", "do-not-leak-into-iu")
+        .arg("--backend")
+        .arg("wasm")
+        .arg("--wasm-iu")
+        .arg(&iu)
+        .arg("--wasm-kernel")
+        .arg(&kernel)
+        .arg("--guest-agent")
+        .arg(&agent)
+        .arg("--process-dir")
+        .arg(scratch.base.join("wasm"))
+        .args([
+            "--port",
+            &api_port.to_string(),
+            "--proxy-port",
+            &free_port().to_string(),
+            "--memory-mb",
+            "256",
+            "--network",
+        ]);
+    if status.landlock_abi.is_some() {
+        cmd.arg("--require-wasm-confinement");
+    }
+    let mut child = cmd
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+        .expect("spawn hv2-sandboxd");
+    let daemon_pid = child.id();
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({exited}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    if status.landlock_abi.is_some() {
+        assert!(
+            log().contains("host confinement: Landlock ABI"),
+            "expected Landlock confinement in startup banner:\n{}",
+            log()
+        );
+    }
+
+    // Create a sandbox and inspect the live `iu` child process from `/proc`.
+    let created: Value = client
+        .post(format!("{base}/sandboxes"))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    // Locate the direct `iu` child of `hv2-sandboxd` in `/proc`.
+    let mut iu_pids = Vec::new();
+    for entry in std::fs::read_dir("/proc").expect("read /proc").flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name
+            .to_str()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let status_txt = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+        let ppid = status_txt
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:\t"))
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        if ppid == Some(daemon_pid) {
+            iu_pids.push((pid_str.to_string(), status_txt));
+        }
+    }
+    assert!(
+        !iu_pids.is_empty(),
+        "expected a live child iu process under daemon pid {daemon_pid}\n{}",
+        log()
+    );
+    for (pid, status_txt) in &iu_pids {
+        assert!(
+            status_txt.contains("NoNewPrivs:\t1"),
+            "iu pid {pid} must have NoNewPrivs=1:\n{status_txt}"
+        );
+        let env_bytes = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let env_text = String::from_utf8_lossy(&env_bytes);
+        assert!(
+            !env_text.contains("HV2_CONFINEMENT_CANARY"),
+            "daemon secret env leaked into iu pid {pid}: {env_text}"
+        );
+        assert!(
+            !env_text.contains("do-not-leak-into-iu"),
+            "daemon secret value leaked into iu pid {pid}: {env_text}"
+        );
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap_or_default();
+        let core_line = limits
+            .lines()
+            .find(|l| l.starts_with("Max core file size"))
+            .unwrap_or_default();
+        assert!(
+            core_line.contains(" 0 ") && core_line.contains("bytes"),
+            "iu pid {pid} must have RLIMIT_CORE=0, got: {core_line}"
+        );
+    }
+
+    // Verify staged snapshot saves work under strict confinement (pause/resume,
+    // checkpoint/restore, and fork).
+    let exec = |sbx: &str, cmd_str: &str| {
+        let req = client
+            .post(format!("{base}/sandboxes/{sbx}/exec"))
+            .json(&json!({ "cmd": cmd_str, "timeout_secs": 30 }));
+        async move {
+            let v: Value = req
+                .send()
+                .await
+                .expect("exec")
+                .json()
+                .await
+                .expect("exec json");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+    assert_eq!(
+        exec(&id, "echo confined-ok > /tmp/c.txt && cat /tmp/c.txt").await,
+        "confined-ok"
+    );
+    let pause = client
+        .post(format!("{base}/sandboxes/{id}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status().as_u16(), 204, "{}", log());
+    let resume = client
+        .post(format!("{base}/sandboxes/{id}/resume"))
+        .send()
+        .await
+        .expect("resume");
+    assert_eq!(resume.status().as_u16(), 201, "{}", log());
+    assert_eq!(exec(&id, "cat /tmp/c.txt").await, "confined-ok");
+
+    let cp = client
+        .post(format!("{base}/sandboxes/{id}/checkpoints"))
+        .json(&json!({ "name": "cp1" }))
+        .send()
+        .await
+        .expect("checkpoint");
+    assert_eq!(cp.status().as_u16(), 201, "{}", log());
+    let fork_resp = client
+        .post(format!("{base}/sandboxes/{id}/fork"))
+        .json(&json!({ "count": 1 }))
+        .send()
+        .await
+        .expect("fork");
+    assert_eq!(fork_resp.status().as_u16(), 201, "{}", log());
+    let fork_json: Value = fork_resp.json().await.expect("fork json");
+    let fork_id = fork_json[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .expect("fork_id")
+        .to_string();
+    assert_eq!(exec(&fork_id, "cat /tmp/c.txt").await, "confined-ok");
+
+    // `POST /sandboxes/{id}/resize`: refuses `cpuCount != 1`, accepts new `memoryMB`.
+    let bad_resize = client
+        .post(format!("{base}/sandboxes/{id}/resize"))
+        .json(&json!({ "cpuCount": 2 }))
+        .send()
+        .await
+        .expect("bad resize");
+    assert_eq!(bad_resize.status().as_u16(), 400);
+    let bad_body = bad_resize.text().await.unwrap_or_default();
+    assert!(
+        bad_body.contains("one vCPU"),
+        "expected vCPU refusal: {bad_body}"
+    );
+
+    let ok_resize = client
+        .post(format!("{base}/sandboxes/{id}/resize"))
+        .json(&json!({ "memoryMB": 384 }))
+        .send()
+        .await
+        .expect("ok resize");
+    assert_eq!(ok_resize.status().as_u16(), 200, "{}", log());
+    let resized_json: Value = ok_resize.json().await.expect("resized json");
+    assert_eq!(resized_json["resized"].as_bool(), Some(true));
+    assert_eq!(resized_json["memoryMB"].as_u64(), Some(384));
+    let mem_kb: u64 = exec(&id, "awk '/MemTotal/{print $2}' /proc/meminfo")
+        .await
+        .parse()
+        .expect("meminfo kb");
+    assert!(
+        mem_kb > 300_000,
+        "expected ~384 MiB MemTotal after resize, got {mem_kb} KiB"
+    );
+
+    for sbx in [&fork_id, &id] {
+        let _ = client
+            .delete(format!("{base}/sandboxes/{sbx}"))
+            .send()
+            .await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

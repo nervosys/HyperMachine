@@ -281,23 +281,49 @@ no network device at all.
 ways (a 4 MiB download at about 33 MiB/s in WSL), and a name and an address
 the policy refuses, each in the decision log.
 
-The gateway is the enforcement point only while the wasm boundary holds: a
-guest that escaped into `iu` runs as the daemon's uid and can open host
-sockets directly, around the gateway and its log. See
+The gateway is the enforcement point only while the wasm boundary holds. On
+Linux 6.7+ (Landlock ABI >= 4), host-side Landlock confinement also denies
+`iu` all direct host TCP `bind`/`connect` calls (`EACCES`), though UDP and
+other non-TCP sockets are not restricted by Landlock; see
 [The boundary](#the-boundary).
 
 ## The boundary
 
 The workload's system calls reach the guest's Linux kernel, inside the wasm
 machine, never the host's: unlike the process backend, a host kernel bug is
-not reachable from the sandbox. But the isolation is software:
+not reachable from the sandbox. But the primary boundary is still software:
 
 - Wasmtime's validator and its Cranelift compiler are the boundary. A bug in
   either lets guest code out of its linear memory, into the `iu` process.
-- `iu` runs as the daemon's own uid, with that uid's reach, and one `iu` per
-  sandbox. Nothing confines it further yet.
+- Each sandbox or machine runs in its own `iu` process under the daemon's uid,
+  with defense-in-depth host confinement (no root and no user namespaces
+  required):
+  - **Always active on Linux:** scrubbed environment (`env_clear()`, keeping
+    only `IU_CACHE` — daemon secrets like `HV2_CLUSTER_TOKEN` are never
+    inherited), `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE(0)`, `RLIMIT_CORE=0`,
+    and `PR_SET_PDEATHSIG(SIGKILL)` from an immortal spawner thread.
+  - **Landlock (Linux 5.13+, automatic when supported; `--require-wasm-confinement`
+    refuses startup without it):**
+    - **Filesystem (ABI >= 1):** `iu` can read only system libraries, its own
+      binary, the guest kernel, optional initrd/restore image, its own
+      `/proc/self` (never `/proc/<daemon>`), and a **read-only** precompiled
+      `IU_CACHE` (preventing `.cwasm` poisoning across sandboxes). Write access
+      is restricted strictly to that instance's own private `run_dir` (where
+      snapshots are staged before the daemon moves them out) and its own
+      attached disk; host files (`$HOME`, secrets) and sibling sandboxes'
+      `.iusnap` images or disks return `EACCES`.
+    - **TCP network (ABI >= 4, Linux 6.7+):** denies all direct host TCP
+      `bind` and `connect` calls (`EACCES`) while keeping `AF_UNIX` sockets
+      (`vsock.sock`, `control.sock`, `net.sock`) working. UDP and non-TCP
+      sockets are not covered by Landlock network rules.
+    - **IPC scope (ABI >= 6, Linux 6.12+):** enables `LANDLOCK_SCOPE_SIGNAL`
+      and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, blocking an escaped `iu` from
+      signalling `hv2-sandboxd` or sibling `iu` processes (`EPERM`) or
+      connecting to external abstract Unix sockets.
 - The node trusts `iu`, the kernel files and the agent it was given. Give
   them from paths only the operator can write.
 
-Use the microVM backend for mutually untrusted tenants. The guardrail
+Even with Landlock confinement, this is still software isolation plus same-uid
+host confinement — weaker than hardware virtualization. Use the microVM
+backend for mutually untrusted tenants. The guardrail
 `wasm-backend-is-software-isolation` in the ontology says the same to agents.

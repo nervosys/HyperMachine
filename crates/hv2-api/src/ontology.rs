@@ -5434,10 +5434,16 @@ impl HyperMachineOntology {
                     disk. On a `--network` node (or a machine with `network`) its `eth0` is \
                     behind its own egress gateway, with the same policy, DNS and decision log \
                     as a VM; it reaches this node's private networks but not the cluster's. \
-                    That policy holds only while the wasm boundary does: a guest that escaped \
-                    into `iu` has the daemon's uid and can open host sockets directly. \
-                    Resuming or forking at another size, `--disk-slot`, multi-vCPU requests, \
-                    and firmware disk `image` machines are refused."
+                    That policy holds only while the wasm boundary does: each `iu` process \
+                    runs with scrubbed environment, `no_new_privs`, `dumpable=0`, `core=0`, \
+                    read-only precompiled `.cwasm` cache, per-sandbox snapshot staging, and \
+                    (when supported by the Linux kernel; required with \
+                    `--require-wasm-confinement`) Landlock filesystem, TCP-deny (ABI >= 4), \
+                    and signal/abstract-Unix scope (ABI >= 6) confinement — but UDP/non-TCP \
+                    sockets remain outside Landlock and Wasmtime/Cranelift is software \
+                    isolation, weaker than hardware virtualization. Resuming or forking at \
+                    another size, `--disk-slot`, multi-vCPU requests, and firmware disk \
+                    `image` machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",

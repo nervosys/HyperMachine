@@ -76,6 +76,8 @@ pub mod tools;
 pub mod vm_host;
 #[cfg(target_os = "linux")]
 pub mod wasm_guest;
+#[cfg(target_os = "linux")]
+pub mod wasm_jail;
 
 pub use actions::{
     ActionCategory, ActionError, ActionExecutor, ActionQueue, ActionRequest, ActionResponse,

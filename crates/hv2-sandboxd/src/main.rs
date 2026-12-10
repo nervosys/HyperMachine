@@ -270,6 +270,9 @@ struct Options {
     /// The base kernel for `--backend wasm`, an unkernel `.wasm` with its
     /// initrd bundled (`--wasm-kernel` or `HV2_WASM_KERNEL`).
     wasm_kernel: Option<String>,
+    /// Refuse `--backend wasm` startup if the host Linux kernel lacks Landlock
+    /// confinement for `iu` (`--require-wasm-confinement`).
+    require_wasm_confinement: bool,
     /// Base rootfs directory for `--backend process` (`--rootfs` or `HV2_ROOTFS`).
     rootfs: Option<String>,
     /// Directory for process-backend unpacked images and per-sandbox state
@@ -460,6 +463,7 @@ fn parse_options() -> Result<Options, String> {
         process_binds: Vec::new(),
         wasm_iu: None,
         wasm_kernel: None,
+        require_wasm_confinement: false,
         port: 3980,
         proxy_port: 3981,
         bind: None,
@@ -554,6 +558,7 @@ fn parse_options() -> Result<Options, String> {
             "--process-dir" => opts.process_dir = Some(value(&mut i)?.into()),
             "--wasm-iu" => opts.wasm_iu = Some(value(&mut i)?.into()),
             "--wasm-kernel" => opts.wasm_kernel = Some(value(&mut i)?),
+            "--require-wasm-confinement" => opts.require_wasm_confinement = true,
             "--process-bind" => opts
                 .process_binds
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
@@ -786,7 +791,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--wasm-iu BIN] [--wasm-kernel FILE] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -810,6 +815,9 @@ fn parse_options() -> Result<Options, String> {
             other => return Err(format!("unrecognised argument {other}")),
         }
         i += 1;
+    }
+    if opts.require_wasm_confinement && opts.backend != Backend::Wasm {
+        return Err("--require-wasm-confinement requires --backend wasm".to_string());
     }
     match opts.backend {
         Backend::Vm => {
@@ -7983,7 +7991,7 @@ async fn main() -> std::process::ExitCode {
                 |s| s.dir.join("wasm"),
             )
         });
-        match process_backend::init_wasm(agent, iu, root_dir) {
+        match process_backend::init_wasm(agent, iu, root_dir, opts.require_wasm_confinement) {
             Ok(cfg) => Some(cfg),
             Err(e) => {
                 eprintln!("hv2-sandboxd: {e}");
@@ -8102,19 +8110,21 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    let template_line = if process.as_ref().is_some_and(|p| p.wasm.is_some()) {
+    let template_line = if let Some(wasm) = process.as_ref().and_then(|p| p.wasm.as_ref()) {
         if templates.is_empty() {
             format!(
                 "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
-                 software isolation, a weaker boundary than a VM); one vCPU; kernel templates \
-                 (cold boot): {}",
+                 software isolation, a weaker boundary than a VM); one vCPU; host confinement: {}; \
+                 kernel templates (cold boot): {}",
+                wasm.confinement_summary,
                 initrds.keys().cloned().collect::<Vec<_>>().join(", ")
             )
         } else {
             format!(
                 "backend: wasm (unkernel's Linux compiled to WebAssembly, run by iu; no VM/KVM/root; \
-                 software isolation, a weaker boundary than a VM); one vCPU; sandboxes are restored \
-                 from template images: {}",
+                 software isolation, a weaker boundary than a VM); one vCPU; host confinement: {}; \
+                 sandboxes are restored from template images: {}",
+                wasm.confinement_summary,
                 templates.keys().cloned().collect::<Vec<_>>().join(", ")
             )
         }
