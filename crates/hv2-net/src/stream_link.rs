@@ -87,11 +87,27 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     L: HostLink + ?Sized,
 {
+    carry_with_wake(stream, link, || {}).await
+}
+
+/// Like [`carry`], calling `on_to_guest` right before writing each inbound
+/// frame to the guest's stream (for example, to wake a `SIGSTOP`ped wasm
+/// machine from standby when peer network traffic arrives).
+///
+/// # Errors
+///
+/// Same as [`carry`].
+pub async fn carry_with_wake<S, L, F>(stream: S, link: &L, on_to_guest: F) -> Result<StreamStats>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    L: HostLink + ?Sized,
+    F: Fn() + Send + Sync,
+{
     let (reader, writer) = tokio::io::split(stream);
     let counters = Counters::default();
     tokio::select! {
         ended = guest_to_link(reader, link, &counters) => ended.map(|()| counters.stats()),
-        failed = link_to_guest(writer, link, &counters) => Err(failed),
+        failed = link_to_guest(writer, link, &counters, &on_to_guest) => Err(failed),
     }
 }
 
@@ -124,10 +140,16 @@ where
 }
 
 /// Runs until the link or the stream fails; returns why.
-async fn link_to_guest<W, L>(writer: W, link: &L, counters: &Counters) -> NetError
+async fn link_to_guest<W, L, F>(
+    writer: W,
+    link: &L,
+    counters: &Counters,
+    on_to_guest: &F,
+) -> NetError
 where
     W: AsyncWrite + Unpin,
     L: HostLink + ?Sized,
+    F: Fn() + Send + Sync,
 {
     let mut writer = BufWriter::new(writer);
     let ready = link.ready();
@@ -152,6 +174,7 @@ where
             if frame.len() > MAX_FRAME {
                 continue;
             }
+            on_to_guest();
             let written = async {
                 writer.write_u32(frame.len() as u32).await?;
                 writer.write_all(&frame).await
@@ -363,5 +386,31 @@ mod tests {
         assert_eq!(reply[20..22], [0, 2], "a reply");
         assert_eq!(reply[28..32], [10, 0, 2, 2], "for the gateway's address");
         carrier.abort();
+    }
+
+    #[tokio::test]
+    async fn carry_with_wake_invokes_callback_before_delivering_inbound_frames() {
+        let link = Arc::new(QueueLink::default());
+        let wakes = Arc::new(AtomicU64::new(0));
+        let (mut guest, ours) = tokio::io::duplex(1 << 16);
+        let carried = {
+            let link = Arc::clone(&link);
+            let wakes = Arc::clone(&wakes);
+            tokio::spawn(async move {
+                carry_with_wake(ours, link.as_ref(), move || {
+                    wakes.fetch_add(1, Ordering::Relaxed);
+                })
+                .await
+            })
+        };
+        link.offer(vec![0xaa; 20]);
+        let got = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut guest))
+            .await
+            .expect("frame arrives");
+        assert_eq!(got, vec![0xaa; 20]);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        drop(guest);
+        let stats = carried.await.unwrap().unwrap();
+        assert_eq!(stats.in_frames, 1);
     }
 }

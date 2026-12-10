@@ -43,8 +43,11 @@ cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
   `--process-dir/templates/`. Plain sandboxes then restore from that image
   copy-on-write in tens of milliseconds instead of cold-booting, with clock
   and RNG reset per sandbox (`--require-template` refuses startup if building
-  the template image fails). Sandboxes requesting a custom `memoryMB` or a
-  `diskMount` fall back to cold boot.
+  the template image fails). Custom `memoryMB` requests cold-boot on the first
+  create while building a sized template in the background (or pre-warmed at
+  startup with `--template-size 1xMB`, bounded by `--sized-templates` and
+  `--sized-template-disk-gb`) so subsequent creates at that size restore too.
+  Sandboxes with a `diskMount` fall back to cold boot.
 - **Sizes.** One vCPU. Memory as requested.
 - **Lifecycle.** Its root is in its memory. Deleting a sandbox, or its
   timeout without autoPause, ends the machine and keeps nothing.
@@ -134,10 +137,25 @@ E2B's template build API (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files
 - No `--guest-kit` is required for template-based builds on `--backend wasm`.
 - Building from an OCI base image (`fromImage` or `FROM <oci-image>`) is refused (400).
 
+## Standby and warm pool
+
+- **Standby (`POST /sandboxes/{id}/standby`, `GET /sandboxes/{id}/standby`,
+  `--idle-standby-after`).** Putting a wasm sandbox in standby stops its `iu`
+  process with `SIGSTOP`, keeping its memory resident and its sockets open at
+  zero CPU cost. The next guest-agent request (`/exec`, files, envd proxy, port
+  forwards, volume mounts), inbound network frame on `--network` nodes, or save
+  (`pause`, `fork`, `checkpoints`, `snapshots`) transparently resumes it with
+  `SIGCONT` and updates `wakes` and `lastWakeMicros` on `GET /sandboxes/{id}/standby`.
+- **Warm pool (`--warm-pool N`, `GET /pool`).** Keeps `N` pre-restored,
+  already-reseeded `base` wasm machines parked in `SIGSTOP` standby (with
+  pre-accepted `net.sock` streams on `--network` nodes). Plain creates claim a
+  spare, wake it, attach the sandbox's own gateway policy, and trigger
+  background refill.
+
 ## What is refused
 
-Standby, resuming or forking at another size, templates from OCI images and
-machines.
+Resuming or forking at another size, `--disk-slot`, templates from OCI images
+and machines.
 
 ## Volumes
 

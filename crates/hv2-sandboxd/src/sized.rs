@@ -72,6 +72,9 @@ pub(crate) fn want(state: &Arc<AppState>, template: &str, size: Sizes) {
     if state.opts.no_template || state.opts.sized_templates == 0 {
         return;
     }
+    if crate::is_wasm(state) && size.cpus != 1 {
+        return;
+    }
     // Only a template this node restores from at its own size.
     if !state.templates.read().contains_key(template) {
         return;
@@ -107,14 +110,20 @@ pub(crate) fn want(state: &Arc<AppState>, template: &str, size: Sizes) {
         let _one = state.sized.one_at_a_time.lock().await;
         let mut opts = size.applied(&state.opts);
         opts.initrd = initrd.clone();
-        let dir = std::env::temp_dir().join(format!(
-            "hv2-sandboxd-{}-{}-{}",
-            std::process::id(),
-            name.replace(['@', '/'], "-"),
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        ));
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
         let started = std::time::Instant::now();
-        let built = build_template(&opts, state.authority.as_deref(), dir).await;
+        let built =
+            if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(&state)) {
+                let wasm_name = format!("{}-{suffix}", name.replace(['@', '/'], "-"));
+                crate::build_wasm_template(proc_cfg, &opts, &wasm_name, &initrd).await
+            } else {
+                let dir = std::env::temp_dir().join(format!(
+                    "hv2-sandboxd-{}-{}-{suffix}",
+                    std::process::id(),
+                    name.replace(['@', '/'], "-"),
+                ));
+                build_template(&opts, state.authority.as_deref(), dir).await
+            };
         state.sized.building.lock().remove(&name);
         match built {
             // Kept only if the template is still the one it was built from:

@@ -154,6 +154,9 @@ struct ProcessState {
     /// The guest's vsock port behind `socket` (a wasm machine), or none when
     /// the agent listens on `socket` itself (a namespace sandbox).
     vsock_port: Option<u32>,
+    /// Standby/wake handle for a wasm machine (`SIGSTOP`/`SIGCONT`), or `None`
+    /// for a namespace process sandbox.
+    standby: Option<Arc<crate::wasm_guest::WasmStandby>>,
     vcpu_count: u32,
     memory_size: u64,
 }
@@ -162,7 +165,7 @@ struct ProcessState {
 impl ProcessState {
     fn channel(&self) -> ChannelTarget {
         match self.vsock_port {
-            Some(port) => ChannelTarget::UnixVsock(self.socket.clone(), port),
+            Some(port) => ChannelTarget::UnixVsock(self.socket.clone(), port, self.standby.clone()),
             None => ChannelTarget::Unix(self.socket.clone()),
         }
     }
@@ -208,9 +211,14 @@ enum ChannelTarget {
     Vsock(Arc<parking_lot::Mutex<hv2_core::devices::virtio_vsock::VsockDevice>>),
     #[cfg(target_os = "linux")]
     Unix(std::path::PathBuf),
-    /// A vsock port behind a Unix socket, by Firecracker's convention.
+    /// A vsock port behind a Unix socket, by Firecracker's convention, with
+    /// an optional wasm standby handle to wake before connecting.
     #[cfg(target_os = "linux")]
-    UnixVsock(std::path::PathBuf, u32),
+    UnixVsock(
+        std::path::PathBuf,
+        u32,
+        Option<Arc<crate::wasm_guest::WasmStandby>>,
+    ),
 }
 
 impl ChannelTarget {
@@ -220,7 +228,10 @@ impl ChannelTarget {
             #[cfg(target_os = "linux")]
             Self::Unix(path) => GuestAgent::over_unix(path),
             #[cfg(target_os = "linux")]
-            Self::UnixVsock(path, port) => {
+            Self::UnixVsock(path, port, standby) => {
+                if let Some(standby) = standby {
+                    let _ = standby.wake();
+                }
                 // Restored `iu` processes restart their host-side ephemeral
                 // vsock port counter from the bottom of the range while the
                 // restored guest kernel can still hold open sockets (e.g. 9P
@@ -269,6 +280,7 @@ impl AgentVM {
             HostedGuest::Process(guest),
             socket,
             None,
+            None,
             capabilities,
             vcpu_count,
             memory_size,
@@ -285,10 +297,12 @@ impl AgentVM {
         memory_size: u64,
     ) -> Self {
         let socket = guest.socket().to_path_buf();
+        let standby = guest.standby_handle();
         Self::hosted(
             HostedGuest::Wasm(guest),
             socket,
             Some(hv2_guest_agent::GUEST_AGENT_PORT),
+            Some(standby),
             capabilities,
             1,
             memory_size,
@@ -296,10 +310,12 @@ impl AgentVM {
     }
 
     #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
     fn hosted(
         guest: HostedGuest,
         socket: std::path::PathBuf,
         vsock_port: Option<u32>,
+        standby: Option<Arc<crate::wasm_guest::WasmStandby>>,
         capabilities: CapabilitySet,
         vcpu_count: u32,
         memory_size: u64,
@@ -312,6 +328,7 @@ impl AgentVM {
                 guest: parking_lot::Mutex::new(Some(guest)),
                 socket,
                 vsock_port,
+                standby,
                 vcpu_count,
                 memory_size,
             }),
@@ -692,7 +709,10 @@ impl AgentVM {
             ));
         };
         let control = match &*proc.guest.lock() {
-            Some(HostedGuest::Wasm(guest)) => guest.control().to_path_buf(),
+            Some(HostedGuest::Wasm(guest)) => {
+                let _ = guest.wake()?;
+                guest.control().to_path_buf()
+            }
             Some(HostedGuest::Process(_)) => {
                 return Err(AgentError::Script(
                     "a process sandbox has no memory image to save; its files are on disk".into(),
@@ -706,11 +726,25 @@ impl AgentVM {
             .map_err(|e| AgentError::Script(format!("the save's task failed: {e}")))?
     }
 
-    /// Stop the guest's vCPUs and keep its memory resident; the next thing
-    /// sent to it resumes it. See [`hv2_core::VM::standby`].
+    /// Stop the guest's vCPUs (or `SIGSTOP` a wasm machine's `iu` process) and
+    /// keep its memory resident; the next traffic sent to it resumes it. See
+    /// [`hv2_core::VM::standby`].
     pub async fn standby(&self) -> Result<()> {
-        self.require_vm("standby")?.standby().await?;
-        Ok(())
+        match &self.backend {
+            GuestBackend::Vm(vm) => {
+                vm.standby().await?;
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => match &proc.standby {
+                Some(standby) => standby.standby(),
+                None => Err(AgentError::Script(
+                    "standby requires --backend vm or --backend wasm (not available on a \
+                     namespace process sandbox)"
+                        .into(),
+                )),
+            },
+        }
     }
 
     /// Whether the guest is stopped in standby, waiting for traffic.
@@ -718,7 +752,48 @@ impl AgentVM {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.in_standby(),
             #[cfg(target_os = "linux")]
-            GuestBackend::Process(_) => false,
+            GuestBackend::Process(proc) => proc.standby.as_ref().is_some_and(|s| s.in_standby()),
+        }
+    }
+
+    /// Resume a guest stopped in standby. Returns whether it was in standby.
+    pub async fn wake(&self) -> Result<bool> {
+        match &self.backend {
+            GuestBackend::Vm(vm) => Ok(vm.wake().await?),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => match &proc.standby {
+                Some(standby) => standby.wake(),
+                None => Ok(false),
+            },
+        }
+    }
+
+    /// How many times traffic has woken this guest from standby, and how long
+    /// the last wake took.
+    pub fn standby_wakes(&self) -> (u64, Duration) {
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.standby_wakes(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => proc
+                .standby
+                .as_ref()
+                .map_or((0, Duration::ZERO), |s| s.standby_wakes()),
+        }
+    }
+
+    /// A lightweight synchronous wake callback for a wasm machine (used by
+    /// inbound network stream carriers to wake a `SIGSTOP`ped `iu` process
+    /// before delivering frames). `None` for non-wasm guests.
+    pub fn wasm_waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        match &self.backend {
+            GuestBackend::Vm(_) => None,
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => {
+                let standby = proc.standby.clone()?;
+                Some(Arc::new(move || {
+                    let _ = standby.wake();
+                }))
+            }
         }
     }
 
