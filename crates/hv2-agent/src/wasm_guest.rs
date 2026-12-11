@@ -42,14 +42,14 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::guest_agent::GuestAgent;
+use crate::wasm_jail::{spawn_confined, WasmConfinement, WasmJail};
 use crate::{AgentError, Result};
 
 /// Where the agent is in the guest.
@@ -129,6 +129,13 @@ pub struct WasmGuestConfig {
     /// Optional kernel command line override on cold boot (defaults to
     /// [`CMDLINE`]).
     pub cmdline: Option<String>,
+    /// When `true`, Landlock exposes [`Self::cache_dir`] read-only to `iu`
+    /// (`READ_FILE | READ_DIR` only) so an escaped guest cannot poison shared
+    /// `.cwasm` artifacts for sibling sandboxes. Callers setting this should
+    /// precompile the kernel into `cache_dir` first.
+    pub cache_read_only: bool,
+    /// Host-process confinement mode for `iu` (Landlock + process hardening).
+    pub confinement: WasmConfinement,
 }
 
 /// Where [`save`] with `copy_disks` puts the copy of disk `index`: beside
@@ -161,6 +168,8 @@ impl WasmGuestConfig {
             disks: Vec::new(),
             initrd_extra: None,
             cmdline: None,
+            cache_read_only: false,
+            confinement: WasmConfinement::Auto,
         }
     }
 }
@@ -281,60 +290,12 @@ impl WasmStandby {
     }
 }
 
-/// Spawn `command` from a dedicated process-lifetime spawner thread with
-/// `PR_SET_PDEATHSIG(SIGKILL)` so the child (`iu`) is killed immediately by
-/// the kernel if this process ever dies (including `SIGKILL` / OOM), releasing
-/// exclusive disk locks and memory without leaking orphans.
-///
-/// Linux delivers `PR_SET_PDEATHSIG` when the *spawning thread* exits, not
-/// only when the process exits — so spawning from an ephemeral Tokio blocking
-/// worker thread would kill live `iu` processes when the worker goes idle.
-/// Funneling spawns through one immortal thread ties `PDEATHSIG` strictly to
-/// the process lifetime.
+/// Spawn `command` from the dedicated process-lifetime spawner thread with
+/// `PR_SET_PDEATHSIG(SIGKILL)` and process hardening (`no_new_privs`,
+/// `dumpable=0`, `RLIMIT_CORE=0`). For full Landlock filesystem/network/scope
+/// confinement, call [`crate::wasm_jail::spawn_confined`] with a [`WasmJail`].
 pub fn spawn_tied_to_parent(command: Command) -> std::io::Result<Child> {
-    type SpawnReq = (Command, mpsc::Sender<std::io::Result<Child>>);
-    static SPAWNER: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
-
-    let tx = SPAWNER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<SpawnReq>();
-        std::thread::Builder::new()
-            .name("hv2-wasm-spawn".to_string())
-            .spawn(move || {
-                // SAFETY: `getpid` has no preconditions and always succeeds.
-                let parent_pid = unsafe { libc::getpid() };
-                while let Ok((mut cmd, reply)) = rx.recv() {
-                    // SAFETY: the `pre_exec` closure runs after `fork` and
-                    // before `exec` and invokes only async-signal-safe
-                    // syscalls (`prctl`, `getppid`, `_exit`) with no
-                    // allocations or locks.
-                    unsafe {
-                        cmd.pre_exec(move || {
-                            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                                return Err(std::io::Error::last_os_error());
-                            }
-                            // Close the race where the parent died between
-                            // `fork` and `prctl`.
-                            if libc::getppid() != parent_pid {
-                                libc::_exit(1);
-                            }
-                            Ok(())
-                        });
-                    }
-                    let _ = reply.send(cmd.spawn());
-                }
-            })
-            .expect("start hv2-wasm-spawn thread");
-        Mutex::new(tx)
-    });
-
-    let (reply_tx, reply_rx) = mpsc::channel();
-    tx.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .send((command, reply_tx))
-        .map_err(|_| std::io::Error::other("hv2-wasm-spawn thread stopped"))?;
-    reply_rx
-        .recv()
-        .map_err(|_| std::io::Error::other("hv2-wasm-spawn reply dropped"))?
+    spawn_confined(command, None, WasmConfinement::Auto)
 }
 
 /// A running wasm machine. Stopped when dropped.
@@ -415,7 +376,10 @@ impl WasmGuest {
         let archive = config.run_dir.join(ARCHIVE_NAME);
 
         let mut command = Command::new(&config.iu);
+        // Strip inherited daemon environment variables (such as cluster tokens
+        // or cloud credentials) so `iu` only sees `IU_CACHE`.
         command
+            .env_clear()
             .arg("run")
             .arg(&config.kernel)
             .arg("--vsock")
@@ -461,7 +425,22 @@ impl WasmGuest {
         if let Some(dir) = &config.cache_dir {
             command.env("IU_CACHE", dir);
         }
-        let mut child = spawn_tied_to_parent(command).map_err(|e| {
+        let jail = WasmJail {
+            iu: config.iu.clone(),
+            kernel: config.kernel.clone(),
+            initrd_extra: config
+                .restore
+                .is_none()
+                .then(|| config.initrd_extra.clone())
+                .flatten(),
+            restore: config.restore.clone(),
+            run_dir: Some(config.run_dir.clone()),
+            net: config.net.clone(),
+            cache_dir: config.cache_dir.clone(),
+            cache_read_only: config.cache_read_only,
+            disks: config.disks.clone(),
+        };
+        let mut child = spawn_confined(command, Some(&jail), config.confinement).map_err(|e| {
             if config.restore.is_none() && config.initrd_extra.is_none() {
                 let _ = std::fs::remove_file(&archive);
             }
@@ -719,14 +698,29 @@ pub fn save(control: &Path, image: &Path, copy_disks: bool) -> Result<String> {
 
 /// Ask the `iu` behind `control` for a save to `image`, ending it with
 /// `stop`, copying writable disks with `copy_disks`, and wait for its answer.
+///
+/// The snapshot is always written to a private staging path inside `iu`'s own
+/// run directory (beside `control.sock`), then moved to `image` by the host
+/// process: that way a Landlock-confined `iu` never needs write permission on
+/// shared snapshot/checkpoint directories or sibling sandboxes' directories.
 fn ask_to_save(control: &Path, image: &Path, stop: bool, copy_disks: bool) -> Result<String> {
-    let named = image
+    static SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let run_dir = control.parent().ok_or_else(|| {
+        AgentError::Script(format!(
+            "control socket {} has no parent run directory",
+            control.display()
+        ))
+    })?;
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staged = run_dir.join(format!("save-{seq}.iusnap"));
+    let named = staged
         .to_str()
         .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
         .ok_or_else(|| {
             AgentError::Script(format!(
-                "the image path {} must be UTF-8 with no whitespace",
-                image.display()
+                "the staged image path {} must be UTF-8 with no whitespace",
+                staged.display()
             ))
         })?;
     let failed = |what: &str, e: std::io::Error| {
@@ -751,12 +745,82 @@ fn ask_to_save(control: &Path, image: &Path, stop: bool, copy_disks: bool) -> Re
         .read_line(&mut answer)
         .map_err(|e| failed("waiting for the save's answer on", e))?;
     let answer = answer.trim_end();
-    match answer.strip_prefix("OK ") {
-        Some(written) => Ok(written.to_string()),
-        None if answer.is_empty() => Err(AgentError::Script(
-            "iu ended without answering the save".to_string(),
-        )),
-        None => Err(AgentError::Script(format!("iu refused the save: {answer}"))),
+    let written = match answer.strip_prefix("OK ") {
+        Some(written) => written.to_string(),
+        None if answer.is_empty() => {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(disk_copy(&staged, 0));
+            return Err(AgentError::Script(
+                "iu ended without answering the save".to_string(),
+            ));
+        }
+        None => {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(disk_copy(&staged, 0));
+            return Err(AgentError::Script(format!("iu refused the save: {answer}")));
+        }
+    };
+
+    if let Err(e) = move_file(&staged, image) {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(disk_copy(&staged, 0));
+        return Err(AgentError::Script(format!(
+            "moving staged snapshot {} to {}: {e}",
+            staged.display(),
+            image.display()
+        )));
+    }
+    if copy_disks {
+        let staged_disk = disk_copy(&staged, 0);
+        let target_disk = disk_copy(image, 0);
+        if let Err(e) = move_file(&staged_disk, &target_disk) {
+            let _ = std::fs::remove_file(image);
+            let _ = std::fs::remove_file(&staged_disk);
+            return Err(AgentError::Script(format!(
+                "moving staged disk copy {} to {}: {e}",
+                staged_disk.display(),
+                target_disk.display()
+            )));
+        }
+    }
+    Ok(written)
+}
+
+/// Move `from` to `to`, falling back to a sparse-preserving copy + atomic
+/// rename when `from` and `to` live on different filesystems (`EXDEV`, e.g.,
+/// when `run_root` fell back to `temp_dir()` for short Unix socket paths).
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            let parent = to
+                .parent()
+                .ok_or_else(|| std::io::Error::other("destination has no parent"))?;
+            let tmp = parent.join(format!(
+                ".hv2-move-{}-{}",
+                std::process::id(),
+                from.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+            ));
+            let copied = Command::new("cp")
+                .args(["--sparse=always", "--reflink=auto", "--"])
+                .arg(from)
+                .arg(&tmp)
+                .output();
+            match copied {
+                Ok(out) if out.status.success() => {}
+                _ => {
+                    let _ = std::fs::remove_file(&tmp);
+                    std::fs::copy(from, &tmp)?;
+                }
+            }
+            if let Err(rename_err) = std::fs::rename(&tmp, to) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(rename_err);
+            }
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -1155,6 +1219,52 @@ mod tests {
             !dir.join("run").exists(),
             "nothing made for a machine that cannot start"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_stages_inside_run_dir_and_moves_image_and_disk_copy_to_destination() {
+        let dir = scratch("stage-save");
+        let run_dir = dir.join("run");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let control = run_dir.join(CONTROL_NAME);
+        let listener = UnixListener::bind(&control).unwrap();
+        let expected_run = run_dir.clone();
+        let mock_iu = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let mut parts = line.split_whitespace();
+            assert_eq!(parts.next(), Some("snapshot"));
+            let staged = PathBuf::from(parts.next().expect("staged path"));
+            assert_eq!(
+                staged.parent(),
+                Some(expected_run.as_path()),
+                "iu must only ever be told to write inside its own run_dir: {line}"
+            );
+            std::fs::write(&staged, b"iusnap-bytes").unwrap();
+            std::fs::write(disk_copy(&staged, 0), b"disk-copy-bytes").unwrap();
+            stream.write_all(b"OK 12 bytes\n").unwrap();
+        });
+
+        let dest = out_dir.join("checkpoint.iusnap");
+        let written = save(&control, &dest, true).expect("staged save");
+        assert_eq!(written, "12 bytes");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"iusnap-bytes");
+        assert_eq!(
+            std::fs::read(disk_copy(&dest, 0)).unwrap(),
+            b"disk-copy-bytes"
+        );
+        // No staging files left behind in run_dir.
+        let leftovers: Vec<_> = std::fs::read_dir(&run_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("save-"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        mock_iu.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

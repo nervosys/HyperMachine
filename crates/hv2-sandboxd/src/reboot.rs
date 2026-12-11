@@ -155,6 +155,12 @@ pub(crate) async fn resize_route(
         Ok(size) => size,
         Err(why) => return api_error(StatusCode::BAD_REQUEST, why),
     };
+    if crate::is_wasm(&state) && size.cpus != 1 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+        );
+    }
     let answer = |size: Sizes, resized: bool| {
         Json(json!({
             "sandboxID": sandbox_id,

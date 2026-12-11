@@ -21,9 +21,10 @@
 //! image, with its files and processes as they were; forks, checkpoints, and
 //! named snapshots write images while the machine runs on ([`save_wasm_image`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hv2_agent::AgentVM;
@@ -65,6 +66,14 @@ pub(crate) struct WasmMachines {
     pub(crate) iu: PathBuf,
     /// Where `iu` keeps compiled kernels, shared by every machine.
     pub(crate) cache_dir: PathBuf,
+    /// Require Landlock confinement on every `iu` process (`--require-wasm-confinement`).
+    pub(crate) require_confinement: bool,
+    /// Human-readable summary of the host kernel's active `iu` confinement layers.
+    pub(crate) confinement_summary: String,
+    /// Canonical `.wasm` kernel paths already precompiled into `cache_dir`
+    /// during this daemon's lifetime, so untrusted guests can mount
+    /// `cache_dir` strictly read-only in Landlock.
+    compiled_kernels: Arc<parking_lot::Mutex<HashSet<PathBuf>>>,
 }
 
 /// Whether `bytes` start an ELF executable for aarch64 (`EM_AARCH64`, 183):
@@ -85,7 +94,16 @@ pub(crate) fn init_wasm(
     agent: PathBuf,
     iu: PathBuf,
     root_dir: PathBuf,
+    require_confinement: bool,
 ) -> Result<ProcessConfig, String> {
+    let confinement = hv2_agent::wasm_jail::probe();
+    if require_confinement && confinement.landlock_abi.is_none() {
+        return Err(
+            "--require-wasm-confinement: Landlock is not available on this kernel (requires \
+             Linux 5.13+ with landlock enabled)"
+                .to_string(),
+        );
+    }
     for (what, path) in [("guest agent", &agent), ("iu", &iu)] {
         if !path.is_file() {
             return Err(format!(
@@ -114,13 +132,26 @@ pub(crate) fn init_wasm(
     let cache_dir = root_dir.join("cache");
     make_owner_only_dir(&cache_dir)?;
     let run_root = run_root_for(&root_dir, hv2_agent::wasm_guest::CONTROL_NAME)?;
+    let confinement_summary = confinement.summary();
+    if confinement.landlock_abi.is_none() {
+        tracing::warn!(
+            "--backend wasm: {confinement_summary}; pass --require-wasm-confinement to refuse \
+             startup without Landlock"
+        );
+    }
     Ok(ProcessConfig {
         agent,
         root_dir,
         run_root,
         binds: Vec::new(),
         enforce_memory: false,
-        wasm: Some(WasmMachines { iu, cache_dir }),
+        wasm: Some(WasmMachines {
+            iu,
+            cache_dir,
+            require_confinement,
+            confinement_summary,
+            compiled_kernels: Arc::new(parking_lot::Mutex::new(HashSet::new())),
+        }),
     })
 }
 
@@ -131,6 +162,7 @@ pub(crate) fn init_wasm(
     _agent: PathBuf,
     _iu: PathBuf,
     _root_dir: PathBuf,
+    _require_confinement: bool,
 ) -> Result<ProcessConfig, String> {
     Err("--backend wasm requires Linux".to_string())
 }
@@ -349,6 +381,107 @@ pub(crate) async fn start_sandbox(
     .map_err(|e| format!("starting process sandbox task failed: {e}"))?
 }
 
+/// Ensure `kernel` is already compiled into `wasm.cache_dir` via a trusted,
+/// diskless, networkless `iu` invocation before any untrusted guest runs, so
+/// every untrusted `iu` sandbox and machine can mount `cache_dir` strictly
+/// read-only in Landlock (preventing `.cwasm` cache poisoning).
+#[cfg(target_os = "linux")]
+fn ensure_wasm_kernel_compiled(wasm: &WasmMachines, kernel: &Path) -> Result<(), String> {
+    use hv2_agent::wasm_jail::{spawn_confined, WasmConfinement, WasmJail};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let canonical = std::fs::canonicalize(kernel).unwrap_or_else(|_| kernel.to_path_buf());
+    let mut compiled = wasm.compiled_kernels.lock();
+    if compiled.contains(&canonical) {
+        return Ok(());
+    }
+    let confinement = if wasm.require_confinement {
+        WasmConfinement::Strict
+    } else {
+        WasmConfinement::Auto
+    };
+    let mut cmd = Command::new(&wasm.iu);
+    cmd.env_clear()
+        .arg("run")
+        .arg(&canonical)
+        .arg("--mem")
+        .arg("64")
+        .arg("--cmdline")
+        .arg("console=hvc0 rdinit=/bin/true")
+        .env("IU_CACHE", &wasm.cache_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let jail = WasmJail {
+        iu: wasm.iu.clone(),
+        kernel: canonical.clone(),
+        initrd_extra: None,
+        restore: None,
+        run_dir: None,
+        net: None,
+        cache_dir: Some(wasm.cache_dir.clone()),
+        cache_read_only: false,
+        disks: Vec::new(),
+    };
+    let mut child = spawn_confined(cmd, Some(&jail), confinement).map_err(|e| {
+        format!(
+            "precompiling wasm kernel {} with {}: {e}",
+            canonical.display(),
+            wasm.iu.display()
+        )
+    })?;
+    let mut err_reader = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = String::new();
+        if let Some(mut r) = err_reader.take() {
+            let _ = r.read_to_string(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let log = stderr_thread.join().unwrap_or_default();
+                    return Err(format!(
+                        "precompiling wasm kernel {} timed out after 60 s: {}",
+                        canonical.display(),
+                        log.trim()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "waiting for wasm kernel precompile {}: {e}",
+                    canonical.display()
+                ));
+            }
+        }
+    }
+    let log = stderr_thread.join().unwrap_or_default();
+    if !log.contains("compiled and instantiated")
+        && !log.contains("kernel Cached")
+        && !log.contains("kernel Compiled")
+    {
+        return Err(format!(
+            "precompiling wasm kernel {} failed: {}",
+            canonical.display(),
+            log.trim()
+        ));
+    }
+    compiled.insert(canonical);
+    Ok(())
+}
+
 /// Start a wasm machine of the kernel `kernel` (a template's `.wasm`), wait
 /// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU. With
 /// `net`, its `eth0` is that socket, which something already listens on.
@@ -370,12 +503,19 @@ async fn start_wasm_machine(
     initrd_extra: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
+    use hv2_agent::wasm_jail::WasmConfinement;
     use hv2_agent::CapabilitySet;
 
     let run_dir = run_dir.map_or_else(|| next_wasm_run_dir(cfg), Path::to_path_buf);
     let mut config = WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, run_dir);
     config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
     config.cache_dir = Some(wasm.cache_dir.clone());
+    config.cache_read_only = true;
+    config.confinement = if wasm.require_confinement {
+        WasmConfinement::Strict
+    } else {
+        WasmConfinement::Auto
+    };
     config.net = net.map(Path::to_path_buf);
     config.restore = restore.map(Path::to_path_buf);
     config.disks = disk.map(Path::to_path_buf).into_iter().collect();
@@ -383,8 +523,10 @@ async fn start_wasm_machine(
         config.initrd_extra = Some(extra.to_path_buf());
         config.cmdline = Some(crate::initramfs::WASM_OCI_CMDLINE.to_string());
     }
+    let wasm = wasm.clone();
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
+        ensure_wasm_kernel_compiled(&wasm, &config.kernel)?;
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
             let _ = guest.stop();
@@ -433,6 +575,7 @@ pub(crate) fn seed_wasm_root_disk(
         .wasm
         .as_ref()
         .ok_or_else(|| "seeding a wasm machine disk requires --backend wasm".to_string())?;
+    ensure_wasm_kernel_compiled(wasm, kernel)?;
     let agent = std::fs::read(&cfg.agent)
         .map_err(|e| format!("reading guest agent {}: {e}", cfg.agent.display()))?;
     let cpio = crate::initramfs::build_wasm_seed_init(&agent)?;
@@ -441,6 +584,7 @@ pub(crate) fn seed_wasm_root_disk(
     let seed_cpio = run_dir.join("seed.cpio");
     let log_path = run_dir.join("seed.log");
     let result = (|| -> Result<(), String> {
+        use hv2_agent::wasm_jail::{spawn_confined, WasmConfinement, WasmJail};
         std::fs::write(&seed_cpio, &cpio)
             .map_err(|e| format!("writing {}: {e}", seed_cpio.display()))?;
         let log_out = std::fs::File::create(&log_path)
@@ -449,7 +593,8 @@ pub(crate) fn seed_wasm_root_disk(
             .try_clone()
             .map_err(|e| format!("cloning {}: {e}", log_path.display()))?;
         let mut cmd = Command::new(&wasm.iu);
-        cmd.arg("run")
+        cmd.env_clear()
+            .arg("run")
             .arg(kernel)
             .arg("--mem")
             .arg("256")
@@ -463,7 +608,23 @@ pub(crate) fn seed_wasm_root_disk(
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_out))
             .stderr(Stdio::from(log_err));
-        let mut child = hv2_agent::wasm_guest::spawn_tied_to_parent(cmd)
+        let jail = WasmJail {
+            iu: wasm.iu.clone(),
+            kernel: kernel.to_path_buf(),
+            initrd_extra: Some(seed_cpio.clone()),
+            restore: None,
+            run_dir: Some(run_dir.clone()),
+            net: None,
+            cache_dir: Some(wasm.cache_dir.clone()),
+            cache_read_only: true,
+            disks: vec![disk.to_path_buf()],
+        };
+        let confinement = if wasm.require_confinement {
+            WasmConfinement::Strict
+        } else {
+            WasmConfinement::Auto
+        };
+        let mut child = spawn_confined(cmd, Some(&jail), confinement)
             .map_err(|e| format!("starting {} to seed root disk: {e}", wasm.iu.display()))?;
         let deadline = Instant::now() + Duration::from_secs(60);
         let status = loop {
@@ -515,6 +676,7 @@ pub(crate) async fn start_wasm_machine_from_disk(
     run_dir: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
+    use hv2_agent::wasm_jail::WasmConfinement;
     use hv2_agent::CapabilitySet;
 
     let wasm = cfg
@@ -526,12 +688,20 @@ pub(crate) async fn start_wasm_machine_from_disk(
     let mut config = WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, run_dir);
     config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
     config.cache_dir = Some(wasm.cache_dir.clone());
+    config.cache_read_only = true;
+    config.confinement = if wasm.require_confinement {
+        WasmConfinement::Strict
+    } else {
+        WasmConfinement::Auto
+    };
     config.net = net.map(Path::to_path_buf);
     config.disks = vec![disk.to_path_buf()];
     config.initrd_extra = Some(init_cpio);
     config.cmdline = Some(crate::initramfs::WASM_MACHINE_CMDLINE.to_string());
+    let wasm = wasm.clone();
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
+        ensure_wasm_kernel_compiled(&wasm, &config.kernel)?;
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
             let _ = guest.stop();
