@@ -51,6 +51,7 @@ ACCEPTED = {
     'vm.rs': 'a filename',
     'fleet.rs': 'a filename',
     'config.rs': 'a filename',
+    'image.json': 'a filename: the guest file /etc/hv2/image.json (security audit A2)',
 }
 
 NAMESPACES = ('vm', 'snapshot', 'gpu', 'agent', 'context', 'image', 'guest', 'fleet')

@@ -10,9 +10,10 @@ protocols, so an RL harness written for Daytona's hosted service points at it
 with one environment variable.
 
 HyperMachine's part that plays the same game is the microVM sandbox served by
-`hv2-sandboxd` and `hv2-control-plane`, and its process sandbox
-(`hv2-sandbox`), which is what `hm sandbox run`, `hm jobs` and the agent's
-`sandbox.*` tools use. This page sits beside [boat](BOAT_PARITY.md),
+`hv2-sandboxd` and `hv2-control-plane`, its wasm sandbox (`hv2-sandboxd
+--backend wasm`, a Linux kernel compiled to WebAssembly in a host process),
+and its process sandbox (`hv2-sandbox`), which is what `hm sandbox run`, `hm
+jobs` and the agent's `sandbox.*` tools use. This page sits beside [boat](BOAT_PARITY.md),
 [boxd and exe.dev](PLATFORM_PARITY.md) and [mxc](MXC_PARITY.md).
 
 open-daytona's column is from its repository (README, `docs/design.md`,
@@ -21,7 +22,10 @@ open-daytona's column is from its repository (README, `docs/design.md`,
 a reading of what the project says, not a test of it: open-daytona has not been
 run here, and nothing on this page is a measured win. HyperMachine's column
 was written from its code on the same day at `fee69dd9`, not from its own
-documentation.
+documentation. The wasm backend's entries were added on 2026-12-11 at
+`e5e3feb5`, from `docs/WASM_BACKEND.md` and the code it cites, after its
+end-to-end tests (`crates/hv2-sandboxd/tests/wasm_backend.rs`, 24 cases) had
+passed in WSL2 with a real `iu` and `unkernel.wasm`.
 
 ## The two designs
 
@@ -40,25 +44,35 @@ inside the guest), and a paused sandbox keeps its memory and processes. The
 price is that it needs KVM (or WHPX/HVF) on the node, which an HPC compute node
 rarely gives a user.
 
+The wasm sandbox sits between the two. Like a microVM, its workload talks
+to a guest Linux kernel of its own, never the host's, and a paused sandbox
+keeps its memory and processes. Like gVisor, it needs no KVM and no root.
+Unlike gVisor, it does not need unprivileged user namespaces either: each
+sandbox is an ordinary `iu` process under the daemon's uid. The price is that
+its boundary is software (Wasmtime's validator and Cranelift compiler), with
+seccomp-bpf and Landlock confining each `iu` process on the host. It runs one
+vCPU per sandbox and only aarch64 Linux programs inside, and its host must be
+Linux.
+
 ## The matrix
 
 | | open-daytona | HyperMachine | Evidence (HyperMachine) |
 |---|---|---|---|
-| Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandbox/src/process/linux.rs` |
-| Runs with no root | yes: only unprivileged user namespaces | process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs` |
-| Runs with no KVM | yes | process sandbox only | as above |
-| Long-lived sandbox with exec and files, rootless | yes | yes: `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel, **no seccomp filter**, no CPU or disk cap, memory only with a delegated cgroup | `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
-| OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | yes: microVM, packed as an initramfs; process backend, unpacked once into a shared read-only layer under a per-sandbox overlay (no link traversal, setuid stripped) | `crates/hv2-sandboxd/src/oci.rs`, `process_backend.rs` |
-| Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
-| Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
-| CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
+| Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); wasm sandbox: a guest Linux kernel compiled to WebAssembly in an `iu` process, Wasmtime as the boundary, each `iu` confined by seccomp-bpf and Landlock; process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandboxd/src/process_backend.rs`, `crates/hv2-sandbox/src/process/linux.rs`, docs/WASM_BACKEND.md |
+| Runs with no root | yes: only unprivileged user namespaces | wasm sandbox: yes, and without user namespaces. Process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs`, docs/WASM_BACKEND.md |
+| Runs with no KVM | yes | wasm and process sandboxes | as above |
+| Long-lived sandbox with exec and files, rootless | yes | yes, two ways. `hv2-sandboxd --backend wasm`: E2B and Daytona APIs, pause keeps memory and processes, guest kernel of its own; one vCPU, aarch64 programs only, a software boundary. `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel, **no seccomp filter**, no CPU or disk cap, memory only with a delegated cgroup | docs/WASM_BACKEND.md, `crates/hv2-sandboxd/tests/wasm_backend.rs`, `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
+| OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | yes: microVM, packed as an initramfs; process backend, unpacked once into a shared read-only layer under a per-sandbox overlay (no link traversal, setuid stripped); wasm backend, `linux/arm64` images only, packed as an archive the guest pivots into, shared across nodes through `--snapshot-store` | `crates/hv2-sandboxd/src/oci.rs`, `process_backend.rs` |
+| Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM, or in a wasm sandbox on a wasm node, its templates and uploads shared through `--snapshot-store` | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
+| Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Wasm sandbox: the guest's memory size (`iu --mem`), its kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
+| CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Wasm sandbox: one vCPU, always (`cpuCount` other than 1 is refused). Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
 | Disk cap (ENOSPC inside) | yes, per-sandbox overlay `size=` | volumes with quotas (off by default); fixed-size disks; the microVM root is in guest RAM | `crates/hv2-sandboxd/src/ninep/quota.rs`, `disks.rs` |
 | Own network stack; block all | yes (gVisor netstack); `network_block_all` | yes: no network device by default; with `--network`, virtio-net behind a policy gateway | `main.rs` `--network`, `crates/hv2-net` |
 | Egress allowlist | `--net-mode egress`: names only, TLS SNI checked, public addresses only | per-sandbox policy by name and CIDR, header rules, shields on DNS/SYN/SNI | `crates/hv2-net/src/network_policy.rs`, `SHIELDS.md` |
 | Inbound ports, preview URLs | no | yes, `{port}-{id}.{domain}`, native port gateway, custom domains | `crates/hv2-api/src/sandbox_proxy.rs` |
 | Docker in a sandbox | no | yes, with the tools image built `--docker` | `tools/check-docker-sandbox-kvm.py` |
 | GPU sandboxes | no | no (`enable_gpu` refused) | `crates/hv2-core/src/vm.rs` |
-| Stop and start | files kept (`runsc checkpoint`), processes lost | pause keeps memory and processes (diff snapshots); fork; snapshots | `main.rs` pause/resume/fork |
+| Stop and start | files kept (`runsc checkpoint`), processes lost | microVM and wasm: pause keeps memory and processes (microVM: diff snapshots; wasm: 60 to 200 ms each way); fork; snapshots. Wasm pauses resume on any wasm node sharing `--snapshot-store` | `main.rs` pause/resume/fork; docs/WASM_BACKEND.md |
 | Idle TTL | `idle_ttl_sec` (900 s) deletes | timeout deletes or pauses; idle pause | `crates/hv2-sandboxd/src/idle.rs` |
 | Labels, list by labels | yes | yes (`metadata`) | `main.rs` list filter |
 | Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
@@ -66,7 +80,7 @@ rarely gives a user.
 | Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
 | Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 10/10 cases of `tools/check-daytona-api-kvm.py` and 8/8 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; Dockerfiles of one stage built by their steps, once (multi-stage and local files are 501: `hm build` does those) | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
-| Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
+| Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on; in a cluster mixing microVM and wasm nodes, a multi-vCPU create goes to a microVM node and a paused sandbox resumes only on its own kind | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
 | HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | **absent** | none |
 | Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
@@ -129,6 +143,21 @@ Ranked by what an RL team choosing between the two would hit first:
    images unpacked into the shared layer (docs/PROCESS_BACKEND.md). Still
    open: a seccomp filter, a per-sandbox disk cap, a CPU cap, and memory
    limits without a delegated cgroup.
+   *Also done, another way:* `hv2-sandboxd --backend wasm`
+   (docs/WASM_BACKEND.md) needs no KVM, no root and no user namespaces,
+   which is less than open-daytona asks of a node. Its workload runs on a
+   guest kernel of its own, so a host kernel bug is out of its direct reach, and its
+   memory is the guest's own size. A pause keeps processes as well as files,
+   and with `--snapshot-store` it resumes on any wasm node. It serves the
+   same APIs, OCI images, step builds, volumes, disks, network gateway and
+   shields, and works in a cluster beside microVM nodes. Its boundary is
+   software, Wasmtime with seccomp-bpf and Landlock around each `iu`,
+   weaker than a VM's, and the guardrail
+   `wasm-backend-is-software-isolation` says so. Still open for it: more
+   than one vCPU, `amd64` programs (the guest runs aarch64 only), a host
+   other than Linux, and any measurement at open-daytona's scale. Its kept
+   figures are a fork in 21 ms at about 28 MiB each (100 forks in 2.1 s) and
+   a pause or resume in 60 to 200 ms, all in WSL2 on one workstation.
 3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
    the control plane finds them, drain on SIGTERM and reload; a shared image
    cache across nodes.
