@@ -27,6 +27,8 @@ pub struct NodeConfig {
     pub jwk: Option<serde_json::Value>,
     /// The templates it offers.
     pub templates: Vec<String>,
+    /// Whether this node runs the `--backend wasm` backend.
+    pub wasm: bool,
 }
 
 /// A node's handle on the cluster store.
@@ -95,6 +97,7 @@ impl NodeAgent {
             jwk: self.config.jwk.clone(),
             templates: templates.names.clone(),
             template_metadata: templates.metadata.clone(),
+            wasm: self.config.wasm,
         }
     }
 
@@ -314,6 +317,7 @@ mod tests {
                 ttl: Duration::from_secs(9),
                 jwk: None,
                 templates: Vec::new(),
+                wasm: false,
             },
         )
     }

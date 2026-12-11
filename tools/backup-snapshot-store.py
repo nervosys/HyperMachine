@@ -109,7 +109,9 @@ def scan(root, maximum):
             info = path.lstat()
             require(not stat.S_ISLNK(info.st_mode), "store contains a symbolic link")
             require(not (relative.startswith("paused/") and (".claimed-" in name or name.startswith(".")))
-                    and not (relative.startswith("templates/") and relative.split("/")[1].startswith(".")),
+                    and not (relative.startswith("templates/") and relative.split("/")[1].startswith("."))
+                    and not (relative.split("/")[0] in ["built", "wasm-built", "wasm-images", "wasm-snapshots", "snapshots", "uploads"]
+                             and name.startswith(".")),
                     "store contains an unfinished claim or template build")
             if stat.S_ISDIR(info.st_mode):
                 directories[relative] = info.st_mode & 0o777
@@ -144,8 +146,24 @@ def vm_snapshot(name):
         len(parts) == 3 and parts[0] == "templates" and parts[-1] == "template.snap")
 
 
+def built_template(name):
+    parts = PurePosixPath(name).parts
+    return len(parts) == 2 and parts[0] in ["built", "wasm-built"] and name.endswith(".json")
+
+
 def dependencies(root, manifest):
     for name in manifest["files"]:
+        if built_template(name):
+            record = read_json((root / name).read_bytes())
+            require(isinstance(record, dict), "invalid built template metadata")
+            initramfs = record.get("initramfs")
+            require(isinstance(initramfs, str) and Path(initramfs).is_absolute(),
+                    "built template initramfs must be an absolute path")
+            resolved = Path(initramfs).resolve(strict=True)
+            require(resolved.is_relative_to(root), "built template initramfs escapes store")
+            require(resolved.relative_to(root).as_posix() in manifest["files"],
+                    "built template initramfs missing from backup")
+            continue
         if not vm_snapshot(name):
             continue
         header, _ = snapshot_header(root / name)
@@ -287,6 +305,24 @@ def extract_bundle(bundle, staging, maximum):
 def relocate(staging, destination, manifest):
     original = Path(manifest["source_root"])
     for name in manifest["files"]:
+        if built_template(name):
+            record = read_json((staging / name).read_bytes())
+            require(isinstance(record, dict), "invalid built template metadata")
+            initramfs = record.get("initramfs")
+            require(isinstance(initramfs, str) and Path(initramfs).is_absolute(),
+                    "invalid built template initramfs")
+            try: relative = Path(initramfs).relative_to(original).as_posix()
+            except ValueError: raise ValueError("built template initramfs escapes original store") from None
+            require(relative in manifest["files"], "built template initramfs missing from backup")
+            record["initramfs"] = str(destination / relative)
+            encoded = canonical(record)
+            temporary = staging / (name + ".relocating-" + uuid.uuid4().hex)
+            require(not temporary.exists(), "reserved relocation file collision")
+            with open(temporary, "xb") as dst:
+                dst.write(encoded)
+                dst.flush(); os.fsync(dst.fileno())
+            os.replace(temporary, staging / name)
+            continue
         if not vm_snapshot(name):
             continue
         header, offset = snapshot_header(staging / name)

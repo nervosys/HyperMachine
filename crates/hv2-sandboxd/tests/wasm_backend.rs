@@ -7475,6 +7475,645 @@ async fn wasm_shared_oci_templates_tunnels_processes_and_daytona_api() {
     let _ = node_b.wait();
 }
 
+/// Shared `--snapshot-store` offline backup + path relocation (`tools/backup-snapshot-store.py`),
+/// shared step-build `COPY` uploads (`<store>/uploads/`), and lifecycle webhooks
+/// (`POST /events/webhooks`) on `--backend wasm` under `--require-wasm-confinement`:
+/// 1. Registers a webhook for `sandbox.lifecycle.{created,paused,resumed,killed}` and verifies
+///    real deliveries across create and pause.
+/// 2. Builds an OCI template (`reloc-oci` -> `<store>/wasm-built/reloc-oci.json` +
+///    `<store>/wasm-images/`) AND a step-built template with a `COPY` upload (`step-reloc` ->
+///    upload stored in `<store>/uploads/`, snapshot in `<store>/wasm-snapshots/`).
+/// 3. Pauses a live sandbox into `<store>/paused/<id>.iusnap`, verifies `backup-snapshot-store.py`
+///    refuses offline backup while the daemon holds `.backup.lock`, then stops the daemon cleanly
+///    with `SIGTERM`.
+/// 4. Runs `tools/backup-snapshot-store.py`'s `offline_lock` + `make_bundle` + `extract_bundle` +
+///    `relocate` + `publish` to relocate `<store_a>` to a brand-new path `<store_b>`, verifies
+///    `wasm-built/reloc-oci.json`'s `initramfs` path is rewritten into `<store_b>` (and that a
+///    store-escaping `initramfs` is refused), and deletes `<store_a>` completely.
+/// 5. Starts a fresh `--backend wasm` node pointing ONLY at `<store_b>`, resumes the paused
+///    sandbox with its files intact, and creates working sandboxes from both the relocated OCI
+///    template and the relocated step-built template.
+#[tokio::test]
+async fn wasm_shared_store_backup_relocation_step_build_uploads_and_webhooks() {
+    use axum::extract::{Path as AxumPath, State as AxumState};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("backup-reloc");
+    let store_a = scratch.base.join("store-a");
+    let store_b = scratch.base.join("store-b");
+    let work_dir = scratch.base.join("backup-work");
+    std::fs::create_dir_all(&work_dir).expect("work dir");
+
+    let spawn_node = |label: &str, store_dir: &Path| {
+        let api_port = free_port();
+        let proxy_port = free_port();
+        let proc_dir = scratch.base.join(format!("wasm-{label}"));
+        let log_path = scratch.base.join(format!("daemon-{label}.log"));
+        let log_file = std::fs::File::create(&log_path).expect("log file");
+        let log_err = log_file.try_clone().expect("clone log");
+        let child = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+            .env_remove("HV2_KERNEL")
+            .env_remove("HV2_INITRD")
+            .env_remove("HV2_CLUSTER_TOKEN")
+            .env_remove("HV2_IU")
+            .env_remove("HV2_WASM_KERNEL")
+            .env_remove("HV2_WASM_AGENTD")
+            .arg("--backend")
+            .arg("wasm")
+            .arg("--wasm-iu")
+            .arg(&iu)
+            .arg("--wasm-kernel")
+            .arg(&kernel)
+            .arg("--guest-agent")
+            .arg(&agent)
+            .arg("--process-dir")
+            .arg(&proc_dir)
+            .arg("--snapshot-store")
+            .arg(store_dir)
+            .args([
+                "--port",
+                &api_port.to_string(),
+                "--proxy-port",
+                &proxy_port.to_string(),
+                "--network",
+                "--memory-mb",
+                "256",
+                "--require-wasm-confinement",
+                "--allow-private-registries",
+                "--allow-private-webhooks",
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn hv2-sandboxd");
+        (child, api_port, log_path)
+    };
+
+    let client = reqwest::Client::new();
+    let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    async fn wait_ready(client: &reqwest::Client, child: &mut Child, base: &str, log_p: &Path) {
+        let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                panic!("hv2-sandboxd exited early ({status}):\n{}", read_log(log_p));
+            }
+            if client
+                .get(format!("{base}/sandboxes"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "hv2-sandboxd did not become ready:\n{}",
+                read_log(log_p)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    // Webhook collector on loopback.
+    let hook_events: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+    let hook_app = axum::Router::new()
+        .route(
+            "/hook",
+            post(
+                |AxumState(ev): AxumState<Arc<StdMutex<Vec<Value>>>>, body: String| async move {
+                    if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                        ev.lock().unwrap().push(v);
+                    }
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(Arc::clone(&hook_events));
+    let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind webhook");
+    let hook_addr = hook_listener.local_addr().unwrap();
+    let hook_task = tokio::spawn(async move {
+        let _ = axum::serve(hook_listener, hook_app).await;
+    });
+
+    let (mut node1, port1, log1) = spawn_node("n1", &store_a);
+    let base1 = format!("http://127.0.0.1:{port1}");
+    wait_ready(&client, &mut node1, &base1, &log1).await;
+
+    let exec = |base: &str, id: &str, cmd: &str| {
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        let cmd_owned = cmd.to_string();
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    // 1. Register lifecycle webhook.
+    let hook_resp = client
+        .post(format!("{base1}/events/webhooks"))
+        .json(&json!({
+            "name": "wasm-lifecycle",
+            "url": format!("http://{hook_addr}/hook"),
+            "events": [
+                "sandbox.lifecycle.created",
+                "sandbox.lifecycle.paused",
+                "sandbox.lifecycle.resumed",
+                "sandbox.lifecycle.killed",
+            ],
+            "signatureSecret": "wasm-webhook-secret-1234",
+        }))
+        .send()
+        .await
+        .expect("register webhook");
+    assert_eq!(
+        hook_resp.status().as_u16(),
+        201,
+        "register webhook: {}",
+        hook_resp.text().await.unwrap_or_default()
+    );
+
+    // 2. Create sandbox, extract busybox, write state that must survive backup + relocation.
+    let sbx: Value = client
+        .post(format!("{base1}/sandboxes"))
+        .json(&json!({ "templateID": "base", "timeout": 300 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let sbx_id = sbx["sandboxID"].as_str().expect("sbx_id").to_string();
+    assert_eq!(
+        exec(
+            &base1,
+            &sbx_id,
+            "echo survived-backup > /tmp/recovered.txt && echo ok"
+        )
+        .await,
+        "ok"
+    );
+    let busybox = client
+        .get(format!(
+            "{base1}/api/toolbox/{sbx_id}/files/download?path=/bin/busybox"
+        ))
+        .send()
+        .await
+        .expect("download busybox")
+        .bytes()
+        .await
+        .expect("busybox bytes")
+        .to_vec();
+    assert!(busybox.starts_with(b"\x7fELF"));
+
+    // 3. Build an OCI template (`reloc-oci`) into `<store_a>/wasm-built/` + `<store_a>/wasm-images/`.
+    let sha = |bytes: &[u8]| -> String {
+        let h: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{h}")
+    };
+    let gz = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for dir in ["bin", "etc", "app"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_data(&mut h, dir, std::io::empty()).unwrap();
+    }
+    let mut add_file = |path: &str, mode: u32, data: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(mode);
+        h.set_size(data.len() as u64);
+        h.set_cksum();
+        tar.append_data(&mut h, path, data).unwrap();
+    };
+    add_file("bin/busybox", 0o755, &busybox);
+    add_file("app/banner.txt", 0o644, b"relocated-oci-ok\n");
+    for applet in ["sh", "echo", "cat"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_mode(0o777);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, format!("bin/{applet}"), "/bin/busybox")
+            .unwrap();
+    }
+    let layer = tar.into_inner().unwrap().finish().unwrap();
+    let layer_digest = sha(&layer);
+    let cfg = serde_json::to_vec(&json!({
+        "architecture": "arm64",
+        "os": "linux",
+        "config": {
+            "Env": ["PATH=/bin:/usr/bin"],
+            "WorkingDir": "/app",
+            "Cmd": ["/bin/sh"],
+        }
+    }))
+    .unwrap();
+    let cfg_digest = sha(&cfg);
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": { "digest": cfg_digest, "size": cfg.len() },
+        "layers": [{ "digest": layer_digest, "size": layer.len() }],
+    }))
+    .unwrap();
+    #[derive(Clone)]
+    struct MiniReg {
+        manifest: Vec<u8>,
+        blobs: Arc<HashMap<String, Vec<u8>>>,
+    }
+    let reg = MiniReg {
+        manifest,
+        blobs: Arc::new(HashMap::from([(cfg_digest, cfg), (layer_digest, layer)])),
+    };
+    let reg_app = axum::Router::new()
+        .route("/v2/", get(|| async { StatusCode::OK }))
+        .route(
+            "/v2/{org}/{repo}/manifests/{ref_}",
+            get(|AxumState(r): AxumState<MiniReg>| async move {
+                (
+                    StatusCode::OK,
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/vnd.oci.image.manifest.v1+json",
+                    )],
+                    r.manifest,
+                )
+            }),
+        )
+        .route(
+            "/v2/{org}/{repo}/blobs/{digest}",
+            get(
+                |AxumState(r): AxumState<MiniReg>,
+                 AxumPath((_o, _r, d)): AxumPath<(String, String, String)>| async move {
+                    match r.blobs.get(&d) {
+                        Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(reg);
+    let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind reg");
+    let reg_addr = reg_listener.local_addr().unwrap();
+    let reg_task = tokio::spawn(async move {
+        let _ = axum::serve(reg_listener, reg_app).await;
+    });
+
+    let build_oci = client
+        .post(format!("{base1}/templates"))
+        .json(&json!({
+            "templateID": "reloc-oci",
+            "image": format!("{reg_addr}/org/reloc:v1"),
+        }))
+        .send()
+        .await
+        .expect("build reloc-oci");
+    assert_eq!(build_oci.status().as_u16(), 202);
+    let dl = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list: Value = client
+            .get(format!("{base1}/templates"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(e) = list.as_array().and_then(|a| {
+            a.iter()
+                .find(|t| t["templateID"].as_str() == Some("reloc-oci"))
+        }) {
+            if e["buildStatus"].as_str() == Some("ready") {
+                break;
+            }
+            assert_ne!(e["buildStatus"].as_str(), Some("error"), "{e}");
+        }
+        assert!(
+            Instant::now() < dl,
+            "reloc-oci timed out:\n{}",
+            read_log(&log1)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // 4. Step build (`step-reloc`) with COPY upload stored in `<store_a>/uploads/`.
+    let copy_gz = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut copy_tar = tar::Builder::new(copy_gz);
+    let copy_data = b"copied-into-shared-store\n";
+    let mut ch = tar::Header::new_gnu();
+    ch.set_entry_type(tar::EntryType::Regular);
+    ch.set_mode(0o644);
+    ch.set_size(copy_data.len() as u64);
+    ch.set_cksum();
+    copy_tar
+        .append_data(&mut ch, "hello.txt", &copy_data[..])
+        .unwrap();
+    let copy_bytes = copy_tar.into_inner().unwrap().finish().unwrap();
+    let files_hash: String = Sha256::digest(&copy_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let req_step: Value = client
+        .post(format!("{base1}/v3/templates"))
+        .json(&json!({ "name": "step-reloc" }))
+        .send()
+        .await
+        .expect("v3 templates")
+        .json()
+        .await
+        .expect("v3 json");
+    let step_build_id = req_step["buildID"].as_str().expect("buildID").to_string();
+    let link: Value = client
+        .get(format!("{base1}/templates/step-reloc/files/{files_hash}"))
+        .send()
+        .await
+        .expect("file link")
+        .json()
+        .await
+        .expect("link json");
+    let upload_url = link["url"].as_str().expect("upload url");
+    let put = client
+        .put(upload_url)
+        .body(copy_bytes)
+        .send()
+        .await
+        .expect("upload copy tar");
+    assert_eq!(put.status().as_u16(), 200);
+    // Verify the COPY upload landed in `<store_a>/uploads/` (shared across wasm nodes!).
+    assert!(
+        !walk(&store_a.join("uploads")).is_empty(),
+        "expected wasm COPY upload under shared <store>/uploads/"
+    );
+    let start_step = client
+        .post(format!(
+            "{base1}/v2/templates/step-reloc/builds/{step_build_id}"
+        ))
+        .json(&json!({
+            "fromTemplate": "base",
+            "steps": [
+                { "type": "WORKDIR", "args": ["/app"] },
+                { "type": "COPY", "args": ["hello.txt", "/app/hello.txt"], "filesHash": files_hash },
+                { "type": "RUN", "args": ["echo step-reloc-ok >> /app/hello.txt"] },
+            ],
+        }))
+        .send()
+        .await
+        .expect("start step build");
+    assert_eq!(start_step.status().as_u16(), 202);
+    let dl = Instant::now() + Duration::from_secs(45);
+    loop {
+        let st: Value = client
+            .get(format!(
+                "{base1}/templates/step-reloc/builds/{step_build_id}/status"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        match st["status"].as_str() {
+            Some("ready") => break,
+            Some("error") => panic!("step-reloc failed: {st}\n{}", read_log(&log1)),
+            _ => {
+                assert!(Instant::now() < dl, "step-reloc timed out: {st}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    // 5. Pause sandbox into `<store_a>/paused/<id>.iusnap` and verify webhooks fired.
+    let pause = client
+        .post(format!("{base1}/sandboxes/{sbx_id}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status().as_u16(), 204, "{}", read_log(&log1));
+
+    let hook_dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        let types: Vec<String> = hook_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["type"].as_str().map(str::to_string))
+            .collect();
+        if types.iter().any(|t| t == "sandbox.lifecycle.created")
+            && types.iter().any(|t| t == "sandbox.lifecycle.paused")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < hook_dl,
+            "missing webhook events: {types:?}\n{}",
+            read_log(&log1)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 6. Verify `tools/backup-snapshot-store.py` refuses backup while Node 1 is live,
+    //    then cleanly stops Node 1 (SIGTERM), bundles + relocates `<store_a>` -> `<store_b>`,
+    //    and deletes `<store_a>` completely!
+    let backup_tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/backup-snapshot-store.py")
+        .canonicalize()
+        .expect("backup-snapshot-store.py");
+    // A raw string: a `\` line continuation would strip Python's indentation.
+    let py_check_locked = r#"
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('b', sys.argv[1])
+b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+try:
+    with b.offline_lock(Path(sys.argv[2])):
+        sys.exit(2)
+except ValueError as e:
+    assert 'stop every store node' in str(e), e
+    print('locked-ok')
+"#;
+    let locked_out = Command::new("python3")
+        .args(["-c", py_check_locked])
+        .arg(&backup_tool)
+        .arg(&store_a)
+        .output()
+        .expect("python3 locked check");
+    assert!(
+        locked_out.status.success(),
+        "expected offline_lock refusal while live: stdout={} stderr={}",
+        String::from_utf8_lossy(&locked_out.stdout),
+        String::from_utf8_lossy(&locked_out.stderr)
+    );
+
+    // Stop Node 1 cleanly with SIGTERM so `.backup.lock` is released.
+    let pid1 = i32::try_from(node1.id()).expect("pid1");
+    assert_eq!(unsafe { libc::kill(pid1, libc::SIGTERM) }, 0);
+    let exit_dl = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(st) = node1.try_wait().expect("try_wait node1") {
+            assert!(
+                st.success(),
+                "node1 SIGTERM exit: {st}\n{}",
+                read_log(&log1)
+            );
+            break;
+        }
+        assert!(Instant::now() < exit_dl, "node1 did not exit on SIGTERM");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Bundle, extract, relocate, and publish `<store_a>` -> `<store_b>`, plus verify
+    // `dependencies()` refuses an escaping `wasm-built` initramfs path.
+    let py_relocate = r#"
+import importlib.util, json, sys, tempfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('b', sys.argv[1])
+b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+src, dst, work = Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(), Path(sys.argv[4]).resolve()
+bundle = work / 'store.tar.gz'
+staging = work / 'staging'
+staging.mkdir(mode=0o700)
+with b.offline_lock(src):
+    manifest = b.make_bundle(src, bundle, 1 << 32)
+assert 'wasm-built/reloc-oci.json' in manifest['files'], manifest['files'].keys()
+assert 'wasm-snapshots/step-reloc.json' in manifest['files'], manifest['files'].keys()
+extracted = b.extract_bundle(bundle, staging, 1 << 32)
+b.relocate(staging, dst, extracted)
+b.publish(staging, dst)
+reloc_meta = json.loads((dst / 'wasm-built/reloc-oci.json').read_text())
+assert reloc_meta['initramfs'].startswith(str(dst / 'wasm-images') + '/'), reloc_meta
+assert Path(reloc_meta['initramfs']).is_file(), reloc_meta
+# Verify dependencies() rejects an initramfs path escaping the store root.
+with tempfile.TemporaryDirectory() as bad:
+    bad_root = Path(bad)
+    (bad_root / 'wasm-built').mkdir()
+    outside = work / 'outside.cpio'
+    outside.write_bytes(b'x')
+    (bad_root / 'wasm-built/evil.json').write_text(json.dumps({
+        'image': 'x', 'digest': 'sha256:0', 'initramfs': str(outside)
+    }))
+    m = b.scan(bad_root, 1 << 20)
+    try:
+        b.dependencies(bad_root, m)
+        sys.exit(3)
+    except ValueError as e:
+        assert 'escapes store' in str(e), e
+print('relocated-ok')
+"#;
+    let reloc_out = Command::new("python3")
+        .args(["-c", py_relocate])
+        .arg(&backup_tool)
+        .arg(&store_a)
+        .arg(&store_b)
+        .arg(&work_dir)
+        .output()
+        .expect("python3 relocate");
+    assert!(
+        reloc_out.status.success(),
+        "backup relocate failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&reloc_out.stdout),
+        String::from_utf8_lossy(&reloc_out.stderr)
+    );
+
+    // Delete `<store_a>` completely so Node 2 MUST rely exclusively on `<store_b>`.
+    std::fs::remove_dir_all(&store_a).expect("remove original store_a");
+    assert!(!store_a.exists());
+
+    // 7. Start fresh Node 2 pointing ONLY at relocated `<store_b>`.
+    let (mut node2, port2, log2) = spawn_node("n2", &store_b);
+    let base2 = format!("http://127.0.0.1:{port2}");
+    wait_ready(&client, &mut node2, &base2, &log2).await;
+
+    // Resume the paused sandbox from relocated `<store_b>`.
+    let res = client
+        .post(format!("{base2}/sandboxes/{sbx_id}/resume"))
+        .send()
+        .await
+        .expect("resume on node2");
+    assert_eq!(res.status().as_u16(), 201, "{}", read_log(&log2));
+    assert_eq!(
+        exec(&base2, &sbx_id, "cat /tmp/recovered.txt").await,
+        "survived-backup"
+    );
+
+    // Create sandbox from relocated `reloc-oci` OCI template.
+    let oci_sbx: Value = client
+        .post(format!("{base2}/sandboxes"))
+        .json(&json!({ "templateID": "reloc-oci", "timeout": 180 }))
+        .send()
+        .await
+        .expect("create reloc-oci")
+        .json()
+        .await
+        .expect("reloc-oci json");
+    let oci_id = oci_sbx["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("reloc-oci create: {oci_sbx}\n{}", read_log(&log2)))
+        .to_string();
+    assert_eq!(
+        exec(&base2, &oci_id, "cat /app/banner.txt").await,
+        "relocated-oci-ok"
+    );
+
+    // Create sandbox from relocated `step-reloc` step-built template.
+    let step_sbx: Value = client
+        .post(format!("{base2}/sandboxes"))
+        .json(&json!({ "templateID": "step-reloc", "timeout": 180 }))
+        .send()
+        .await
+        .expect("create step-reloc")
+        .json()
+        .await
+        .expect("step-reloc json");
+    let step_id = step_sbx["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("step-reloc create: {step_sbx}\n{}", read_log(&log2)))
+        .to_string();
+    assert_eq!(
+        exec(&base2, &step_id, "cat /app/hello.txt").await,
+        "copied-into-shared-store\nstep-reloc-ok"
+    );
+
+    for id in [&sbx_id, &oci_id, &step_id] {
+        let _ = client
+            .delete(format!("{base2}/sandboxes/{id}"))
+            .send()
+            .await;
+    }
+    reg_task.abort();
+    hook_task.abort();
+    let _ = node2.kill();
+    let _ = node2.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

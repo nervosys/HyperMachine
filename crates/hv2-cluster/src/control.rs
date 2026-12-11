@@ -1909,14 +1909,18 @@ async fn create_inner(
     // Only nodes with the template asked for. The body is the node's to
     // validate; this reads only which template, and a body that does not
     // parse goes on for the node to refuse.
-    let template = serde_json::from_slice::<Value>(&body)
-        .ok()
+    let parsed_body = serde_json::from_slice::<Value>(&body).ok();
+    let template = parsed_body
+        .as_ref()
         .and_then(|b| {
             b.get("templateID")
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "base".to_string());
+    let requested_cpus = parsed_body
+        .as_ref()
+        .and_then(|b| b.get("cpuCount").and_then(Value::as_u64));
     let requester = crate::ownership::RequestTeam(team.cloned());
     // A principal's own build of that name comes before an operator's; a
     // name under another scope is not a template at all.
@@ -1934,7 +1938,7 @@ async fn create_inner(
         with_field(&body, "templateID", &resolved)
     };
     let template = resolved;
-    let nodes: Vec<_> = nodes
+    let mut nodes: Vec<_> = nodes
         .into_iter()
         .filter(|n| n.offers_to(&template, &requester))
         .collect();
@@ -1943,6 +1947,11 @@ async fn create_inner(
             StatusCode::NOT_FOUND,
             format!("template {template:?} not found on any live node"),
         );
+    }
+    // Wasm nodes are strictly single-vCPU: in a mixed cluster, route
+    // multi-vCPU requests to non-wasm nodes instead of failing with 400.
+    if requested_cpus.is_some_and(|c| c > 1) && nodes.iter().any(|n| !n.wasm) {
+        nodes.retain(|n| !n.wasm);
     }
     let order = candidates(&nodes);
     if order.is_empty() {
@@ -2546,19 +2555,26 @@ async fn forward(
         return api_error(StatusCode::FORBIDDEN, "sandbox owner required");
     }
     // Where to send it: the sandbox's node -- or, for one paused into
-    // shared storage whose node is gone, any node with room, since any of
-    // them can resume it.
+    // shared storage whose node is gone, any matching-backend node with room,
+    // since VM (`.snap`) and wasm (`.iusnap`) snapshots are not interchangeable.
     let targets = match control.store.node(&record.node_id).await {
         Ok(Some(node)) => vec![node],
         Ok(None) if record.survives_its_node() => match control.store.nodes().await {
             Ok(nodes) => {
-                let mut order = candidates(&nodes);
+                let compatible: Vec<_> = nodes
+                    .into_iter()
+                    .filter(|n| n.wasm == record.wasm)
+                    .collect();
+                let mut order = candidates(&compatible);
                 if order.is_empty() {
                     // Full everywhere: a node may still make room.
-                    order = nodes;
+                    order = compatible;
                 }
                 if order.is_empty() {
-                    return api_error(StatusCode::SERVICE_UNAVAILABLE, "no node is alive");
+                    return api_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "no matching backend node is alive",
+                    );
                 }
                 order
             }
@@ -2619,8 +2635,13 @@ async fn forward(
                 continue;
             }
         };
-        // A full node, when there are others to ask: as for a create.
-        if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE && i < last {
+        // A full node (or a backend-mismatch 409 from an older node during
+        // rolling upgrades of a mixed cluster), when there are others to ask:
+        // try the next candidate.
+        if (response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            || (record.survives_its_node() && response.status() == reqwest::StatusCode::CONFLICT))
+            && i < last
+        {
             refusals.push(format!("{}: {}", node.id, response.status()));
             continue;
         }
@@ -4083,11 +4104,19 @@ async fn create_machine(
         return api_error(StatusCode::CONFLICT, format!("machine {name} exists"));
     }
     let pinned = parsed["nodeID"].as_str();
-    let node = inventory
+    let vm_only = parsed["cpuCount"].as_u64().is_some_and(|c| c > 1)
+        || parsed.get("image").is_some_and(|v| !v.is_null())
+        || parsed.get("desktop").is_some_and(|v| !v.is_null());
+    let eligible: Vec<_> = inventory
         .nodes
         .iter()
         .filter(|node| pinned.is_none_or(|id| node.id == id))
         .filter(|node| node.offers_to(template, &team))
+        .collect();
+    let prefer_vm = vm_only && pinned.is_none() && eligible.iter().any(|node| !node.wasm);
+    let node = eligible
+        .into_iter()
+        .filter(|node| !prefer_vm || !node.wasm)
         .max_by_key(|node| node.capacity.saturating_sub(node.running));
     let Some(node) = node else {
         return api_error(
@@ -4493,10 +4522,18 @@ impl hv2_api::sandbox_proxy::SandboxRoutes for ClusterRoutes {
         };
         let node = match self.store.node(&record.node_id).await.ok()? {
             Some(node) => node,
-            // Paused into shared storage, on a node that has gone: any node
-            // resumes it, and its proxy does so for the request that asks.
+            // Paused into shared storage, on a node that has gone: any
+            // matching-backend node resumes it, and its proxy does so for the
+            // request that asks.
             None if record.survives_its_node() => {
-                let nodes = self.store.nodes().await.ok()?;
+                let nodes: Vec<_> = self
+                    .store
+                    .nodes()
+                    .await
+                    .ok()?
+                    .into_iter()
+                    .filter(|n| n.wasm == record.wasm)
+                    .collect();
                 let chosen = candidates(&nodes).into_iter().next();
                 chosen.or_else(|| nodes.into_iter().next())?
             }

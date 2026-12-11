@@ -603,6 +603,7 @@ async fn a_managed_key_behaves_like_a_file_policy() {
                 jwk: None,
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )

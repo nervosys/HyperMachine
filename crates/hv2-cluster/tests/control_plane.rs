@@ -1489,6 +1489,7 @@ async fn node_create(
         paused: false,
         portable: false,
         volume_mounts: Vec::new(),
+        wasm: false,
     };
     if let Some(operation) = &operation {
         if node
@@ -1565,6 +1566,7 @@ async fn fake_node(
             } else {
                 Vec::new()
             },
+            wasm: false,
         },
     );
     agent.join().await.unwrap();
@@ -3040,6 +3042,7 @@ async fn snapshots_and_templates_are_the_teams_own_or_the_operators() {
                 ]
                 .into_iter()
                 .collect(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )
@@ -3235,6 +3238,7 @@ async fn volumes_carry_the_callers_team_and_list_only_its_own() {
                 jwk: None,
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )
@@ -3395,6 +3399,7 @@ async fn creation_carries_the_keys_team_to_the_node_and_never_the_clients() {
                 jwk: None,
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )
@@ -3503,6 +3508,7 @@ async fn creator_context_comes_from_current_policy_not_client_headers_or_metadat
                 jwk: None,
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )
@@ -4815,4 +4821,215 @@ async fn creator_bound_keys_filter_inventory_and_deny_cross_owner_routes() {
     );
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn mixed_vm_and_wasm_cluster_routes_creates_resumes_and_proxy_by_backend() {
+    use hv2_api::sandbox_proxy::SandboxRoutes as _;
+
+    struct Owned(tokio::task::JoinHandle<()>);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let spawn_stub = |label: &'static str| async move {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app =
+            Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
+                let seen = Arc::clone(&seen_clone);
+                async move {
+                    seen.lock().push(format!("{method} {}", uri.path()));
+                    let status = if method == axum::http::Method::POST {
+                        StatusCode::CREATED
+                    } else {
+                        StatusCode::OK
+                    };
+                    (
+                        status,
+                        Json(json!({
+                            "node": label,
+                            "sandboxID": format!("sbx-{label}"),
+                            "machineID": format!("m-{label}"),
+                        })),
+                    )
+                }
+            });
+        let handle = Owned(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        }));
+        (addr, seen, handle)
+    };
+
+    let (vm_addr, vm_seen, _vm_h) = spawn_stub("vm").await;
+    let (wasm_addr, wasm_seen, _wasm_h) = spawn_stub("wasm").await;
+    let vm_proxy: SocketAddr = "127.0.0.1:41001".parse().unwrap();
+    let wasm_proxy: SocketAddr = "127.0.0.1:41002".parse().unwrap();
+
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    // Give the wasm node MUCH more headroom than the VM node so any failure
+    // to filter by backend would deterministically pick wasm first.
+    let vm_node = hv2_cluster::model::NodeInfo {
+        id: "vm-node".into(),
+        api: format!("http://{vm_addr}"),
+        proxy: vm_proxy,
+        capacity: 4,
+        running: 2,
+        heartbeat_ms: now_ms(),
+        version: "fixture".into(),
+        jwk: None,
+        templates: vec!["base".into()],
+        template_metadata: Default::default(),
+        wasm: false,
+    };
+    let wasm_node = hv2_cluster::model::NodeInfo {
+        id: "wasm-node".into(),
+        api: format!("http://{wasm_addr}"),
+        proxy: wasm_proxy,
+        capacity: 32,
+        running: 0,
+        heartbeat_ms: now_ms(),
+        version: "fixture".into(),
+        jwk: None,
+        templates: vec!["base".into()],
+        template_metadata: Default::default(),
+        wasm: true,
+    };
+    store
+        .put_node(&vm_node, Duration::from_secs(60))
+        .await
+        .unwrap();
+    store
+        .put_node(&wasm_node, Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    let control = ControlPlane::new(
+        Arc::clone(&store),
+        ControlConfig {
+            api_key: Some(KEY.into()),
+            api_keys: Vec::new(),
+            access_audit: None,
+            cluster_token: Some(TOKEN.into()),
+            proxy_port: 3000,
+            create_timeout: Duration::from_secs(5),
+            identity_issuer: None,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = control::router(Arc::clone(&control));
+    let _server = Owned(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+
+    // 1. Multi-vCPU sandbox create routes to VM node even though wasm has 16x more headroom.
+    let resp: Value = client()
+        .post(format!("{base}/sandboxes"))
+        .header("x-api-key", KEY)
+        .json(&json!({ "templateID": "base", "cpuCount": 2 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["node"], "vm", "{resp}");
+    assert!(wasm_seen.lock().is_empty(), "{:?}", wasm_seen.lock());
+    vm_seen.lock().clear();
+
+    // 2. Portable paused VM sandbox whose original node is gone routes to VM node (API + proxy).
+    let paused_vm = SandboxRecord {
+        owner_id: None,
+        team_id: None,
+        sandbox_id: "sbx-paused-vm".into(),
+        node_id: "gone-vm-node".into(),
+        template_id: "base".into(),
+        started_at_ms: now_ms(),
+        end_at_ms: now_ms() + 300_000,
+        cpu_count: 1,
+        memory_mb: 256,
+        metadata: Default::default(),
+        envd_version: "0.6.3".into(),
+        descriptor: json!({ "sandboxID": "sbx-paused-vm" }),
+        paused: true,
+        portable: true,
+        volume_mounts: Vec::new(),
+        wasm: false,
+    };
+    let paused_wasm = SandboxRecord {
+        sandbox_id: "sbx-paused-wasm".into(),
+        node_id: "gone-wasm-node".into(),
+        descriptor: json!({ "sandboxID": "sbx-paused-wasm" }),
+        wasm: true,
+        ..paused_vm.clone()
+    };
+    store.put_sandbox(&paused_vm).await.unwrap();
+    store.put_sandbox(&paused_wasm).await.unwrap();
+
+    let vm_resumed: Value = client()
+        .post(format!("{base}/sandboxes/sbx-paused-vm/resume"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(vm_resumed["node"], "vm", "{vm_resumed}");
+
+    // Flip headroom so VM node has more headroom than wasm node, then resume paused wasm sandbox.
+    let mut roomy_vm = vm_node.clone();
+    roomy_vm.capacity = 64;
+    roomy_vm.running = 0;
+    let mut busy_wasm = wasm_node.clone();
+    busy_wasm.capacity = 4;
+    busy_wasm.running = 3;
+    store
+        .put_node(&roomy_vm, Duration::from_secs(60))
+        .await
+        .unwrap();
+    store
+        .put_node(&busy_wasm, Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    let wasm_resumed: Value = client()
+        .post(format!("{base}/sandboxes/sbx-paused-wasm/resume"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wasm_resumed["node"], "wasm", "{wasm_resumed}");
+
+    // ClusterRoutes also honors backend match for portable paused sandboxes.
+    let resolver = control::ClusterRoutes::new(Arc::clone(&store), Duration::from_secs(1));
+    assert_eq!(
+        resolver.resolve("sbx-paused-vm", 49983).await,
+        Some(vm_proxy)
+    );
+    assert_eq!(
+        resolver.resolve("sbx-paused-wasm", 49983).await,
+        Some(wasm_proxy)
+    );
+
+    // Removing the only wasm node causes resuming the paused wasm sandbox to return 503 (never routes to VM).
+    store.remove_node("wasm-node").await.unwrap();
+    let status = client()
+        .post(format!("{base}/sandboxes/sbx-paused-wasm/resume"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 503);
+    resolver.forget("sbx-paused-wasm").await;
+    assert_eq!(resolver.resolve("sbx-paused-wasm", 49983).await, None);
 }

@@ -1410,6 +1410,7 @@ mod tests {
             paused: false,
             portable: false,
             volume_mounts: Vec::new(),
+            wasm: false,
         };
         let mut e = ClusterEvent::new("sandbox-deleted", "n", Some("sb"));
         e.at_ms = 2_000;

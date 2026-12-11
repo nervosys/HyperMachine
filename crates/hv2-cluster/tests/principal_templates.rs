@@ -176,6 +176,7 @@ impl FakeNode {
                     jwk: None,
                     templates: names,
                     template_metadata,
+                    wasm: false,
                 },
                 Duration::from_secs(60),
             )

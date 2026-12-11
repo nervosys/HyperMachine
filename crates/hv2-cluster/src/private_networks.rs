@@ -446,6 +446,7 @@ mod tests {
             paused: false,
             portable: false,
             volume_mounts: vec![],
+            wasm: false,
         }
     }
     fn member(r: &SandboxRecord, tag: &str) -> NetworkMembership {
