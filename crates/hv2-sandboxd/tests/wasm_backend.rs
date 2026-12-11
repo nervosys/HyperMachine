@@ -146,8 +146,8 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_resumes_and_forks() {
         return;
     };
     let scratch = Scratch::new("e2b");
-    // With a snapshot store, which a wasm machine's image does not go to: it
-    // is resumed from this node's own note, not claimed from the store.
+    // With a shared snapshot store: a diskless wasm sandbox pauses into
+    // `<store>/paused/<id>.iusnap` (owner-only 0o700) and is claimed on resume.
     let store = scratch.base.join("store");
     let store_arg = store.to_str().expect("utf-8 scratch");
     let (mut child, api_port, log_path) = daemon(
@@ -288,20 +288,22 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_resumes_and_forks() {
         panic!("pause: {status} {body}\n{log}");
     }
     eprintln!("paused in {:.2?}", paused_at.elapsed());
-    let image = scratch
-        .base
-        .join("wasm/sandboxes")
-        .join(id)
-        .join("memory.iusnap");
+    let image = store.join("paused").join(format!("{id}.iusnap"));
     let on_disk = {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&image).expect("the pause wrote a memory image");
+        let meta = std::fs::metadata(&image).expect("the pause wrote a portable memory image");
         let dir = std::fs::metadata(image.parent().expect("parent")).expect("its directory");
         assert_eq!(
             dir.mode() & 0o777,
             0o700,
             "the image is in a directory only the owner can enter"
         );
+        let paused_json: Value = serde_json::from_slice(
+            &std::fs::read(store.join("paused").join(format!("{id}.json")))
+                .expect("portable paused meta"),
+        )
+        .expect("parse paused meta");
+        assert_eq!(paused_json["wasm"].as_bool(), Some(true), "{paused_json}");
         meta.blocks() * 512
     };
     eprintln!("memory image: {} KiB on disk", on_disk / 1024);
@@ -1578,8 +1580,9 @@ async fn a_wasm_machine_snapshots_and_starts_new_sandboxes_from_the_snapshot() {
     assert_eq!(status, 201, "snapshot: {snap}\n{}", log());
     assert_eq!(snap["snapshotID"], "warm-wasm:default");
 
-    // Stored owner-only under --process-dir/snapshots/, never in --snapshot-store.
-    let snap_dir = scratch.base.join("wasm/snapshots");
+    // Stored owner-only under `<store>/wasm-snapshots/`, keeping the VM
+    // `<store>/snapshots/` directory completely untouched.
+    let snap_dir = store.join("wasm-snapshots");
     {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&snap_dir).expect("snapshots dir");
@@ -6389,6 +6392,468 @@ async fn wasm_egress_secret_cli_and_sighup_lifecycle() {
     let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Real two-node `--backend wasm` shared `--snapshot-store` portability test
+/// under `--require-wasm-confinement`:
+/// 1. Two independent wasm daemons sharing `--snapshot-store` load the exact
+///    same gateway MITM CA (`egress-ca/ca.pem`).
+/// 2. Live cross-node pause on Node A → transparent proxy `autoResume` on
+///    Node B preserves live listening servers, guest memory/files, and command
+///    history (`GET /sandboxes/{id}/commands`); stale resume on Node A fails 404.
+/// 3. Mixed-cluster safety: a VM paused record (`wasm: false` / omitted) in
+///    `<store>/paused/` is refused by a wasm node with 409 Conflict and its
+///    claim is released intact.
+/// 4. Cross-node shared named snapshots (`POST /sandboxes/{id}/snapshots`):
+///    saved under `<store>/wasm-snapshots/` (leaving VM `<store>/snapshots/`
+///    empty), immediately bootable on the peer node, synced via `follow_store`,
+///    and dropped on peer after `DELETE /templates/{name}`.
+/// 5. Graceful `SIGTERM` shutdown drain pauses running wasm sandboxes into
+///    `<store>/paused/` so the surviving peer resumes them cleanly; deleting a
+///    paused portable sandbox cleans up both `.iusnap` and `.json`.
+#[tokio::test]
+async fn wasm_shared_snapshot_store_cross_node_resume_drain_and_named_snapshots() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("portable-store");
+    let shared_store = scratch.base.join("shared-store");
+    let store_arg = shared_store.to_str().expect("utf-8 store");
+
+    let spawn_node = |label: &str| {
+        let api_port = free_port();
+        let proxy_port = free_port();
+        let proc_dir = scratch.base.join(format!("wasm-{label}"));
+        let log_path = scratch.base.join(format!("daemon-{label}.log"));
+        let log_file = std::fs::File::create(&log_path).expect("log file");
+        let log_err = log_file.try_clone().expect("clone log");
+        let child = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+            .env_remove("HV2_KERNEL")
+            .env_remove("HV2_INITRD")
+            .env_remove("HV2_CLUSTER_TOKEN")
+            .env_remove("HV2_IU")
+            .env_remove("HV2_WASM_KERNEL")
+            .env_remove("HV2_WASM_AGENTD")
+            .arg("--backend")
+            .arg("wasm")
+            .arg("--wasm-iu")
+            .arg(&iu)
+            .arg("--wasm-kernel")
+            .arg(&kernel)
+            .arg("--guest-agent")
+            .arg(&agent)
+            .arg("--process-dir")
+            .arg(&proc_dir)
+            .args([
+                "--port",
+                &api_port.to_string(),
+                "--proxy-port",
+                &proxy_port.to_string(),
+                "--network",
+                "--memory-mb",
+                "256",
+                "--require-wasm-confinement",
+                "--snapshot-store",
+                store_arg,
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn hv2-sandboxd");
+        (child, api_port, proxy_port, log_path)
+    };
+
+    let (mut node_a, port_a, _proxy_a, log_a) = spawn_node("a");
+    let (mut node_b, port_b, proxy_b, log_b) = spawn_node("b");
+    let base_a = format!("http://127.0.0.1:{port_a}");
+    let base_b = format!("http://127.0.0.1:{port_b}");
+    let client = reqwest::Client::new();
+    let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+
+    for (child, base, log_p, name) in [
+        (&mut node_a, &base_a, &log_a, "node-a"),
+        (&mut node_b, &base_b, &log_b, "node-b"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                panic!("{name} exited early ({status}):\n{}", read_log(log_p));
+            }
+            if client
+                .get(format!("{base}/sandboxes"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} did not become ready:\n{}",
+                read_log(log_p)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let exec = |base: &str, id: &str, cmd: &str| {
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        let cmd_owned = cmd.to_string();
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    // 1. Both nodes share the gateway MITM CA in `--snapshot-store`.
+    let shared_ca = std::fs::read_to_string(shared_store.join("egress-ca").join("ca.pem"))
+        .expect("shared egress-ca/ca.pem in store");
+    assert!(shared_ca.contains("BEGIN CERTIFICATE"));
+
+    // 2. Create `sbx1` on Node A with autoResume, start an HTTP server on 8080,
+    //    write guest state, and pause on Node A.
+    let created: Value = client
+        .post(format!("{base_a}/sandboxes"))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 180,
+            "autoResume": { "enabled": true },
+        }))
+        .send()
+        .await
+        .expect("create on node-a")
+        .json()
+        .await
+        .expect("create json");
+    let sbx1 = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+    let token1 = created["envdAccessToken"]
+        .as_str()
+        .expect("envdAccessToken")
+        .to_string();
+
+    let ca_check = exec(
+        &base_a,
+        &sbx1,
+        "echo from-node-a > /tmp/state.txt && \
+         setsid sh -c 'while :; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 21\\r\\nConnection: close\\r\\n\\r\\nalive-after-migration\" | nc -l -p 8080; done' </dev/null >/dev/null 2>&1 & \
+         grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt",
+    )
+    .await;
+    assert!(
+        ca_check.parse::<usize>().unwrap_or(0) >= 1,
+        "CA check: {ca_check}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let pause_a = client
+        .post(format!("{base_a}/sandboxes/{sbx1}/pause"))
+        .send()
+        .await
+        .expect("pause on node-a");
+    assert_eq!(pause_a.status().as_u16(), 204, "{}", read_log(&log_a));
+    let paused_img = shared_store.join("paused").join(format!("{sbx1}.iusnap"));
+    let paused_meta = shared_store.join("paused").join(format!("{sbx1}.json"));
+    assert!(paused_img.is_file(), "expected {}", paused_img.display());
+    assert!(paused_meta.is_file(), "expected {}", paused_meta.display());
+
+    // Transparently wake `sbx1` on Node B via Node B's sandbox proxy (`8080-{id}.local`).
+    let mut proxy_conn = tokio::net::TcpStream::connect(("127.0.0.1", proxy_b))
+        .await
+        .expect("connect node-b proxy");
+    let http_req = format!(
+        "GET / HTTP/1.1\r\nHost: 8080-{sbx1}.local\r\nX-Access-Token: {token1}\r\nConnection: close\r\n\r\n"
+    );
+    proxy_conn
+        .write_all(http_req.as_bytes())
+        .await
+        .expect("write proxy req");
+    let mut http_resp = Vec::new();
+    proxy_conn
+        .read_to_end(&mut http_resp)
+        .await
+        .expect("read proxy resp");
+    let resp_text = String::from_utf8_lossy(&http_resp);
+    assert!(
+        resp_text.contains("alive-after-migration"),
+        "expected transparent proxy auto-resume on node-b: {resp_text}\nlog-b:\n{}",
+        read_log(&log_b)
+    );
+    assert!(
+        !paused_img.exists(),
+        "claimed .iusnap must be removed after resume"
+    );
+    assert!(
+        !paused_meta.exists(),
+        "claimed .json must be removed after resume"
+    );
+
+    // Verify guest state + command history migrated cleanly from Node A to Node B.
+    assert_eq!(
+        exec(&base_b, &sbx1, "cat /tmp/state.txt").await,
+        "from-node-a"
+    );
+    let cmds_b: Value = client
+        .get(format!("{base_b}/sandboxes/{sbx1}/commands"))
+        .send()
+        .await
+        .expect("commands on node-b")
+        .json()
+        .await
+        .expect("commands json");
+    let cmd_list = cmds_b["commands"]
+        .as_array()
+        .or_else(|| cmds_b.as_array())
+        .expect("commands list");
+    assert!(
+        cmd_list
+            .iter()
+            .any(|c| c.to_string().contains("from-node-a")),
+        "expected Node A command history on Node B: {cmds_b}"
+    );
+
+    // Stale resume on Node A must return 404 (single-winner atomic claim).
+    let stale_a = client
+        .post(format!("{base_a}/sandboxes/{sbx1}/resume"))
+        .send()
+        .await
+        .expect("stale resume on node-a");
+    assert_eq!(stale_a.status().as_u16(), 404);
+
+    // 3. Mixed-cluster safety: a VM paused record (no `"wasm": true`) is refused
+    //    with 409 Conflict by a wasm node and its claim is released intact.
+    let vm_id = "sbx-vm000000000001";
+    let vm_meta_path = shared_store.join("paused").join(format!("{vm_id}.json"));
+    let vm_meta = json!({
+        "descriptor": {
+            "templateID": "base",
+            "sandboxID": vm_id,
+            "clientID": vm_id,
+            "envdVersion": "0.1.0",
+            "processPort": 49983,
+            "envdHost": format!("49983-{vm_id}"),
+            "proxyPort": 8080,
+            "envdAccessToken": "tok-vm"
+        },
+        "record": {
+            "sandbox_id": vm_id,
+            "node_id": "vm-node",
+            "template_id": "base",
+            "started_at_ms": 1,
+            "end_at_ms": 9999999999999u64,
+            "cpu_count": 1,
+            "memory_mb": 256,
+            "metadata": {},
+            "envd_version": "0.1.0",
+            "descriptor": {},
+            "paused": true,
+            "portable": true
+        },
+        "lifecycle": {
+            "lifetime_secs": 300,
+            "pause_on_timeout": false,
+            "auto_resume": false,
+            "idle_pause_secs": 0,
+            "auto_checkpoint_secs": 0
+        },
+        "network": null
+    });
+    std::fs::write(&vm_meta_path, serde_json::to_vec(&vm_meta).unwrap()).expect("write vm meta");
+    let mismatch = client
+        .post(format!("{base_b}/sandboxes/{vm_id}/resume"))
+        .send()
+        .await
+        .expect("resume vm meta on wasm");
+    assert_eq!(mismatch.status().as_u16(), 409);
+    let mismatch_body = mismatch.text().await.unwrap_or_default();
+    assert!(
+        mismatch_body.contains("--backend vm") && mismatch_body.contains("--backend wasm"),
+        "unexpected mismatch error: {mismatch_body}"
+    );
+    assert!(
+        vm_meta_path.is_file(),
+        "released claim must leave VM paused metadata intact"
+    );
+    let _ = std::fs::remove_file(&vm_meta_path);
+
+    // 4. Cross-node shared named snapshot (`POST /sandboxes/{id}/snapshots`):
+    //    taken on Node B, immediately bootable on Node A, synced via `follow_store`,
+    //    and removed on Node A after Node B deletes it.
+    assert_eq!(
+        exec(
+            &base_b,
+            &sbx1,
+            "echo from-node-b-snap > /tmp/snap-data.txt && echo ok"
+        )
+        .await,
+        "ok"
+    );
+    let snap_resp = client
+        .post(format!("{base_b}/sandboxes/{sbx1}/snapshots"))
+        .json(&json!({ "name": "cross-node-wasm-snap" }))
+        .send()
+        .await
+        .expect("create snapshot on node-b");
+    assert_eq!(snap_resp.status().as_u16(), 201, "{}", read_log(&log_b));
+    assert!(
+        shared_store
+            .join("wasm-snapshots")
+            .join("cross-node-wasm-snap.json")
+            .is_file(),
+        "expected shared wasm snapshot record"
+    );
+    assert!(
+        walk(&shared_store.join("snapshots")).is_empty(),
+        "VM snapshots/ directory must remain untouched by wasm snapshots"
+    );
+
+    // Boot `sbx2` on Node A directly from Node B's shared named snapshot.
+    let sbx2_resp: Value = client
+        .post(format!("{base_a}/sandboxes"))
+        .json(&json!({
+            "templateID": "cross-node-wasm-snap",
+            "timeout": 180,
+        }))
+        .send()
+        .await
+        .expect("create from shared snap on node-a")
+        .json()
+        .await
+        .expect("sbx2 json");
+    let sbx2 = sbx2_resp["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("sbx2: {sbx2_resp}\n{}", read_log(&log_a)))
+        .to_string();
+    assert_eq!(
+        exec(&base_a, &sbx2, "cat /tmp/snap-data.txt").await,
+        "from-node-b-snap"
+    );
+
+    // Wait for `follow_store` on Node A to reflect deletion when Node B deletes it.
+    let del_snap = client
+        .delete(format!("{base_b}/templates/cross-node-wasm-snap"))
+        .send()
+        .await
+        .expect("delete snap on node-b");
+    assert_eq!(del_snap.status().as_u16(), 204);
+    let follow_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed: Value = client
+            .get(format!("{base_a}/snapshots"))
+            .send()
+            .await
+            .expect("list snapshots on node-a")
+            .json()
+            .await
+            .expect("list json");
+        let still_there = listed.as_array().is_some_and(|all| {
+            all.iter()
+                .any(|s| s["snapshotID"] == "cross-node-wasm-snap:default")
+        });
+        if !still_there {
+            break;
+        }
+        assert!(
+            Instant::now() < follow_deadline,
+            "node-a follow_store did not drop deleted snapshot: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // 5. Graceful SIGTERM shutdown drain on Node A pauses running `sbx2` into
+    //    `--snapshot-store`, and Node B resumes it with state intact.
+    assert_eq!(
+        exec(
+            &base_a,
+            &sbx2,
+            "echo survived-sigterm > /tmp/drained.txt && echo ok"
+        )
+        .await,
+        "ok"
+    );
+    let pid_a = node_a.id() as libc::pid_t;
+    // SAFETY: sending SIGTERM to our own spawned hv2-sandboxd child process.
+    assert_eq!(unsafe { libc::kill(pid_a, libc::SIGTERM) }, 0, "SIGTERM");
+    let drain_deadline = Instant::now() + Duration::from_secs(20);
+    let status_a = loop {
+        if let Some(status) = node_a.try_wait().expect("try_wait node-a") {
+            break status;
+        }
+        assert!(
+            Instant::now() < drain_deadline,
+            "node-a did not drain cleanly on SIGTERM:\n{}",
+            read_log(&log_a)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        status_a.success(),
+        "node-a SIGTERM exit ({status_a}):\n{}",
+        read_log(&log_a)
+    );
+    assert!(
+        shared_store
+            .join("paused")
+            .join(format!("{sbx2}.iusnap"))
+            .is_file(),
+        "SIGTERM drain must write {sbx2}.iusnap into shared store:\n{}",
+        read_log(&log_a)
+    );
+
+    let resumed_b = client
+        .post(format!("{base_b}/sandboxes/{sbx2}/resume"))
+        .send()
+        .await
+        .expect("resume drained sbx2 on node-b");
+    assert_eq!(resumed_b.status().as_u16(), 201, "{}", read_log(&log_b));
+    assert_eq!(
+        exec(&base_b, &sbx2, "cat /tmp/drained.txt").await,
+        "survived-sigterm"
+    );
+
+    // Pause `sbx2` on Node B and delete it while paused: verifies `.iusnap` and `.json` cleanup.
+    let pause_b = client
+        .post(format!("{base_b}/sandboxes/{sbx2}/pause"))
+        .send()
+        .await
+        .expect("pause sbx2 on node-b");
+    assert_eq!(pause_b.status().as_u16(), 204);
+    let sbx2_img = shared_store.join("paused").join(format!("{sbx2}.iusnap"));
+    let sbx2_meta = shared_store.join("paused").join(format!("{sbx2}.json"));
+    assert!(sbx2_img.is_file());
+    assert!(sbx2_meta.is_file());
+    let del_paused = client
+        .delete(format!("{base_b}/sandboxes/{sbx2}"))
+        .send()
+        .await
+        .expect("delete paused sbx2");
+    assert_eq!(del_paused.status().as_u16(), 204);
+    assert!(
+        !sbx2_img.exists(),
+        "deleting paused wasm sandbox must remove .iusnap"
+    );
+    assert!(
+        !sbx2_meta.exists(),
+        "deleting paused wasm sandbox must remove .json"
+    );
+
+    let _ = client
+        .delete(format!("{base_b}/sandboxes/{sbx1}"))
+        .send()
+        .await;
+    let _ = node_b.kill();
+    let _ = node_b.wait();
 }
 
 /// Every file under `dir`.

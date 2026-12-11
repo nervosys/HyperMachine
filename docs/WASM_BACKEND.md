@@ -147,13 +147,16 @@ A checkpoint's files can also be inspected from outside without touching the san
 
 Checkpoints live on the node that took them and hold the machine's full unencrypted memory until deleted or the sandbox ends.
 
-## Snapshots
+## Snapshots and shared snapshot store
 
 `POST /sandboxes/{id}/snapshots` saves a running wasm sandbox (without an attached disk) as a named template that new sandboxes can start from via `POST /sandboxes` (`"templateID": "<name>"`) or Daytona (`"snapshot": "<name>"`). `GET /snapshots`, `DELETE /templates/{id}`, and team sharing (`PUT`/`DELETE /templates/{id}/shares/{team}`) work as on `--backend vm`.
 
-Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, token, clock, and RNG seed, and runs independently; deleting the snapshot removes its `.iusnap` file while sandboxes already started from it keep running.
+Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, token, clock, and RNG seed, and runs independently; deleting the snapshot removes its `.iusnap` file while sandboxes already started from it keep running. Starting from a snapshot with a different `memoryMB` or with a `diskMount` is refused (400).
 
-Wasm snapshots hold unencrypted guest memory in owner-only `--process-dir/snapshots/` and are local to the node that took them — they are never written to or read from a VM `--snapshot-store`. Starting from a snapshot with a different `memoryMB` or with a `diskMount` is refused (400).
+Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/KVM delta), `--snapshot-store DIR` makes both paused sandboxes and named snapshots portable across `--backend wasm` nodes sharing the store:
+
+- **Cross-node pause, proxy auto-resume, and `SIGTERM` drain.** Pausing a diskless wasm sandbox (explicitly, via `autoPause` / eviction, or during a graceful `SIGTERM` drain) writes `<store>/paused/<id>.iusnap` and `<store>/paused/<id>.json` (`"wasm": true`, carrying command history and network spec). Any other `--backend wasm` node sharing `--snapshot-store` can atomically claim and resume it via `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/connect`, or transparent proxy `autoResume` (using the store's shared `egress-ca/ca.pem` MITM CA). In mixed VM/wasm clusters, resuming a paused record on the opposite backend is refused with `409 Conflict` and the claim is released intact.
+- **Cross-node named snapshots and step builds.** With `--snapshot-store`, named wasm snapshots and step-built templates are written owner-only under `<store>/wasm-snapshots/` (separate from VM `<store>/snapshots/`) and synchronized across wasm nodes by `follow_store`. Without `--snapshot-store`, snapshots remain node-local under `--process-dir/snapshots/`.
 
 ## OCI templates and step builds
 
