@@ -5408,22 +5408,24 @@ impl HyperMachineOntology {
                     with optional writable ext4 block disks attached via `diskMount` \
                     (`/dev/wda`). Pausing it (by request, autoPause at its timeout, or \
                     idleTimeout), taking a named or automatic checkpoint, taking a named \
-                    snapshot, or forking writes that whole memory to an owner-only, \
-                    unencrypted `.iusnap` image under `--process-dir`: its files, its \
-                    processes and whatever they held (environment variables, tokens, keys) \
-                    until resumed, deleted, or the sandbox ends. Resuming, restoring \
-                    checkpoints, and starting from named snapshots stay local to this node \
-                    (wasm snapshots are never published to a VM `--snapshot-store`), at the \
-                    saved size, with clock set and RNG reseeded; open connections end, \
-                    listeners survive. Reading checkpoint files restores the checkpoint into \
-                    a temporary wasm machine with zero network egress and a scratch copy of \
-                    any checkpointed disk. On a `--network` node its `eth0` is behind its \
-                    own sandbox gateway, with the same policy, DNS and decision log as a VM \
-                    sandbox; it reaches this node's private networks but not the cluster's. \
-                    That policy holds only while the wasm boundary does: a guest that \
-                    escaped into `iu` has the daemon's uid and can open host sockets \
-                    directly. Standby, resuming or forking at another size, templates from \
-                    images, Dockerfile builds, machines, and 9P volumes are refused."
+                    snapshot, running template step builds (`fromTemplate` / Daytona \
+                    `FROM base`), pre-warming base templates at startup, or forking writes \
+                    that whole memory to an owner-only, unencrypted `.iusnap` image under \
+                    `--process-dir`: its files, its processes and whatever they held \
+                    (environment variables, tokens, keys) until resumed, deleted, or the \
+                    sandbox ends. Resuming, restoring checkpoints, and starting from named \
+                    snapshots or built templates stay local to this node (wasm images are \
+                    never published to a VM `--snapshot-store`), at the saved size, with \
+                    clock set and RNG reseeded; open connections end, listeners survive. \
+                    Reading checkpoint files restores the checkpoint into a temporary wasm \
+                    machine with zero network egress and a scratch copy of any checkpointed \
+                    disk. On a `--network` node its `eth0` is behind its own sandbox \
+                    gateway, with the same policy, DNS and decision log as a VM sandbox; it \
+                    reaches this node's private networks but not the cluster's. That policy \
+                    holds only while the wasm boundary does: a guest that escaped into `iu` \
+                    has the daemon's uid and can open host sockets directly. Standby, \
+                    resuming or forking at another size, templates from OCI images, \
+                    machines, and 9P volumes are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",
@@ -5441,6 +5443,8 @@ impl HyperMachineOntology {
                     "node_read_sandbox_checkpoint_file",
                     "node_archive_sandbox_checkpoint_directory",
                     "node_snapshot_sandbox",
+                    "node_request_template_build",
+                    "node_start_template_build",
                     "get_sandbox_network_decisions",
                 ]
                 .into_iter()

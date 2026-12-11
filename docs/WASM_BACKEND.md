@@ -36,8 +36,15 @@ cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
   reaches it through `iu`'s Unix socket by Firecracker's convention (write
   `CONNECT 1024`, read `OK <port>`), in an owner-only run directory.
 - **Templates.** A template is a kernel `.wasm`, which bundles its initrd.
-  Compiled kernels are cached under `--process-dir`, so every machine of a
-  kernel shares one compile: a machine's agent answers in about half a second.
+  Compiled kernels are cached under `--process-dir`, and by default (unless
+  `--no-template` is set) the node boots each template once at startup (with
+  a temporary deny-all gateway on `--network` nodes so `eth0` gets its DHCP
+  lease) and saves it to an owner-only `template.iusnap` under
+  `--process-dir/templates/`. Plain sandboxes then restore from that image
+  copy-on-write in tens of milliseconds instead of cold-booting, with clock
+  and RNG reset per sandbox (`--require-template` refuses startup if building
+  the template image fails). Sandboxes requesting a custom `memoryMB` or a
+  `diskMount` fall back to cold boot.
 - **Sizes.** One vCPU. Memory as requested.
 - **Lifecycle.** Its root is in its memory. Deleting a sandbox, or its
   timeout without autoPause, ends the machine and keeps nothing.
@@ -119,9 +126,17 @@ Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, t
 
 Wasm snapshots hold unencrypted guest memory in owner-only `--process-dir/snapshots/` and are local to the node that took them — they are never written to or read from a VM `--snapshot-store`. Starting from a snapshot with a different `memoryMB` or with a `diskMount` is refused (400).
 
+## Step builds
+
+E2B's template build API (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files/{hash}`, `POST /v2/templates/{id}/builds/{buildID}`, `GET /templates/{id}/builds/{buildID}/status`) and Daytona `Dockerfile` builds work on `--backend wasm` when building from a wasm template or snapshot (`fromTemplate: "base"` or `FROM base` / `FROM <snapshot>`):
+
+- `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`, `ENTRYPOINT`, `CMD`, `startCmd`, `readyCmd`, and step-cache snapshots all run inside a wasm build sandbox and publish the resulting template as a node-local wasm snapshot under `--process-dir/snapshots/` (with `COPY` uploads stored owner-only under `--process-dir/uploads/`).
+- No `--guest-kit` is required for template-based builds on `--backend wasm`.
+- Building from an OCI base image (`fromImage` or `FROM <oci-image>`) is refused (400).
+
 ## What is refused
 
-Standby, resuming or forking at another size, templates from OCI images, Dockerfile builds, machines and 9P volumes.
+Standby, resuming or forking at another size, templates from OCI images, machines and 9P volumes.
 
 ## Disks
 

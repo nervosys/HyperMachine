@@ -208,6 +208,13 @@ pub(crate) async fn request(
     headers: HeaderMap,
     Json(req): Json<RequestBuild>,
 ) -> Response {
+    let wasm = crate::is_wasm(&state);
+    if state.process.is_some() && !wasm {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "step builds require --backend vm or --backend wasm",
+        );
+    }
     let team = match caller_team(&state, &headers) {
         Ok(team) => team,
         Err(refused) => return refused,
@@ -241,7 +248,7 @@ pub(crate) async fn request(
             );
         }
     }
-    if state.opts.guest_kit.is_none() {
+    if !wasm && state.opts.guest_kit.is_none() {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
             "this node builds no templates: start it with --guest-kit DIR",
@@ -316,9 +323,13 @@ fn upload_path(state: &AppState, scope: &str, hash: &str) -> Option<std::path::P
         && hash
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    let dir = match &state.store {
-        Some(store) => store.dir.join("uploads"),
-        None => state.suspend_dir.join("uploads"),
+    let dir = if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(state)) {
+        proc_cfg.root_dir.join("uploads")
+    } else {
+        match &state.store {
+            Some(store) => store.dir.join("uploads"),
+            None => state.suspend_dir.join("uploads"),
+        }
     };
     valid.then(|| dir.join(stored_name(scope, hash)))
 }
@@ -461,6 +472,13 @@ pub(crate) async fn upload(
     let Some(path) = upload_path(&state, &grant.scope, &hash) else {
         return api_error(StatusCode::BAD_REQUEST, format!("a files hash {hash:?}"));
     };
+    if crate::is_wasm(&state) {
+        if let Some(dir) = path.parent() {
+            if let Err(e) = crate::process_backend::make_owner_only_dir(dir) {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+        }
+    }
     match receive(body, &path, &hash, &upload_limits(&state)).await {
         Ok(()) => {
             state.uploads.spend(&grant);
@@ -609,11 +627,19 @@ pub(crate) async fn build_steps(
     from_template: bool,
     steps: Vec<Value>,
 ) -> Result<(), String> {
-    if state.process.is_some() {
-        return Err("Dockerfile step builds require --backend vm".into());
+    let wasm = crate::is_wasm(state);
+    if state.process.is_some() && !wasm {
+        return Err("Dockerfile step builds require --backend vm or --backend wasm".into());
     }
-    if state.opts.guest_kit.is_none() {
+    if !wasm && state.opts.guest_kit.is_none() {
         return Err("this node builds no templates: start it with --guest-kit DIR".into());
+    }
+    if wasm && !from_template {
+        return Err(
+            "Dockerfile builds on --backend wasm must start FROM a template or snapshot \
+             (OCI base images are not available with --backend wasm)"
+                .into(),
+        );
     }
     let base = if from_template {
         "fromTemplate"
@@ -650,10 +676,11 @@ pub(crate) async fn start(
     Path((_template, build_id)): Path<(String, String)>,
     Json(spec): Json<StartBuild>,
 ) -> Response {
-    if state.process.is_some() {
+    let wasm = crate::is_wasm(&state);
+    if state.process.is_some() && !wasm {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
-            "step builds require --backend vm",
+            "step builds require --backend vm or --backend wasm",
         );
     }
     let Some(build) = state.step_builds.lock().get(&build_id).cloned() else {
@@ -674,6 +701,14 @@ pub(crate) async fn start(
         return api_error(
             StatusCode::BAD_REQUEST,
             "exactly one of fromImage and fromTemplate",
+        );
+    }
+    if wasm && spec.from_image.is_some() {
+        build.set_status("waiting");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "fromImage is not available with --backend wasm; use fromTemplate (for example \
+             \"base\" or an existing wasm snapshot)",
         );
     }
     tokio::spawn(async move {
@@ -801,13 +836,19 @@ fn step_cache_name(spec: &StartBuild, sizes: Option<Sizes>, scope: &str) -> Stri
 }
 
 async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Result<(), Failure> {
+    let wasm = crate::is_wasm(state);
     let base_step = at("base");
     let cache_name = step_cache_name(&spec, build.sizes, &build.scope);
     let cached = if spec.force || spec.steps.is_empty() {
         None
     } else {
-        snapshots::lookup(state, &cache_name)
-            .filter(|c| state.templates.read().contains_key(&c.base))
+        snapshots::lookup(state, &cache_name).filter(|c| {
+            if wasm {
+                state.initrds.read().contains_key(&c.base)
+            } else {
+                state.templates.read().contains_key(&c.base)
+            }
+        })
     };
     // The base: the snapshot of these steps, run before; an image, pulled
     // into a template of its own; or a template -- one built from an image,
@@ -889,7 +930,7 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
             )));
         }
     }
-    if !state.templates.read().contains_key(&base) {
+    if !wasm && !state.templates.read().contains_key(&base) {
         return Err(base_step(
             "template builds need templates restored from snapshots, and this node boots them"
                 .into(),
@@ -1131,7 +1172,7 @@ async fn steps_then_snapshot(
                 .map_err(|e| e.to_string())?;
             let file = snapshots::new_file(state, cache)?;
             let started = Instant::now();
-            vm.checkpoint_to(&file).await.map_err(|e| e.to_string())?;
+            save_build_snapshot(state, vm, &file).await?;
             snapshots::keep(
                 state,
                 cache,
@@ -1319,7 +1360,7 @@ async fn finalize(
 
     let file = snapshots::new_file(state, &build.template).map_err(&finalize)?;
     let started = Instant::now();
-    vm.checkpoint_to(&file)
+    save_build_snapshot(state, vm, &file)
         .await
         .map_err(|e| finalize(format!("snapshotting: {e}")))?;
     let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -1345,6 +1386,22 @@ async fn finalize(
         ),
     );
     Ok(())
+}
+
+/// Snapshot a build's guest into `file` while it runs on: `iu`'s memory image
+/// on `--backend wasm`, or a layered microVM checkpoint on `--backend vm`.
+async fn save_build_snapshot(
+    state: &AppState,
+    vm: &AgentVM,
+    file: &std::path::Path,
+) -> Result<(), String> {
+    if crate::is_wasm(state) {
+        crate::process_backend::save_wasm_image(vm, file, false)
+            .await
+            .map(|_| ())
+    } else {
+        vm.checkpoint_to(file).await.map_err(|e| e.to_string())
+    }
 }
 
 fn shown(step: &Step) -> String {
