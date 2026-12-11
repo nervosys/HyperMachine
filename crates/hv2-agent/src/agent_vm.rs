@@ -891,6 +891,48 @@ impl AgentVM {
         }
     }
 
+    /// Whether the guest powered itself off cleanly (rather than asking to
+    /// restart, crashing, or being stopped by the host).
+    pub fn powered_off(&self) -> bool {
+        match &self.backend {
+            GuestBackend::Vm(vm) => vm.powered_off(),
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => proc.guest.lock().as_ref().is_some_and(|g| match g {
+                HostedGuest::Wasm(wasm) => wasm.powered_off(),
+                HostedGuest::Process(_) => false,
+            }),
+        }
+    }
+
+    /// Write `bytes` to the guest's console input (the serial UART on a
+    /// microVM, or `iu`'s stdin on a wasm machine). Returns `Ok(false)` when
+    /// this guest has no console input attached.
+    pub async fn console_input(&self, bytes: &[u8]) -> Result<bool> {
+        match &self.backend {
+            GuestBackend::Vm(vm) => {
+                let Some(serial) = vm.devices().find_io_device(0x3F8).await else {
+                    return Ok(false);
+                };
+                serial
+                    .console_input(bytes)
+                    .await
+                    .map_err(|e| AgentError::Script(format!("console input: {e}")))?;
+                Ok(true)
+            }
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => {
+                let guard = proc.guest.lock();
+                match guard.as_ref() {
+                    Some(HostedGuest::Wasm(wasm)) => {
+                        wasm.write_console(bytes)?;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+        }
+    }
+
     /// Attach the vsock channel a guest agent will connect over.
     ///
     /// Call this before the guest boots, and put [`Self::guest_kernel_args`]

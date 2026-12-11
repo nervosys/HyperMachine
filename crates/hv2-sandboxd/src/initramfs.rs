@@ -45,6 +45,142 @@ const S_IFLNK: u32 = 0o120_000;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const WASM_OCI_CMDLINE: &str = "console=hvc0 rdinit=/hv2/oci-init";
 
+/// Kernel command line for booting a persistent wasm machine from its ext4
+/// root disk (`/dev/wda`) via [`build_wasm_machine_init`].
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WASM_MACHINE_CMDLINE: &str = "console=hvc0 rdinit=/hv2/machine-init";
+
+/// Kernel command line for seeding a fresh ext4 root disk (`/dev/wda`) from a
+/// wasm kernel's bundled initramfs via [`build_wasm_seed_init`].
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WASM_SEED_CMDLINE: &str = "console=hvc0 rdinit=/hv2/seed-disk";
+
+/// Init script run by `unkernel.wasm` to boot a persistent machine from its
+/// ext4 root disk (`/dev/wda`): mounts kernel filesystems, configures loopback
+/// and DHCP on `eth0` (using unkernel's bundled busybox so shell-free OCI
+/// root disks get networking too), mounts `/dev/wda` on `/hv2/root`, copies
+/// DHCP's `/etc/resolv.conf`, moves `/dev`, `/proc`, `/sys`, and `/run`,
+/// mounts tmpfs on `/tmp`, pivots root cleanly onto `/dev/wda`, unmounts the
+/// initramfs, and execs `/hv2/agentd` as PID 1.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const WASM_MACHINE_INIT: &str = "#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mkdir -p /dev/pts /run /hv2/root
+/bin/busybox mount -t devpts devpts /dev/pts
+/bin/busybox mount -t tmpfs -o mode=755 tmpfs /run
+/bin/busybox ip link set lo up 2>/dev/null || true
+if [ -e /sys/class/net/eth0 ]; then
+\t/bin/busybox ip link set eth0 up 2>/dev/null || true
+\t/bin/busybox ln -sf / /run/kw-lower
+\t/bin/busybox udhcpc -i eth0 -s /usr/lib/kw/udhcpc -q -n -t 5 -T 1 >/dev/null 2>&1 || true
+fi
+i=0
+while [ ! -b /dev/wda ] && [ $i -lt 100 ]; do
+\t/bin/busybox sleep 0.02
+\ti=$((i + 1))
+done
+/bin/busybox mount -t ext4 /dev/wda /hv2/root || exit 1
+if [ -s /etc/resolv.conf ]; then
+\t/bin/busybox mkdir -p /hv2/root/etc
+\t/bin/busybox rm -f /hv2/root/etc/resolv.conf
+\t/bin/busybox cp /etc/resolv.conf /hv2/root/etc/resolv.conf 2>/dev/null || true
+fi
+/bin/busybox mkdir -p /hv2/root/dev /hv2/root/proc /hv2/root/sys /hv2/root/tmp /hv2/root/run
+for m in dev proc sys run; do
+\t/bin/busybox mount --move \"/$m\" \"/hv2/root/$m\"
+done
+/bin/busybox mount -t tmpfs -o mode=1777 tmpfs /hv2/root/tmp
+/bin/busybox mkdir -p /hv2/root/run/.oldroot
+cd /hv2/root || exit 1
+/bin/busybox pivot_root . run/.oldroot || exit 1
+/run/.oldroot/bin/busybox umount -l /run/.oldroot 2>/dev/null || true
+exec /hv2/agentd
+";
+
+/// One-shot init script run at `POST /machines` creation time for a
+/// kernel-bundled wasm template (such as `base`): copies the kernel's bundled
+/// initramfs and `/hv2/agentd` onto the freshly formatted ext4 `/dev/wda`,
+/// syncs and unmounts cleanly, and powers off (`iu` exits 0). On any error it
+/// calls `reboot -f` (`iu` exits non-zero) so failures are surfaced immediately.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const WASM_SEED_INIT: &str = "#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+fail() {
+\techo \"HV2_SEED_FAILED: $1\" >&2
+\t/bin/busybox sync 2>/dev/null || true
+\t/bin/busybox umount /hv2/root 2>/dev/null || true
+\t/bin/busybox reboot -f
+}
+/bin/busybox mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+/bin/busybox mount -t proc proc /proc || fail proc
+/bin/busybox mount -t sysfs sysfs /sys || fail sysfs
+/bin/busybox mkdir -p /hv2/root /run || fail mkdir
+i=0
+while [ ! -b /dev/wda ] && [ $i -lt 100 ]; do
+\t/bin/busybox sleep 0.02
+\ti=$((i + 1))
+done
+/bin/busybox mount -t ext4 /dev/wda /hv2/root || fail mount-wda
+for p in /*; do
+\tn=\"${p#/}\"
+\tcase \"$n\" in
+\t\tdev|proc|sys|tmp|run|hv2|lost+found) continue ;;
+\tesac
+\t/bin/busybox cp -a \"$p\" /hv2/root/ || fail \"copy-$n\"
+done
+/bin/busybox mkdir -p /hv2/root/hv2 /hv2/root/dev /hv2/root/proc /hv2/root/sys /hv2/root/tmp /hv2/root/run /hv2/root/etc || fail dirs
+/bin/busybox cp -a /hv2/agentd /hv2/root/hv2/agentd || fail agentd
+if [ ! -e /hv2/root/etc/hosts ]; then
+\tprintf '127.0.0.1 localhost\\n::1 localhost\\n' > /hv2/root/etc/hosts || fail hosts
+fi
+/bin/busybox sync || fail sync
+/bin/busybox umount /hv2/root || fail umount
+/bin/busybox poweroff -f
+";
+
+/// Build the uncompressed `newc` cpio archive passed to `iu --initrd-append`
+/// when booting any persistent wasm machine from its ext4 root disk (`/dev/wda`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn build_wasm_machine_init() -> Result<Vec<u8>, String> {
+    let mut entries = BTreeMap::new();
+    entries.insert("hv2".to_string(), Entry::Dir { mode: 0o755 });
+    entries.insert(
+        "hv2/machine-init".to_string(),
+        Entry::File {
+            mode: 0o755,
+            data: WASM_MACHINE_INIT.as_bytes().to_vec(),
+        },
+    );
+    write_uncompressed(&entries)
+}
+
+/// Build the uncompressed `newc` cpio archive used once at `POST /machines`
+/// creation time to copy a wasm kernel's bundled initramfs and `agent` onto
+/// the machine's persistent ext4 root disk (`/dev/wda`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn build_wasm_seed_init(agent: &[u8]) -> Result<Vec<u8>, String> {
+    let mut entries = BTreeMap::new();
+    entries.insert("hv2".to_string(), Entry::Dir { mode: 0o755 });
+    entries.insert(
+        "hv2/seed-disk".to_string(),
+        Entry::File {
+            mode: 0o755,
+            data: WASM_SEED_INIT.as_bytes().to_vec(),
+        },
+    );
+    entries.insert(
+        "hv2/agentd".to_string(),
+        Entry::File {
+            mode: 0o755,
+            data: agent.to_vec(),
+        },
+    );
+    write_uncompressed(&entries)
+}
+
 /// Init script run by `unkernel.wasm` before pivoting into `/hv2/root`:
 /// mounts kernel filesystems, configures loopback and DHCP on `eth0` (using
 /// unkernel's bundled busybox so even distroless/shell-free OCI images get a
@@ -785,5 +921,51 @@ mod tests {
             Some("wasm-oci")
         );
         assert!(defaults.env.contains_key("PATH"));
+    }
+
+    #[test]
+    fn wasm_machine_and_seed_inits_are_valid_uncompressed_newc_archives() {
+        let parse = |raw: &[u8]| -> BTreeMap<String, Vec<u8>> {
+            let mut at = 0;
+            let mut out = BTreeMap::new();
+            loop {
+                assert_eq!(&raw[at..at + 6], b"070701");
+                let field = |i: usize| {
+                    usize::from_str_radix(
+                        std::str::from_utf8(&raw[at + 6 + 8 * i..at + 14 + 8 * i]).unwrap(),
+                        16,
+                    )
+                    .unwrap()
+                };
+                let (size, name_len) = (field(6), field(11));
+                let name = std::str::from_utf8(&raw[at + 110..at + 110 + name_len - 1])
+                    .unwrap()
+                    .to_string();
+                let data_at = (at + 110 + name_len + 3) & !3;
+                let data = raw[data_at..data_at + size].to_vec();
+                at = (data_at + size + 3) & !3;
+                if name == "TRAILER!!!" {
+                    break;
+                }
+                out.insert(name, data);
+            }
+            out
+        };
+
+        let boot = parse(&build_wasm_machine_init().unwrap());
+        assert!(boot.contains_key("hv2"));
+        let boot_script = std::str::from_utf8(&boot["hv2/machine-init"]).unwrap();
+        assert!(boot_script.contains("mount -t ext4 /dev/wda /hv2/root"));
+        assert!(boot_script.contains("pivot_root . run/.oldroot"));
+        assert!(boot_script.contains("exec /hv2/agentd"));
+
+        let seed = parse(&build_wasm_seed_init(b"ELF-agent").unwrap());
+        assert_eq!(
+            seed.get("hv2/agentd").map(Vec::as_slice),
+            Some(b"ELF-agent".as_slice())
+        );
+        let seed_script = std::str::from_utf8(&seed["hv2/seed-disk"]).unwrap();
+        assert!(seed_script.contains("poweroff -f"));
+        assert!(seed_script.contains("umount /hv2/root"));
     }
 }

@@ -398,6 +398,28 @@ fn read_cpio(gz: &[u8]) -> Result<BTreeMap<String, CpioEntry>, String> {
             "the template's initramfs unpacks to more than {MAX_CPIO_BYTES} bytes"
         ));
     }
+    read_cpio_raw(&bytes, None)
+}
+
+/// The rootfs entries of an uncompressed wasm OCI `newc` cpio built by
+/// [`crate::initramfs::build_wasm_rootfs`], with the `hv2/root/` prefix
+/// stripped so the tree becomes the machine's `/` directly.
+fn read_wasm_oci_cpio(raw: &[u8]) -> Result<BTreeMap<String, CpioEntry>, String> {
+    if raw.len() as u64 > MAX_CPIO_BYTES {
+        return Err(format!(
+            "the template's archive is more than {MAX_CPIO_BYTES} bytes"
+        ));
+    }
+    read_cpio_raw(raw, Some("hv2/root/"))
+}
+
+/// Parse an uncompressed `newc` cpio archive, resolving shared hardlink data
+/// across records of the same inode and optionally keeping only entries below
+/// `strip_prefix` (with that prefix removed).
+fn read_cpio_raw(
+    bytes: &[u8],
+    strip_prefix: Option<&str>,
+) -> Result<BTreeMap<String, CpioEntry>, String> {
     let field = |header: &[u8], index: usize| -> Result<u32, String> {
         let text = std::str::from_utf8(&header[6 + index * 8..14 + index * 8])
             .map_err(|_| "a cpio header is not ASCII".to_string())?;
@@ -405,6 +427,8 @@ fn read_cpio(gz: &[u8]) -> Result<BTreeMap<String, CpioEntry>, String> {
     };
     let pad = |n: usize| (4 - n % 4) % 4;
     let mut entries = BTreeMap::new();
+    let mut shared_data: HashMap<u32, Vec<u8>> = HashMap::new();
+    let mut deferred_links: Vec<(String, u32, u32)> = Vec::new();
     let mut at = 0usize;
     loop {
         let header = bytes
@@ -413,7 +437,9 @@ fn read_cpio(gz: &[u8]) -> Result<BTreeMap<String, CpioEntry>, String> {
         if &header[..6] != b"070701" {
             return Err("not a newc cpio archive".into());
         }
+        let ino = field(header, 0)?;
         let mode = field(header, 1)?;
+        let nlink = field(header, 4)?;
         let size = field(header, 6)? as usize;
         let name_size = field(header, 11)? as usize;
         let name_at = at + 110;
@@ -430,17 +456,43 @@ fn read_cpio(gz: &[u8]) -> Result<BTreeMap<String, CpioEntry>, String> {
         if name == "TRAILER!!!" {
             break;
         }
-        let Some(path) = cpio_path(&name) else {
+        let Some(mut path) = cpio_path(&name) else {
             continue;
         };
+        if let Some(prefix) = strip_prefix {
+            let Some(rest) = path.strip_prefix(prefix) else {
+                continue;
+            };
+            let Some(clean) = cpio_path(rest) else {
+                continue;
+            };
+            path = clean;
+        }
         let permissions = mode & 0o7777;
         let entry = match mode & 0o170_000 {
             0o040_000 => CpioEntry::Dir(permissions),
-            0o100_000 => CpioEntry::File(permissions, data),
+            0o100_000 => {
+                if nlink > 1 {
+                    if !data.is_empty() {
+                        shared_data.insert(ino, data.clone());
+                    } else {
+                        deferred_links.push((path.clone(), permissions, ino));
+                    }
+                }
+                CpioEntry::File(permissions, data)
+            }
             0o120_000 => CpioEntry::Symlink(String::from_utf8_lossy(&data).into_owned()),
             _ => continue,
         };
         entries.insert(path, entry);
+    }
+    for (path, permissions, ino) in deferred_links {
+        if let Some(data) = shared_data.get(&ino) {
+            if matches!(entries.get(&path), Some(CpioEntry::File(_, existing)) if existing.is_empty())
+            {
+                entries.insert(path, CpioEntry::File(permissions, data.clone()));
+            }
+        }
     }
     Ok(entries)
 }
@@ -621,11 +673,13 @@ fn write_tree(tree: &FsPath, entries: &BTreeMap<String, CpioEntry>) -> Result<()
     Ok(())
 }
 
-/// Make `image`: `size_gib` sparse, ext4, holding the template's file tree.
-fn build_root(initrd: &FsPath, image: &FsPath, size_gib: u64) -> Result<(), String> {
+/// Make `image`: `size_gib` sparse, ext4, holding `entries`.
+fn build_root_from_entries(
+    entries: &BTreeMap<String, CpioEntry>,
+    image: &FsPath,
+    size_gib: u64,
+) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let gz = std::fs::read(initrd).map_err(|e| format!("{}: {e}", initrd.display()))?;
-    let entries = read_cpio(&gz)?;
     let tree = image.with_extension("tree");
     let _ = std::fs::remove_dir_all(&tree);
     // Private: the tree may briefly hold a setuid file, which another local
@@ -635,7 +689,7 @@ fn build_root(initrd: &FsPath, image: &FsPath, size_gib: u64) -> Result<(), Stri
         .create(&tree)
         .map_err(|e| format!("{}: {e}", tree.display()))?;
     let result = (|| {
-        write_tree(&tree, &entries)?;
+        write_tree(&tree, entries)?;
         std::fs::File::create_new(image)
             .and_then(|f| f.set_len(size_gib * 1024 * 1024 * 1024))
             .map_err(|e| format!("{}: {e}", image.display()))?;
@@ -658,6 +712,46 @@ fn build_root(initrd: &FsPath, image: &FsPath, size_gib: u64) -> Result<(), Stri
     result
 }
 
+/// Make `image`: `size_gib` sparse, ext4, holding the template's file tree.
+fn build_root(initrd: &FsPath, image: &FsPath, size_gib: u64) -> Result<(), String> {
+    let gz = std::fs::read(initrd).map_err(|e| format!("{}: {e}", initrd.display()))?;
+    let entries = read_cpio(&gz)?;
+    build_root_from_entries(&entries, image, size_gib)
+}
+
+/// Make `image`: `size_gib` sparse, ext4, holding a `linux/arm64` OCI wasm
+/// template's file tree (from `hv2/root/` in its `.cpio`).
+fn build_wasm_oci_root(cpio: &FsPath, image: &FsPath, size_gib: u64) -> Result<(), String> {
+    let raw = std::fs::read(cpio).map_err(|e| format!("{}: {e}", cpio.display()))?;
+    let entries = read_wasm_oci_cpio(&raw)?;
+    build_root_from_entries(&entries, image, size_gib)
+}
+
+/// Make `image`: `size_gib` sparse, ext4, seeded from a wasm kernel's bundled
+/// initramfs plus the node's aarch64 `hv2-guest-agentd`.
+fn build_wasm_base_root(
+    proc_cfg: &crate::process_backend::ProcessConfig,
+    kernel: &FsPath,
+    image: &FsPath,
+    size_gib: u64,
+) -> Result<(), String> {
+    std::fs::File::create_new(image)
+        .and_then(|f| f.set_len(size_gib * 1024 * 1024 * 1024))
+        .map_err(|e| format!("{}: {e}", image.display()))?;
+    let out = std::process::Command::new("mkfs.ext4")
+        .args(["-F", "-q", "-L", "root"])
+        .arg(image)
+        .output()
+        .map_err(|e| format!("running mkfs.ext4 (is e2fsprogs installed?): {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "mkfs.ext4 failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    crate::process_backend::seed_wasm_root_disk(proc_cfg, kernel, image)
+}
+
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 
 /// Boot `machine` from its root disk. The caller holds [`OPS`].
@@ -666,6 +760,9 @@ async fn boot(state: &Arc<AppState>, machine: &Stored) -> Result<(), String> {
         return Ok(());
     }
     let slot = reserve(state, None).await?;
+    if crate::is_wasm(state) {
+        return boot_wasm(state, machine, slot).await;
+    }
     if machine.image.is_some() {
         return boot_firmware(state, machine, slot).await;
     }
@@ -744,6 +841,93 @@ async fn boot(state: &Arc<AppState>, machine: &Stored) -> Result<(), String> {
         )
     });
     tracing::info!("machine {} is running", machine.name);
+    Ok(())
+}
+
+/// Boot a persistent wasm machine from its ext4 `root.img` (`/dev/wda`).
+/// The caller holds [`OPS`].
+async fn boot_wasm(state: &Arc<AppState>, machine: &Stored, slot: Slot) -> Result<(), String> {
+    if machine.image.is_some() {
+        return Err("disk images with firmware boot require --backend vm".to_string());
+    }
+    let proc_cfg = state
+        .process
+        .as_ref()
+        .filter(|_| crate::is_wasm(state))
+        .ok_or_else(|| "booting a wasm machine requires --backend wasm".to_string())?;
+    let kernel = {
+        let initrds = state.initrds.read();
+        initrds
+            .get(&machine.template)
+            .or_else(|| initrds.get("base"))
+            .cloned()
+            .ok_or_else(|| format!("no wasm kernel for template {}", machine.template))?
+    };
+    let image = dir_of(state, &machine.id).join("root.img");
+    let spec = match &machine.network {
+        Some(network) => Some(network.decide(state).await?),
+        None => None,
+    };
+    let run_dir = crate::process_backend::next_wasm_run_dir(proc_cfg);
+    let (net_sock, live_net, wake_slot) = match spec {
+        Some(spec) => {
+            let (sock, net, slot) = crate::start_wasm_network(
+                state,
+                &run_dir,
+                &machine.id,
+                spec,
+                machine.team.as_ref(),
+            )?;
+            (Some(sock), Some(net), Some(slot))
+        }
+        None => (None, None, None),
+    };
+    let vm = match crate::process_backend::start_wasm_machine_from_disk(
+        proc_cfg,
+        FsPath::new(&kernel),
+        &image,
+        machine.memory_mb,
+        BOOT_TIMEOUT,
+        net_sock.as_deref(),
+        Some(&run_dir),
+    )
+    .await
+    {
+        Ok(vm) => Arc::new(vm),
+        Err(e) => {
+            if let Some(network) = live_net {
+                network.bridge.abort();
+            }
+            return Err(e);
+        }
+    };
+    if let (Some(slot), Some(waker)) = (wake_slot, vm.wasm_waker()) {
+        let _ = slot.set(waker);
+    }
+    // A machine is shielded as a sandbox is: before anything is run in it.
+    super::guest_shields::push_now(state, &machine.id, &vm).await;
+    if let Some(network) = &live_net {
+        if let Err(e) =
+            super::configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
+        {
+            network.bridge.abort();
+            let _ = vm.stop().await;
+            return Err(e);
+        }
+    }
+    live(|l| {
+        l.insert(
+            machine.id.clone(),
+            Live {
+                vm,
+                _slot: slot,
+                started_ms: now_ms(),
+                network: live_net,
+                agent: true,
+            },
+        )
+    });
+    tracing::info!("wasm machine {} is running", machine.name);
     Ok(())
 }
 
@@ -1026,11 +1210,20 @@ async fn halt(state: &AppState, id: &str) {
     };
     super::forwards::stop(state, id);
     if running.agent {
+        // On `--backend wasm`, `iu` is stopped by signal with no disk flush
+        // hook of its own: remounting `/` read-only after `sync` checkpoints
+        // the ext4 journal cleanly so immediate offline `debugfs` snapshot
+        // reads and `e2fsck` see every write.
+        let cmd = if crate::is_wasm(state) {
+            "sync; mount -o remount,ro / 2>/dev/null || true"
+        } else {
+            "sync"
+        };
         let _ = running
             .vm
             .exec_in_guest(
                 "/bin/sh",
-                &["-c".to_string(), "sync".to_string()],
+                &["-c".to_string(), cmd.to_string()],
                 Duration::from_secs(15),
             )
             .await;
@@ -1080,7 +1273,7 @@ pub(crate) async fn supervise(state: Arc<AppState>) {
             let stopped = live(|l| {
                 l.get(&id)
                     .filter(|m| m.vm.state() == hv2_core::VMState::Stopped)
-                    .map(|m| m.vm.vm().powered_off())
+                    .map(|m| m.vm.powered_off())
             });
             let Some(powered_off) = stopped else {
                 continue;
@@ -1215,8 +1408,18 @@ pub(crate) async fn create(
     headers: HeaderMap,
     Json(mut req): Json<NewMachine>,
 ) -> Response {
-    if state.process.is_some() {
-        return api_error(StatusCode::NOT_IMPLEMENTED, "machines require --backend vm");
+    let wasm = crate::is_wasm(&state);
+    if state.process.is_some() && !wasm {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "machines require --backend vm or --backend wasm",
+        );
+    }
+    if wasm && req.image.is_some() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "disk images with firmware boot require --backend vm",
+        );
     }
     let team = match caller_team(&state, &headers) {
         Ok(team) => team,
@@ -1372,10 +1575,28 @@ pub(crate) async fn create(
         }
     }
     let node = Sizes::of(&state.opts);
-    let cpus = match decide_cpus(req.cpus, from_image, node.cpus) {
-        Ok(cpus) => cpus,
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
+    let cpus = if wasm {
+        match req.cpus {
+            Some(1) | None => 1,
+            Some(_) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+                );
+            }
+        }
+    } else {
+        match decide_cpus(req.cpus, from_image, node.cpus) {
+            Ok(cpus) => cpus,
+            Err(e) => return api_error(StatusCode::BAD_REQUEST, e),
+        }
     };
+    let wasm_oci_cpio = if wasm {
+        state.wasm_initrds.read().get(&template).cloned()
+    } else {
+        None
+    };
+    let wasm_cfg = if wasm { state.process.clone() } else { None };
     let mut machine = Stored {
         id: machine_id(team.as_ref(), &req.name),
         name: req.name,
@@ -1433,6 +1654,15 @@ pub(crate) async fn create(
         }
         if from_image {
             copy_image(&source, &image, asked_gib)
+        } else if wasm {
+            if let Some(oci_cpio) = wasm_oci_cpio {
+                build_wasm_oci_root(&oci_cpio, &image, disk_gib).map(|()| disk_gib)
+            } else {
+                let proc_cfg = wasm_cfg.as_ref().ok_or_else(|| {
+                    "seeding a wasm machine disk requires --backend wasm".to_string()
+                })?;
+                build_wasm_base_root(proc_cfg, &source, &image, disk_gib).map(|()| disk_gib)
+            }
         } else {
             build_root(&source, &image, disk_gib).map(|()| disk_gib)
         }
@@ -1793,11 +2023,9 @@ pub(crate) async fn console_input(
     if body.is_empty() || body.len() > 4096 {
         return api_error(StatusCode::BAD_REQUEST, "console input is 1 to 4096 bytes");
     }
-    let Some(serial) = vm.vm().devices().find_io_device(0x3F8).await else {
-        return api_error(StatusCode::CONFLICT, "this machine has no serial console");
-    };
-    match serial.console_input(&body).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match vm.console_input(&body).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => api_error(StatusCode::CONFLICT, "this machine has no serial console"),
         Err(e) => api_error(StatusCode::BAD_GATEWAY, format!("console input: {e}")),
     }
 }
@@ -1846,6 +2074,60 @@ mod tests {
         }
         assert!(matches!(&entries["bin/sh"], CpioEntry::Symlink(t) if t == "busybox"));
         assert!(read_cpio(b"not gzip").is_err());
+    }
+
+    /// A wasm OCI archive built by `initramfs::build_wasm_rootfs` unpacks its
+    /// `hv2/root/` tree directly to `/`, resolves hardlinks across records of
+    /// the same inode, and drops the outer `/hv2/oci-init` helper.
+    #[test]
+    fn a_wasm_oci_cpio_strips_hv2_root_and_resolves_hardlinks() {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "bin/busybox".to_string(),
+            crate::oci::Entry::File {
+                mode: 0o755,
+                data: b"ELF-bb".to_vec(),
+            },
+        );
+        entries.insert(
+            "bin/sh".to_string(),
+            crate::oci::Entry::Link {
+                target: "bin/busybox".to_string(),
+            },
+        );
+        entries.insert(
+            "bin/ash".to_string(),
+            crate::oci::Entry::Symlink {
+                target: "busybox".to_string(),
+            },
+        );
+        let image = crate::oci::Image {
+            entries,
+            env: vec!["ROLE=machine".to_string()],
+            entrypoint: vec![],
+            cmd: vec![],
+            workdir: Some("/srv".to_string()),
+            user: None,
+            digest: "sha256:test".to_string(),
+        };
+        let raw = crate::initramfs::build_wasm_rootfs(&image, b"ELF-agent").unwrap();
+        let tree = read_wasm_oci_cpio(&raw).unwrap();
+        assert!(!tree.contains_key("hv2/oci-init"));
+        assert!(!tree.contains_key("hv2/root"));
+        assert!(matches!(
+            &tree["hv2/agentd"],
+            CpioEntry::File(0o755, data) if data == b"ELF-agent"
+        ));
+        assert!(matches!(
+            &tree["bin/busybox"],
+            CpioEntry::File(0o755, data) if data == b"ELF-bb"
+        ));
+        assert!(matches!(
+            &tree["bin/sh"],
+            CpioEntry::File(0o755, data) if data == b"ELF-bb"
+        ));
+        assert!(matches!(&tree["bin/ash"], CpioEntry::Symlink(t) if t == "busybox"));
+        assert!(tree.contains_key("etc/hv2/defaults.json"));
     }
 
     /// A machine written before networks existed still loads, with none.

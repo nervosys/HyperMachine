@@ -6112,17 +6112,23 @@ async fn configure_wasm_guest_network(vm: &AgentVM, ca: Option<&str>) -> Result<
             )
             .await
             .unwrap_or_default();
-        if !bundle.is_empty() && !bundle.ends_with(b"\n") {
-            bundle.push(b'\n');
+        // Idempotent for persistent machines that boot repeatedly against the
+        // same root disk: skip if this CA is already present in the bundle.
+        let already = crate::guest_setup::ca_marker(ca)
+            .is_some_and(|marker| String::from_utf8_lossy(&bundle).contains(marker));
+        if !already {
+            if !bundle.is_empty() && !bundle.ends_with(b"\n") {
+                bundle.push(b'\n');
+            }
+            bundle.extend_from_slice(ca.as_bytes());
+            vm.write_file_in_guest(
+                "/etc/ssl/certs/ca-certificates.crt",
+                bundle,
+                Duration::from_secs(10),
+            )
+            .await
+            .map_err(|e| format!("installing gateway CA in wasm guest: {e}"))?;
         }
-        bundle.extend_from_slice(ca.as_bytes());
-        vm.write_file_in_guest(
-            "/etc/ssl/certs/ca-certificates.crt",
-            bundle,
-            Duration::from_secs(10),
-        )
-        .await
-        .map_err(|e| format!("installing gateway CA in wasm guest: {e}"))?;
     }
     Ok(())
 }
@@ -8352,6 +8358,7 @@ async fn main() -> std::process::ExitCode {
         for size in state.opts.template_sizes.clone() {
             sized::want(&state, "base", size);
         }
+        tokio::spawn(machines::supervise(Arc::clone(&state)));
         tokio::spawn(pool::keep_full(Arc::clone(&state)));
     }
     if let Some(config) = state.opts.otlp.clone() {

@@ -48,12 +48,15 @@ pub(crate) struct Resize {
 ///
 /// Nothing is clamped: a size that cannot be is refused, so a caller is
 /// never told a machine has what was asked when it has something else.
-fn resized(machine: &Stored, change: &Resize) -> Result<Stored, String> {
+fn resized(machine: &Stored, change: &Resize, wasm: bool) -> Result<Stored, String> {
     if change.cpus.is_none() && change.memory_mb.is_none() && change.disk_gib.is_none() {
         return Err("give cpuCount, memoryMB or diskGiB".to_string());
     }
     let mut next = machine.clone();
     if let Some(cpus) = change.cpus {
+        if wasm && cpus != 1 {
+            return Err("a wasm machine has one vCPU; omit cpuCount or set it to 1".to_string());
+        }
         next.cpus = decide_cpus(Some(cpus), machine.image.is_some(), cpus)?;
     }
     if let Some(memory_mb) = change.memory_mb {
@@ -150,7 +153,7 @@ pub(crate) async fn patch(
         Ok(machine) => machine,
         Err(response) => return response,
     };
-    let next = match resized(&machine, &change) {
+    let next = match resized(&machine, &change, crate::is_wasm(&state)) {
         Ok(next) => next,
         Err(why) => return api_error(StatusCode::BAD_REQUEST, why),
     };
@@ -201,14 +204,22 @@ mod tests {
     #[test]
     fn only_what_is_given_changes() {
         let before = machine(None);
-        let after = resized(&before, &change(Some(4), None, None)).unwrap();
+        let after = resized(&before, &change(Some(4), None, None), false).unwrap();
         assert_eq!((after.cpus, after.memory_mb, after.disk_gib), (4, 1024, 8));
-        let after = resized(&before, &change(None, Some(4096), Some(20))).unwrap();
+        let after = resized(&before, &change(None, Some(4096), Some(20)), false).unwrap();
         assert_eq!((after.cpus, after.memory_mb, after.disk_gib), (2, 4096, 20));
         // The same size again is no change, and is not an error.
-        let after = resized(&before, &change(Some(2), Some(1024), Some(8))).unwrap();
+        let after = resized(&before, &change(Some(2), Some(1024), Some(8)), false).unwrap();
         assert_eq!((after.cpus, after.memory_mb, after.disk_gib), (2, 1024, 8));
-        assert_eq!((after.id, after.name), (before.id, before.name));
+        assert_eq!((&after.id, &after.name), (&before.id, &before.name));
+        // On --backend wasm, only 1 vCPU is accepted while memory and disk still resize.
+        let wasm_err = resized(&before, &change(Some(2), None, None), true).unwrap_err();
+        assert!(wasm_err.contains("one vCPU"), "{wasm_err}");
+        let wasm_ok = resized(&before, &change(Some(1), Some(512), Some(12)), true).unwrap();
+        assert_eq!(
+            (wasm_ok.cpus, wasm_ok.memory_mb, wasm_ok.disk_gib),
+            (1, 512, 12)
+        );
     }
 
     #[test]
@@ -230,10 +241,10 @@ mod tests {
             // One that cannot be refuses the rest with it.
             (change(Some(4), Some(4096), Some(1)), "only grows"),
         ] {
-            let refused = resized(&before, &asked).unwrap_err();
+            let refused = resized(&before, &asked, false).unwrap_err();
             assert!(refused.contains(expect), "{asked:?}: {refused}");
         }
-        assert!(resized(&before, &change(Some(most), Some(128), Some(2048))).is_ok());
+        assert!(resized(&before, &change(Some(most), Some(128), Some(2048)), false).is_ok());
     }
 
     #[test]
