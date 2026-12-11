@@ -3615,6 +3615,9 @@ async fn create_sandbox(
         .as_ref()
         .map_or_else(|| requested.clone(), |s| s.base.clone());
     if !state.initrds.read().contains_key(&template_id) {
+        adopt_built_one(&state, &template_id).await;
+    }
+    if !state.initrds.read().contains_key(&template_id) {
         return api_error(
             StatusCode::NOT_FOUND,
             format!(
@@ -4600,6 +4603,9 @@ async fn resume_sandbox(
         (None, None) => None,
     };
     let template_id = paused.record.template_id.clone();
+    if !state.initrds.read().contains_key(&template_id) {
+        adopt_built_one(state, &template_id).await;
+    }
     let own = Sizes {
         cpus: paused.record.cpu_count,
         memory_mb: paused.record.memory_mb,
@@ -6824,38 +6830,34 @@ async fn build_from_image(
         .await
         .map_err(|e| e.to_string())??;
 
-        let images = proc_cfg.root_dir.join("images");
+        let images = match &state.store {
+            Some(store) => store.dir.join("wasm-images"),
+            None => proc_cfg.root_dir.join("images"),
+        };
         process_backend::make_owner_only_dir(&images)?;
         let file = images.join(format!("{name}-{tag}.cpio"));
         let scratch = images.join(format!(".{}", uuid::Uuid::new_v4().simple()));
         std::fs::write(&scratch, &cpio).map_err(|e| format!("{}: {e}", scratch.display()))?;
         std::fs::rename(&scratch, &file).map_err(|e| format!("{}: {e}", file.display()))?;
 
-        let kernel = state
-            .initrds
-            .read()
-            .get("base")
-            .cloned()
-            .ok_or_else(|| "base wasm kernel is not configured".to_string())?;
-        if !state.opts.no_template {
-            let for_this = sizes.applied(&state.opts);
-            let wasm_name = format!(
-                "{}-{}",
-                name.replace(['@', '/', ':'], "-"),
-                &uuid::Uuid::new_v4().simple().to_string()[..8]
-            );
-            let built =
-                build_wasm_template(proc_cfg, &for_this, &wasm_name, &kernel, Some(&file)).await?;
-            state
-                .templates
-                .write()
-                .insert(name.to_string(), Arc::new(built));
+        offer_wasm(state, name, &file, sizes).await?;
+        if let Some(store) = &state.store {
+            // Recorded in `wasm-built/` (separate from VM `built/`) so sibling
+            // `--backend wasm` nodes sharing `--snapshot-store` can adopt this
+            // OCI template immediately or via background scan.
+            let built = BuiltTemplate {
+                image: image.to_string(),
+                digest,
+                initramfs: file.to_string_lossy().into_owned(),
+                sizes: Some(sizes),
+            };
+            let dir = store.dir.join("wasm-built");
+            process_backend::make_owner_only_dir(&dir)?;
+            let record = serde_json::to_vec(&built).map_err(|e| e.to_string())?;
+            let tmp = dir.join(format!(".{name}.{}", uuid::Uuid::new_v4().simple()));
+            std::fs::write(&tmp, record).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, dir.join(format!("{name}.json"))).map_err(|e| e.to_string())?;
         }
-        sized::forget(state, name);
-        state.sizes.write().insert(name.to_string(), sizes);
-        state.wasm_initrds.write().insert(name.to_string(), file);
-        state.initrds.write().insert(name.to_string(), kernel);
-        advertise_templates(state);
         return Ok(());
     }
     if let Some(proc_cfg) = &state.process {
@@ -6924,6 +6926,53 @@ async fn build_from_image(
         std::fs::write(&tmp, record).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, dir.join(format!("{name}.json"))).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Pre-warm (unless `--no-template`) and register an OCI-built `--backend wasm`
+/// rootfs archive `cpio_path` under `name`.
+async fn offer_wasm(
+    state: &AppState,
+    name: &str,
+    cpio_path: &std::path::Path,
+    sizes: Sizes,
+) -> Result<(), String> {
+    let proc_cfg = state
+        .process
+        .as_ref()
+        .filter(|_| is_wasm(state))
+        .ok_or_else(|| "offering a wasm template requires --backend wasm".to_string())?;
+    if sizes.cpus != 1 {
+        return Err("a wasm machine has one vCPU".into());
+    }
+    let kernel = state
+        .initrds
+        .read()
+        .get("base")
+        .cloned()
+        .ok_or_else(|| "base wasm kernel is not configured".to_string())?;
+    if !state.opts.no_template {
+        let for_this = sizes.applied(&state.opts);
+        let wasm_name = format!(
+            "{}-{}",
+            name.replace(['@', '/', ':'], "-"),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        let built =
+            build_wasm_template(proc_cfg, &for_this, &wasm_name, &kernel, Some(cpio_path)).await?;
+        state
+            .templates
+            .write()
+            .insert(name.to_string(), Arc::new(built));
+    }
+    sized::forget(state, name);
+    state.sizes.write().insert(name.to_string(), sizes);
+    state
+        .wasm_initrds
+        .write()
+        .insert(name.to_string(), cpio_path.to_path_buf());
+    state.initrds.write().insert(name.to_string(), kernel);
+    advertise_templates(state);
     Ok(())
 }
 
@@ -7014,13 +7063,68 @@ fn advertise_templates(state: &AppState) {
     }
 }
 
+/// Per-template adoption locks so concurrent creates/resumes do not pre-warm
+/// the same shared OCI template twice on one node.
+static ADOPT_LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn built_templates_dir(state: &AppState, store: &SnapshotStore) -> std::path::PathBuf {
+    store.dir.join(if is_wasm(state) {
+        "wasm-built"
+    } else {
+        "built"
+    })
+}
+
+/// Adopt a single shared OCI-built template `name` from `--snapshot-store` if
+/// another node built it and this node does not yet offer it.
+async fn adopt_built_one(state: &AppState, name: &str) {
+    let Some(store) = &state.store else {
+        return;
+    };
+    if !valid_template_name(name)
+        || (state.process.is_some() && !is_wasm(state))
+        || state.initrds.read().contains_key(name)
+    {
+        return;
+    }
+    let path = built_templates_dir(state, store).join(format!("{name}.json"));
+    if !path.is_file() {
+        return;
+    }
+    let lock = Arc::clone(ADOPT_LOCKS.lock().entry(name.to_string()).or_default());
+    let _held = lock.lock().await;
+    if state.initrds.read().contains_key(name) {
+        return;
+    }
+    let Some(built) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<BuiltTemplate>(&b).ok())
+    else {
+        return;
+    };
+    let sizes = built.sizes.unwrap_or_else(|| Sizes::of(&state.opts));
+    let outcome = if is_wasm(state) {
+        offer_wasm(state, name, std::path::Path::new(&built.initramfs), sizes).await
+    } else {
+        offer(state, name, &built.initramfs, sizes).await
+    };
+    match outcome {
+        Ok(()) => tracing::info!(
+            "offering template {name} ({}), built by another node",
+            built.image
+        ),
+        Err(e) => tracing::warn!("adopting template {name}: {e}"),
+    }
+}
+
 /// Offer every template another node built into the shared store that this
 /// one does not have yet -- at start, and every few seconds after.
 async fn adopt_built(state: Arc<AppState>) {
     let Some(store) = &state.store else {
         return;
     };
-    let dir = store.dir.join("built");
+    let dir = built_templates_dir(&state, store);
     loop {
         if let Ok(listing) = std::fs::read_dir(&dir) {
             for entry in listing.flatten() {
@@ -7031,20 +7135,7 @@ async fn adopt_built(state: Arc<AppState>) {
                 if name.starts_with('.') || state.initrds.read().contains_key(name) {
                     continue;
                 }
-                let Some(built) = std::fs::read(entry.path())
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<BuiltTemplate>(&b).ok())
-                else {
-                    continue;
-                };
-                let sizes = built.sizes.unwrap_or_else(|| Sizes::of(&state.opts));
-                match offer(&state, name, &built.initramfs, sizes).await {
-                    Ok(()) => tracing::info!(
-                        "offering template {name} ({}), built by another node",
-                        built.image
-                    ),
-                    Err(e) => tracing::warn!("adopting template {name}: {e}"),
-                }
+                adopt_built_one(&state, name).await;
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -8520,15 +8611,8 @@ async fn main() -> std::process::ExitCode {
         ));
     }
     tokio::spawn(expire(Arc::clone(&state)));
-    if state.process.is_none() {
+    if state.process.is_none() || is_wasm(&state) {
         tokio::spawn(adopt_built(Arc::clone(&state)));
-        for size in state.opts.template_sizes.clone() {
-            sized::want(&state, "base", size);
-        }
-        tokio::spawn(snapshots::follow_store(Arc::clone(&state)));
-        tokio::spawn(machines::supervise(Arc::clone(&state)));
-        tokio::spawn(pool::keep_full(Arc::clone(&state)));
-    } else if is_wasm(&state) {
         for size in state.opts.template_sizes.clone() {
             sized::want(&state, "base", size);
         }
@@ -11553,6 +11637,857 @@ mod wasm_egress_secrets_tests {
             .send()
             .await;
         let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+        https_server.abort();
+        let _ = stop_tx.send(());
+    }
+}
+
+/// End-to-end verification of the remaining HTTPS MITM gateway transforms on
+/// `--backend wasm` under strict Landlock + seccomp confinement:
+/// - Workload OIDC identity tokens (`GET /.well-known/openid-configuration`,
+///   `GET /.well-known/jwks.json`, `iam.tokens`, `${e2b.identity.tokens.*}`):
+///   verifies ES256 signature against the node's JWK, `iss`/`sub`/`aud` claims,
+///   and fresh per-request minting without the guest ever holding the key.
+/// - Static rule header transforms (`network.rules.*.transform.headers`):
+///   injected only on matched hostnames.
+/// - Host-held Git credentials (`--git-credential-in-sandbox`,
+///   `--git-credential`, `--team-git-credential`): injects Basic auth only under
+///   the authorized URL prefix (overriding guest-supplied `Authorization`),
+///   withholds credentials outside the prefix and on `..`/`%2e%2e` traversals,
+///   and isolates team-scoped credentials across teams.
+#[cfg(all(test, target_os = "linux"))]
+mod wasm_identity_and_git_credentials_tests {
+    use super::*;
+    use hv2_cluster::ownership::TeamId;
+    use hv2_cluster::store::{ClusterStore, MemoryStore};
+    use serde_json::{json, Value};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    fn wasm_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let iu = PathBuf::from(std::env::var_os("HV2_IU")?);
+        let kernel = PathBuf::from(std::env::var_os("HV2_WASM_KERNEL")?);
+        let agent = PathBuf::from(std::env::var_os("HV2_WASM_AGENTD")?);
+        (iu.is_file() && kernel.is_file() && agent.is_file()).then_some((iu, kernel, agent))
+    }
+
+    fn host_non_loopback_ipv4() -> Option<Ipv4Addr> {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("192.0.2.1:80").is_ok() {
+                if let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr() {
+                    if !v4.ip().is_loopback() && !v4.ip().is_unspecified() {
+                        return Some(*v4.ip());
+                    }
+                }
+            }
+        }
+        hv2_net::network_policy::host_interface_addresses()
+            .into_iter()
+            .find_map(|ip| match ip {
+                IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4),
+                _ => None,
+            })
+    }
+
+    struct FixedResolver {
+        entries: HashMap<String, Vec<IpAddr>>,
+    }
+
+    #[async_trait::async_trait]
+    impl hv2_net::gateway::Resolver for FixedResolver {
+        async fn resolve(&self, name: &str) -> std::io::Result<Vec<IpAddr>> {
+            let key = name.trim_end_matches('.').to_ascii_lowercase();
+            self.entries
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "unknown host"))
+        }
+    }
+
+    fn b64url_decode(s: &str) -> Vec<u8> {
+        let value = |c: u8| -> u32 {
+            match c {
+                b'A'..=b'Z' => u32::from(c - b'A'),
+                b'a'..=b'z' => u32::from(c - b'a') + 26,
+                b'0'..=b'9' => u32::from(c - b'0') + 52,
+                b'-' => 62,
+                b'_' => 63,
+                _ => panic!("not base64url: {c}"),
+            }
+        };
+        let mut out = Vec::new();
+        for chunk in s.as_bytes().chunks(4) {
+            let mut n = 0u32;
+            for (i, c) in chunk.iter().enumerate() {
+                n |= value(*c) << (18 - 6 * i);
+            }
+            let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+            out.extend_from_slice(&bytes[..chunk.len() - 1]);
+        }
+        out
+    }
+
+    fn b64_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn generate_upstream_tls(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        if !Path::new("/usr/bin/openssl").is_file() {
+            return None;
+        }
+        let tls_dir = dir.join("tls");
+        std::fs::create_dir_all(&tls_dir).expect("mkdir tls");
+        std::fs::set_permissions(&tls_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tls");
+        let ca_key = tls_dir.join("ca.key");
+        let ca_pem = tls_dir.join("ca.pem");
+        let srv_key = tls_dir.join("srv.key");
+        let srv_csr = tls_dir.join("srv.csr");
+        let srv_pem = tls_dir.join("srv.pem");
+        let srv_ext = tls_dir.join("srv.ext");
+        std::fs::write(
+            &srv_ext,
+            "subjectAltName=DNS:api.cloud.example.test,DNS:other.cloud.example.test,DNS:git.example.test\n\
+             extendedKeyUsage=serverAuth\n\
+             basicConstraints=critical,CA:FALSE\n",
+        )
+        .expect("write srv.ext");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("/usr/bin/openssl")
+                .args(args)
+                .output()
+                .expect("spawn openssl");
+            assert!(
+                out.status.success(),
+                "openssl {args:?} failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=hv2-wasm-id-git-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ]);
+        run(&[
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            srv_key.to_str().unwrap(),
+            "-out",
+            srv_csr.to_str().unwrap(),
+            "-subj",
+            "/CN=api.cloud.example.test",
+        ]);
+        run(&[
+            "x509",
+            "-req",
+            "-in",
+            srv_csr.to_str().unwrap(),
+            "-CA",
+            ca_pem.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-out",
+            srv_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-extfile",
+            srv_ext.to_str().unwrap(),
+        ]);
+        std::fs::set_permissions(&ca_pem, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod ca");
+        Some((ca_pem, srv_pem, srv_key))
+    }
+
+    #[tokio::test]
+    async fn wasm_workload_oidc_jwt_header_injection_and_team_git_credentials() {
+        let Some((iu, kernel, agent)) = wasm_files() else {
+            eprintln!(
+                "skipping wasm identity/git test: HV2_IU/HV2_WASM_KERNEL/HV2_WASM_AGENTD unset"
+            );
+            return;
+        };
+        let Some(host_ip) = host_non_loopback_ipv4() else {
+            eprintln!("skipping wasm identity/git test: no non-loopback IPv4 interface");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tmp");
+        let Some((ca_pem, srv_pem, srv_key)) = generate_upstream_tls(tmp.path()) else {
+            eprintln!("skipping wasm identity/git test: /usr/bin/openssl unavailable");
+            return;
+        };
+
+        // Start in-process HTTPS upstream recording every request line + headers.
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&srv_pem)
+            .expect("read server cert")
+            .collect::<Result<_, _>>()
+            .expect("parse server cert");
+        let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
+        let server_cfg =
+            tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
+                .with_safe_default_protocol_versions()
+                .expect("tls versions")
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .expect("tls server cfg");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let tls_listener = tokio::net::TcpListener::bind((host_ip, 0))
+            .await
+            .expect("bind https upstream");
+        let https_port = tls_listener.local_addr().unwrap().port();
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_srv = Arc::clone(&recorded);
+        let https_server = tokio::spawn(async move {
+            while let Ok((tcp, _)) = tls_listener.accept().await {
+                let acceptor = acceptor.clone();
+                let recorded = Arc::clone(&recorded_srv);
+                tokio::spawn(async move {
+                    struct SplitTls12 {
+                        inner: tokio::net::TcpStream,
+                        plaintext_handshake: bool,
+                        pending: Vec<u8>,
+                        off: usize,
+                    }
+                    impl SplitTls12 {
+                        fn poll_drain(
+                            &mut self,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            use tokio::io::AsyncWrite;
+                            while self.off < self.pending.len() {
+                                let n = std::task::ready!(std::pin::Pin::new(&mut self.inner)
+                                    .poll_write(cx, &self.pending[self.off..]))?;
+                                if n == 0 {
+                                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                                        std::io::ErrorKind::WriteZero,
+                                        "write zero",
+                                    )));
+                                }
+                                self.off += n;
+                            }
+                            self.pending.clear();
+                            self.off = 0;
+                            std::task::Poll::Ready(Ok(()))
+                        }
+                    }
+                    impl tokio::io::AsyncRead for SplitTls12 {
+                        fn poll_read(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                            buf: &mut tokio::io::ReadBuf<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+                        }
+                    }
+                    impl tokio::io::AsyncWrite for SplitTls12 {
+                        fn poll_write(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                            buf: &[u8],
+                        ) -> std::task::Poll<std::io::Result<usize>> {
+                            if self.off < self.pending.len() {
+                                std::task::ready!(self.poll_drain(cx))?;
+                            }
+                            if self.plaintext_handshake && buf.len() >= 5 && buf[0] == 0x16 {
+                                let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                                if buf[1] == 0x03 && buf[2] == 0x03 && 5 + rec_len == buf.len() {
+                                    let body = &buf[5..];
+                                    let mut parts = Vec::new();
+                                    let mut pos = 0;
+                                    while pos + 4 <= body.len() {
+                                        let mlen = ((body[pos + 1] as usize) << 16)
+                                            | ((body[pos + 2] as usize) << 8)
+                                            | (body[pos + 3] as usize);
+                                        if pos + 4 + mlen > body.len() {
+                                            break;
+                                        }
+                                        parts.push(&body[pos..pos + 4 + mlen]);
+                                        pos += 4 + mlen;
+                                    }
+                                    if pos == body.len() && parts.len() >= 2 {
+                                        self.pending.clear();
+                                        self.off = 0;
+                                        for part in parts {
+                                            self.pending.extend_from_slice(&[0x16, 0x03, 0x03]);
+                                            self.pending.extend_from_slice(
+                                                &(part.len() as u16).to_be_bytes(),
+                                            );
+                                            self.pending.extend_from_slice(part);
+                                        }
+                                        if let std::task::Poll::Ready(Err(e)) = self.poll_drain(cx)
+                                        {
+                                            return std::task::Poll::Ready(Err(e));
+                                        }
+                                        return std::task::Poll::Ready(Ok(buf.len()));
+                                    }
+                                }
+                            } else if !buf.is_empty() && buf[0] != 0x16 {
+                                self.plaintext_handshake = false;
+                            }
+                            std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+                        }
+                        fn poll_flush(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::task::ready!(self.poll_drain(cx))?;
+                            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+                        }
+                        fn poll_shutdown(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::task::ready!(self.poll_drain(cx))?;
+                            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+                        }
+                    }
+                    let Ok(mut tls) = acceptor
+                        .accept(SplitTls12 {
+                            inner: tcp,
+                            plaintext_handshake: true,
+                            pending: Vec::new(),
+                            off: 0,
+                        })
+                        .await
+                    else {
+                        return;
+                    };
+                    let mut req_buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n) = tls.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if req_buf.windows(4).any(|w| w == b"\r\n\r\n") || req_buf.len() >= 16384 {
+                            break;
+                        }
+                    }
+                    recorded
+                        .lock()
+                        .push(String::from_utf8_lossy(&req_buf).into_owned());
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let upstream_roots = hv2_net::gateway::mitm::upstream_roots_from_private_file(&ca_pem)
+            .expect("upstream roots");
+        let authority = Arc::new(Authority::generate().expect("authority"));
+        let issuer = "https://oidc.hv2.example.test".to_string();
+        let identity = Arc::new(
+            identity::Identity::generate(Some(issuer.clone()), "hv2.local".into())
+                .expect("identity"),
+        );
+
+        let git_base = format!("https://git.example.test:{https_port}");
+        let node_cred =
+            git_repos::Credential::new(&format!("{git_base}/other/"), "bot:node-secret")
+                .expect("node git cred");
+        let alpha = TeamId::parse("alpha").expect("alpha");
+        let beta = TeamId::parse("beta").expect("beta");
+        let alpha_cred =
+            git_repos::Credential::new(&format!("{git_base}/team/"), "bot:alpha-secret")
+                .expect("alpha git cred");
+        let beta_cred = git_repos::Credential::new(&format!("{git_base}/team/"), "bot:beta-secret")
+            .expect("beta git cred");
+        let host_git = HostGit::build(
+            true,
+            &[node_cred],
+            &[(alpha.clone(), alpha_cred), (beta.clone(), beta_cred)],
+        )
+        .expect("HostGit::build");
+
+        let proc_dir = tmp.path().join("wasm");
+        let suspend_dir = tmp.path().join("suspended");
+        std::fs::create_dir_all(&suspend_dir).expect("suspend_dir");
+        let proc_cfg = process_backend::init_wasm(agent, iu.clone(), proc_dir.clone(), true)
+            .expect("init_wasm");
+        let mut initrds = BTreeMap::new();
+        initrds.insert("base".to_string(), kernel.to_string_lossy().into_owned());
+
+        let cidr_str = format!("{host_ip}/32");
+        let cidr = hv2_net::network_policy::Cidr::parse(&cidr_str).expect("cidr");
+        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind api");
+        let api_port = api_listener.local_addr().unwrap().port();
+        let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+        let token = "wasm-id-git-cluster-token";
+        let node_agent = hv2_cluster::node::NodeAgent::new(
+            Arc::clone(&store),
+            hv2_cluster::node::NodeConfig {
+                id: "wasm-id-git-node".to_string(),
+                api: format!("http://127.0.0.1:{api_port}"),
+                proxy: "127.0.0.1:1".parse().unwrap(),
+                capacity: 8,
+                ttl: Duration::from_secs(60),
+                jwk: None,
+                templates: vec!["base".to_string()],
+            },
+        );
+        node_agent.join().await.expect("node join");
+
+        let opts = Options {
+            backend: Backend::Wasm,
+            rootfs: None,
+            process_dir: Some(proc_dir),
+            process_binds: Vec::new(),
+            wasm_iu: Some(iu),
+            wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
+            require_wasm_confinement: true,
+            port: api_port,
+            proxy_port: 1,
+            bind: None,
+            allow_unauthenticated: false,
+            proxy_open: false,
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            tls_cert: None,
+            tls_key: None,
+            kernel: String::new(),
+            initrd: String::new(),
+            memory_mb: 256,
+            cpu_cores: 1,
+            ready_timeout: Duration::from_secs(30),
+            cold_start_concurrency: None,
+            guest_transport: GuestTransport::default(),
+            network: true,
+            egress_secrets_file: None,
+            egress_upstream_ca: Some(ca_pem.to_string_lossy().into_owned()),
+            egress_default: Verdict::Deny,
+            allow_private_egress_proxy: false,
+            shields: shields::ShieldOptions::default(),
+            verify_upload_hash: false,
+            tenant_reserved: vec![cidr],
+            capacity: 8,
+            cluster_store: Some("memory:".to_string()),
+            cluster_namespace: "wasm-id-git".to_string(),
+            node_id: Some("wasm-id-git-node".to_string()),
+            advertise_api: Some(format!("http://127.0.0.1:{api_port}")),
+            advertise_proxy: Some("127.0.0.1:1".to_string()),
+            cluster_token: Some(token.to_string()),
+            node_ttl: Duration::from_secs(60),
+            registration_reconcile_interval: None,
+            no_template: true,
+            require_template: false,
+            prefault: false,
+            no_net_offload: false,
+            fips: false,
+            templates: Vec::new(),
+            guest_kit: None,
+            volume_dir: None,
+            disk_dir: None,
+            machine_dir: None,
+            machine_ports: (20000, 29999),
+            machine_port_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            firmware: None,
+            guest_agent: None,
+            image_dir: None,
+            lit: None,
+            lit_remotes: Vec::new(),
+            git_remotes: Vec::new(),
+            git_credentials: Vec::new(),
+            git_in_sandbox: true,
+            team_git_credentials: Vec::new(),
+            otlp_flags: hv2_cluster::otlp::Flags::default(),
+            otlp: None,
+            allow_private_webhooks: false,
+            allow_private_registries: false,
+            registry_allow: Vec::new(),
+            allow_unconfined_e2fs_tools: false,
+            snapshot_store: None,
+            mtls_ca: None,
+            mtls_cert: None,
+            mtls_key: None,
+            identity_issuer: Some(issuer.clone()),
+            trust_domain: "hv2.local".to_string(),
+            identity_key: None,
+            evict_idle_after: None,
+            warm_pool: 0,
+            sized_templates: sized::DEFAULT_LIMIT,
+            sized_template_disk_gb: sized::DEFAULT_DISK_GB,
+            template_sizes: Vec::new(),
+            disk_slot: false,
+            idle_pause_after: None,
+            auto_checkpoint_every: None,
+            idle_standby_after: None,
+        };
+
+        let resolver: Arc<dyn hv2_net::gateway::Resolver> = Arc::new(FixedResolver {
+            entries: HashMap::from([
+                (
+                    "api.cloud.example.test".to_string(),
+                    vec![IpAddr::V4(host_ip)],
+                ),
+                (
+                    "other.cloud.example.test".to_string(),
+                    vec![IpAddr::V4(host_ip)],
+                ),
+                ("git.example.test".to_string(), vec![IpAddr::V4(host_ip)]),
+            ]),
+        });
+        let events = hv2_cluster::events::Dispatcher::new(Arc::clone(&store), false);
+        let state = Arc::new(AppState {
+            shields: shields::NodeShields::open(&opts.shields).expect("shields"),
+            events,
+            checkpoints: parking_lot::Mutex::new(HashMap::new()),
+            authority: Some(authority),
+            secret_scopes: None,
+            host_git,
+            upstream_roots,
+            resolver: Some(resolver),
+            opts,
+            process: Some(proc_cfg),
+            sandboxes: Mutex::new(HashMap::new()),
+            next_cid: Mutex::new(0),
+            local_networks: Arc::new(local_network::Registry::default()),
+            routes: Arc::new(PortMap::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            cold_boot_slots: None,
+            templates: parking_lot::RwLock::new(BTreeMap::new()),
+            initrds: parking_lot::RwLock::new(initrds),
+            wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
+            builds: Mutex::new(BTreeMap::new()),
+            sizes: parking_lot::RwLock::new(BTreeMap::new()),
+            sized: sized::SizedTemplates::default(),
+            telemetry: parking_lot::Mutex::new(HashMap::new()),
+            pool: pool::Pool::default(),
+            forwards: forwards::Forwards::default(),
+            snapshots: parking_lot::RwLock::new(BTreeMap::new()),
+            step_builds: parking_lot::Mutex::new(HashMap::new()),
+            uploads: builds::UploadGrants::default(),
+            http: reqwest::Client::new(),
+            metrics: NodeMetrics::default(),
+            node: Some(node_agent),
+            paused: Mutex::new(HashMap::new()),
+            suspend_dir,
+            store: None,
+            identity: Some(identity),
+            node_id: "wasm-id-git-node".to_string(),
+            transitions: Mutex::new(HashMap::new()),
+        });
+
+        let app = Router::new()
+            .route("/sandboxes", post(create_v1))
+            .route(
+                "/sandboxes/{sandboxID}",
+                axum::routing::delete(destroy_sandbox),
+            )
+            .route("/sandboxes/{sandboxID}/exec", post(exec))
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                require_cluster_token,
+            ))
+            .route("/.well-known/jwks.json", get(node_jwks))
+            .route(
+                "/.well-known/openid-configuration",
+                get(node_openid_configuration),
+            )
+            .with_state(Arc::clone(&state));
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        let base = format!("http://127.0.0.1:{api_port}");
+        let client = reqwest::Client::new();
+
+        // 1. Verify OIDC discovery + JWKS public key endpoints.
+        let oidc: Value = client
+            .get(format!("{base}/.well-known/openid-configuration"))
+            .send()
+            .await
+            .expect("oidc")
+            .json()
+            .await
+            .expect("oidc json");
+        assert_eq!(oidc["issuer"].as_str(), Some(issuer.as_str()));
+        let jwks: Value = client
+            .get(format!("{base}/.well-known/jwks.json"))
+            .send()
+            .await
+            .expect("jwks")
+            .json()
+            .await
+            .expect("jwks json");
+        let jwk = &jwks["keys"][0];
+        let mut pub_point = vec![4u8];
+        pub_point.extend(b64url_decode(jwk["x"].as_str().expect("x")));
+        pub_point.extend(b64url_decode(jwk["y"].as_str().expect("y")));
+        let verifier = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            pub_point,
+        );
+
+        let create_sbx = |team: &str| {
+            let req = client
+                .post(format!("{base}/sandboxes"))
+                .header("X-Hv2-Cluster-Token", token)
+                .header(hv2_cluster::ownership::TEAM_HEADER, team)
+                .json(&json!({
+                    "templateID": "base",
+                    "timeout": 180,
+                    "iam": {
+                        "tokens": {
+                            "cloud": {
+                                "audience": "sts.cloud.example",
+                                "tokenType": "JWT-SVID",
+                            }
+                        }
+                    },
+                    "network": {
+                        "allowOut": [cidr_str],
+                        "rules": {
+                            "api.cloud.example.test": [{
+                                "transform": {
+                                    "headers": {
+                                        "Authorization": "Bearer ${e2b.identity.tokens.cloud}",
+                                        "X-Injected-By": "hv2-gateway",
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }));
+            async move {
+                let resp = req.send().await.expect("create");
+                assert_eq!(resp.status().as_u16(), 201);
+                let v: Value = resp.json().await.expect("create json");
+                v["sandboxID"].as_str().expect("sandboxID").to_string()
+            }
+        };
+
+        let sbx_alpha = create_sbx("alpha").await;
+        let sbx_beta = create_sbx("beta").await;
+
+        let exec_ok = |sbx: &str, cmd: &str| {
+            let req = client
+                .post(format!("{base}/sandboxes/{sbx}/exec"))
+                .header("X-Hv2-Cluster-Token", token)
+                .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+            let cmd_owned = cmd.to_string();
+            async move {
+                let v: Value = req.send().await.expect("exec").json().await.expect("json");
+                assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+                v["stdout"].as_str().unwrap_or_default().trim().to_string()
+            }
+        };
+
+        for sbx in [&sbx_alpha, &sbx_beta] {
+            exec_ok(
+                sbx,
+                &format!(
+                    "echo '{host_ip} api.cloud.example.test other.cloud.example.test git.example.test' >> /etc/hosts"
+                ),
+            )
+            .await;
+        }
+
+        let fetch = |sbx: &str, url: &str, extra_header: Option<&str>| {
+            let hdr = extra_header
+                .map(|h| format!("--header='{h}' "))
+                .unwrap_or_default();
+            let cmd = format!("wget --no-check-certificate -T 10 -O- {hdr}'{url}'");
+            let req = client
+                .post(format!("{base}/sandboxes/{sbx}/exec"))
+                .header("X-Hv2-Cluster-Token", token)
+                .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let before = recorded.lock().len();
+                let v: Value = req.send().await.expect("exec").json().await.expect("json");
+                assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd}`: {v}");
+                assert_eq!(v["stdout"].as_str().unwrap_or_default().trim(), "OK");
+                let all = recorded.lock();
+                assert_eq!(all.len(), before + 1);
+                all.last().unwrap().clone()
+            }
+        };
+
+        let header_value = |raw: &str, name: &str| -> Option<String> {
+            let needle = format!("{}:", name.to_ascii_lowercase());
+            raw.lines().find_map(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower
+                    .starts_with(&needle)
+                    .then(|| line[needle.len()..].trim().to_string())
+            })
+        };
+
+        // 2. Workload OIDC JWT-SVID + static header injection on `api.cloud.example.test`.
+        let req_cloud_1 = fetch(
+            &sbx_alpha,
+            &format!("https://api.cloud.example.test:{https_port}/v1/call"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            header_value(&req_cloud_1, "x-injected-by").as_deref(),
+            Some("hv2-gateway"),
+            "{req_cloud_1}"
+        );
+        let auth1 = header_value(&req_cloud_1, "authorization").expect("Bearer JWT");
+        let jwt1 = auth1.strip_prefix("Bearer ").expect("Bearer prefix");
+        let parts: Vec<&str> = jwt1.split('.').collect();
+        assert_eq!(parts.len(), 3, "JWT parts: {jwt1}");
+        verifier
+            .verify(
+                format!("{}.{}", parts[0], parts[1]).as_bytes(),
+                &b64url_decode(parts[2]),
+            )
+            .expect("JWT-SVID ES256 signature verifies against node JWKS");
+        let claims: Value = serde_json::from_slice(&b64url_decode(parts[1])).expect("claims json");
+        assert_eq!(claims["iss"].as_str(), Some(issuer.as_str()));
+        assert_eq!(
+            claims["sub"].as_str(),
+            Some(format!("spiffe://hv2.local/sandbox/{sbx_alpha}").as_str())
+        );
+        assert_eq!(claims["aud"], json!(["sts.cloud.example"]));
+
+        // Fresh token minted per request (distinct `jti`), and unmatched host receives no headers.
+        let req_cloud_2 = fetch(
+            &sbx_alpha,
+            &format!("https://api.cloud.example.test:{https_port}/v1/call"),
+            None,
+        )
+        .await;
+        let auth2 = header_value(&req_cloud_2, "authorization").expect("second Bearer JWT");
+        assert_ne!(auth1, auth2, "each request must receive a fresh minted JWT");
+
+        let req_other_cloud = fetch(
+            &sbx_alpha,
+            &format!("https://other.cloud.example.test:{https_port}/v1/call"),
+            None,
+        )
+        .await;
+        assert!(header_value(&req_other_cloud, "authorization").is_none());
+        assert!(header_value(&req_other_cloud, "x-injected-by").is_none());
+
+        // 3. Host Git credentials: team `alpha` gets alpha's token under `/team/`
+        //    (replacing any guest-supplied Authorization), node-scoped fallback under
+        //    `/other/`, nothing under `/open/`, prefix-boundary `/team-other/`, or
+        //    traversal paths (`/team/../open/`, `/team/%2e%2e/open/`), and team `beta`
+        //    gets beta's token (never alpha's).
+        let node_auth = format!("Basic {}", b64_encode(b"bot:node-secret"));
+        let alpha_auth = format!("Basic {}", b64_encode(b"bot:alpha-secret"));
+        let beta_auth = format!("Basic {}", b64_encode(b"bot:beta-secret"));
+
+        let git_alpha = fetch(
+            &sbx_alpha,
+            &format!("{git_base}/team/repo.git/info/refs"),
+            Some("Authorization: Basic Z3Vlc3Q6ZmFrZQ=="),
+        )
+        .await;
+        assert_eq!(
+            header_value(&git_alpha, "authorization").as_deref(),
+            Some(alpha_auth.as_str()),
+            "{git_alpha}"
+        );
+
+        let git_node = fetch(
+            &sbx_alpha,
+            &format!("{git_base}/other/repo.git/info/refs"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            header_value(&git_node, "authorization").as_deref(),
+            Some(node_auth.as_str()),
+            "node-scoped host Git credential must apply under /other/: {git_node}"
+        );
+
+        for blocked_path in [
+            "/open/repo.git/info/refs",
+            "/team-other/repo.git/info/refs",
+            "/team/../open/repo.git/info/refs",
+            "/team/%2e%2e/open/repo.git/info/refs",
+        ] {
+            let req = fetch(&sbx_alpha, &format!("{git_base}{blocked_path}"), None).await;
+            assert!(
+                header_value(&req, "authorization").is_none(),
+                "path {blocked_path} must not receive host Git credential: {req}"
+            );
+        }
+
+        let git_beta = fetch(
+            &sbx_beta,
+            &format!("{git_base}/team/repo.git/info/refs"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            header_value(&git_beta, "authorization").as_deref(),
+            Some(beta_auth.as_str()),
+            "team beta must receive beta's Git credential, not alpha's: {git_beta}"
+        );
+
+        let _ = client
+            .delete(format!("{base}/sandboxes/{sbx_alpha}"))
+            .header("X-Hv2-Cluster-Token", token)
+            .send()
+            .await;
+        let _ = client
+            .delete(format!("{base}/sandboxes/{sbx_beta}"))
+            .header("X-Hv2-Cluster-Token", token)
+            .send()
+            .await;
         https_server.abort();
         let _ = stop_tx.send(());
     }

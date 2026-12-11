@@ -184,21 +184,65 @@ async fn await_accepted(
     let mut guest = tokio::task::spawn_blocking(move || {
         let mut got = early;
         while got.is_empty() {
-            let more = stream.read().ok()?;
-            if more.is_empty() {
-                return None;
+            match stream.read() {
+                Ok(more) if more.is_empty() => {
+                    tracing::debug!("reverse tunnel: guest stream EOF before REVERSE_ACCEPTED");
+                    return None;
+                }
+                Ok(more) => got.extend_from_slice(&more),
+                Err(err) => {
+                    tracing::debug!(%err, "reverse tunnel: guest stream read error");
+                    return None;
+                }
             }
-            got.extend_from_slice(&more);
         }
-        (got[0] == hv2_guest_agent::REVERSE_ACCEPTED).then(|| got.split_off(1))
+        if got[0] != hv2_guest_agent::REVERSE_ACCEPTED {
+            tracing::debug!(byte = got[0], "reverse tunnel: unexpected accepted byte");
+            return None;
+        }
+        Some(got.split_off(1))
     });
     tokio::select! {
         accepted = &mut guest => accepted.ok().flatten(),
-        // The caller sends nothing before the byte: readable means gone.
-        _ = caller.readable() => {
+        // The caller sends nothing before the byte: once an actual read
+        // completes (EOF, error, or unexpected early byte) the caller is gone.
+        // Loop past `WouldBlock` because `TcpStream::readable()` can wake
+        // spuriously (including initial readiness on a freshly accepted socket).
+        () = caller_gone(caller) => {
             closing.close();
             let _ = guest.await;
             None
+        }
+    }
+}
+
+/// Resolves once `caller` actually closes, errors, or sends unexpected early
+/// bytes before [`hv2_guest_agent::REVERSE_ACCEPTED`], ignoring spurious
+/// readiness wakeups from [`tokio::net::TcpStream::readable`].
+async fn caller_gone(caller: &tokio::net::TcpStream) {
+    let mut byte = [0u8; 1];
+    loop {
+        if let Err(err) = caller.readable().await {
+            tracing::debug!(%err, "reverse tunnel: caller readable failed before REVERSE_ACCEPTED");
+            return;
+        }
+        match caller.try_read(&mut byte) {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Ok(0) => {
+                tracing::debug!("reverse tunnel: caller closed before REVERSE_ACCEPTED");
+                return;
+            }
+            Ok(n) => {
+                tracing::debug!(
+                    bytes = n,
+                    "reverse tunnel: unexpected early bytes from caller"
+                );
+                return;
+            }
+            Err(err) => {
+                tracing::debug!(%err, "reverse tunnel: caller read error before REVERSE_ACCEPTED");
+                return;
+            }
         }
     }
 }
@@ -862,5 +906,27 @@ mod private_tests {
         assert!(forwards.private_slots.clone().try_acquire_owned().is_ok());
         drop(permits);
         assert_eq!(forwards.private_slots.available_permits(), 128);
+    }
+
+    #[tokio::test]
+    async fn caller_gone_ignores_spurious_initial_readiness_and_detects_close() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+
+        // While the peer is still connected and silent, `caller_gone` must stay pending.
+        let early = tokio::time::timeout(Duration::from_millis(100), caller_gone(&server)).await;
+        assert!(
+            early.is_err(),
+            "caller_gone resolved spuriously while peer was open and idle"
+        );
+
+        // Once the peer closes, `caller_gone` resolves promptly.
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), caller_gone(&server))
+            .await
+            .expect("caller_gone should detect peer EOF");
     }
 }
