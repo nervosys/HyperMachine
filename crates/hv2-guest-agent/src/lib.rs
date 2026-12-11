@@ -400,8 +400,9 @@ pub enum Operation {
 
     /// Mount a block device at `target` (`mount(2)`), with no shell.
     ///
-    /// Hard-restricted: `device` must be `/dev/vd` plus letters and optional
-    /// trailing digits (see [`validate_mount_block`]), `fstype` is one of
+    /// Hard-restricted: `device` must be `/dev/vd` (virtio) or `/dev/wd`
+    /// (IronUnkernel's disks) plus letters and optional trailing digits (see
+    /// [`validate_mount_block`]), `fstype` is one of
     /// [`MountFsType`], `target` is absolute with no `..`, not `/`, no NUL. The
     /// target is created (with parents) first.
     ///
@@ -524,14 +525,18 @@ impl MountFsType {
 ///
 /// Says why the device or the target is refused.
 pub fn validate_mount_block<'a>(device: &'a str, target: &str) -> Result<&'a str, String> {
+    // A virtio disk in a microVM; a disk of IronUnkernel's in a wasm machine.
     let name = device
         .strip_prefix("/dev/vd")
-        .ok_or_else(|| format!("refusing to mount {device:?}: not a /dev/vd* device"))?;
+        .or_else(|| device.strip_prefix("/dev/wd"))
+        .ok_or_else(|| {
+            format!("refusing to mount {device:?}: not a /dev/vd* or /dev/wd* device")
+        })?;
     let letters = name.chars().take_while(char::is_ascii_lowercase).count();
     let digits = &name[letters..];
     if letters == 0 || !digits.chars().all(|c| c.is_ascii_digit()) {
         return Err(format!(
-            "refusing to mount {device:?}: not /dev/vd<letters>[<digits>]"
+            "refusing to mount {device:?}: not /dev/vd<letters>[<digits>] or /dev/wd<letters>[<digits>]"
         ));
     }
     if !target.starts_with('/')
@@ -1496,10 +1501,17 @@ mod filesystem_op_tests {
         assert_eq!(validate_mount_block("/dev/vda", "/data"), Ok("vda"));
         assert_eq!(validate_mount_block("/dev/vdb1", "/mnt/x"), Ok("vdb1"));
         assert_eq!(validate_mount_block("/dev/vdaa", "/a"), Ok("vdaa"));
+        assert_eq!(validate_mount_block("/dev/wda", "/work"), Ok("wda"));
+        assert_eq!(validate_mount_block("/dev/wdb2", "/w"), Ok("wdb2"));
         for device in [
             "/dev/sda",
             "/dev/vd",
             "/dev/vd1",
+            "/dev/wd",
+            "/dev/wd1",
+            "/dev/wdA",
+            "/dev/wda/../sda",
+            "/dev/xda",
             "/dev/vda/../sda",
             "/dev/vda1a",
             "/dev/vdA",

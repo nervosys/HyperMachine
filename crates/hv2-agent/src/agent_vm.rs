@@ -671,14 +671,15 @@ impl AgentVM {
     }
 
     /// A wasm machine: write its memory to `image` and let it run on, for
-    /// any number of machines to start from. Returns what was written. See
-    /// [`crate::wasm_guest::save`].
+    /// any number of machines to start from. Returns what was written. With
+    /// `copy_disks`, each writable disk is copied beside the image as it is
+    /// at that moment. See [`crate::wasm_guest::save`].
     ///
     /// # Errors
     ///
     /// Not a running wasm machine, or the save failed; either way it runs on.
     #[cfg(target_os = "linux")]
-    pub async fn save_running(&self, image: &std::path::Path) -> Result<String> {
+    pub async fn save_running(&self, image: &std::path::Path, copy_disks: bool) -> Result<String> {
         let GuestBackend::Process(proc) = &self.backend else {
             return Err(AgentError::Script(
                 "saving to an image is for a wasm machine; a microVM checkpoints".into(),
@@ -694,7 +695,7 @@ impl AgentVM {
             None => return Err(AgentError::Script("the machine is not running".into())),
         };
         let image = image.to_path_buf();
-        tokio::task::spawn_blocking(move || crate::wasm_guest::save(&control, &image))
+        tokio::task::spawn_blocking(move || crate::wasm_guest::save(&control, &image, copy_disks))
             .await
             .map_err(|e| AgentError::Script(format!("the save's task failed: {e}")))?
     }

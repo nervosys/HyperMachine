@@ -1,7 +1,8 @@
 # Block disks
 
 A disk is a persistent ext4 block device that one sandbox holds at a time. The
-guest sees it as `/dev/vda`, mounted at the path the sandbox asked for. When that
+guest sees it as `/dev/vda` (`/dev/wda` in a [wasm machine](WASM_BACKEND.md#disks)),
+mounted at the path the sandbox asked for. When that
 sandbox ends, the disk is free, and the next sandbox that asks for it gets the
 same files. This is the counterpart to [volumes](VOLUMES.md). A volume is a
 directory that many guests share live over 9P. A disk is exclusive and is served

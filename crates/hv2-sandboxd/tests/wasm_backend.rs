@@ -855,3 +855,251 @@ async fn wasm_machines_and_their_forks_reach_each_other_by_alias() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// A wasm sandbox with a `diskMount` has the disk at its path, keeps it
+/// across a pause and a resume, and forks into a sandbox with its own copy:
+/// the disk as it was when the fork was taken, which the two then write
+/// apart. Ended, the disk is free for the next sandbox, with its files.
+#[tokio::test]
+async fn a_wasm_machine_keeps_its_disk_across_pause_resume_and_forks() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("disk");
+    let disk_dir = scratch.base.join("disks");
+    let disk_dir_arg = disk_dir.to_string_lossy().to_string();
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &["--disk-dir", &disk_dir_arg],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            let stdout = out["stdout"].as_str().unwrap_or_default().trim();
+            if stdout.is_empty() {
+                eprintln!("exec in {id} said nothing on stdout: {out}");
+            }
+            stdout.to_string()
+        }
+    };
+    let with_disk = json!({
+        "templateID": "base",
+        "timeout": 300,
+        "diskMount": { "name": "work", "path": "/work" },
+    });
+
+    let (status, made) = post(
+        "/disks".to_string(),
+        json!({ "name": "work", "sizeMiB": 64 }),
+    )
+    .await;
+    assert_eq!(status, 201, "make the disk: {made}\n{}", log());
+    let (status, created) = post("/sandboxes".to_string(), with_disk.clone()).await;
+    assert_eq!(status, 201, "create: {created}\n{}", log());
+    let a = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    let mounted = exec(a.clone(), "grep ' /work ' /proc/mounts").await;
+    assert!(
+        mounted.contains("/dev/wda") && mounted.contains("ext4"),
+        "the disk is mounted at /work: {mounted:?}"
+    );
+    assert_eq!(
+        exec(
+            a.clone(),
+            "echo first > /work/kept.txt && sync && cat /work/kept.txt"
+        )
+        .await,
+        "first"
+    );
+
+    // Paused and resumed: the same disk, still mounted, with its file.
+    let pause = client
+        .post(format!("{base}/sandboxes/{a}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    let status = pause.status();
+    assert_eq!(
+        status,
+        204,
+        "pause: {}\n{}",
+        pause.text().await.unwrap_or_default(),
+        log()
+    );
+    let resume = client
+        .post(format!("{base}/sandboxes/{a}/resume"))
+        .json(&json!({ "timeout": 300 }))
+        .send()
+        .await
+        .expect("resume");
+    let status = resume.status();
+    assert!(
+        status.is_success(),
+        "resume: {status} {}\n{}",
+        resume.text().await.unwrap_or_default(),
+        log()
+    );
+    assert_eq!(
+        exec(
+            a.clone(),
+            "cat /work/kept.txt; echo resumed > /work/resumed.txt; sync"
+        )
+        .await,
+        "first"
+    );
+
+    // Unsynced on purpose: the fork's copy must match its memory.
+    assert_eq!(
+        exec(a.clone(), "echo dirty > /work/dirty.txt; echo written").await,
+        "written"
+    );
+    let (status, forks) = post(format!("/sandboxes/{a}/fork"), json!({ "count": 1 })).await;
+    assert_eq!(status, 201, "fork: {forks}\n{}", log());
+    let f = forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("fork: {forks}\n{}", log()))
+        .to_string();
+    assert_eq!(
+        exec(
+            f.clone(),
+            "cat /work/kept.txt /work/resumed.txt /work/dirty.txt"
+        )
+        .await,
+        "first\nresumed\ndirty",
+        "the fork has the disk as it was"
+    );
+    assert_eq!(
+        exec(f.clone(), "echo child > /work/child.txt && sync && echo ok").await,
+        "ok"
+    );
+    assert_eq!(
+        exec(
+            a.clone(),
+            "echo parent > /work/parent.txt && sync; ls /work"
+        )
+        .await,
+        "dirty.txt\nkept.txt\nlost+found\nparent.txt\nresumed.txt",
+        "the source does not see the fork's writes"
+    );
+    assert_eq!(
+        exec(f.clone(), "ls /work/parent.txt 2>/dev/null || echo absent").await,
+        "absent",
+        "the fork does not see the source's"
+    );
+    // The disk copy taken with the fork's image is gone.
+    let leftovers: Vec<_> = walk(&scratch.base.join("wasm"))
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".wda"))
+        .collect();
+    assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+    let disks: Value = client
+        .get(format!("{base}/disks"))
+        .send()
+        .await
+        .expect("list disks")
+        .json()
+        .await
+        .expect("disks json");
+    let holders: Vec<&str> = disks
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|d| d["attachedTo"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        holders.contains(&a.as_str()) && holders.contains(&f.as_str()),
+        "the source and the fork each hold a disk: {disks}"
+    );
+
+    // Ended, the disk is free, and the next sandbox has its files.
+    for id in [&f, &a] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let mut next = None;
+    for _ in 0..50 {
+        let (status, created) = post("/sandboxes".to_string(), with_disk.clone()).await;
+        if status == 201 {
+            next = created["sandboxID"].as_str().map(str::to_string);
+            break;
+        }
+        assert_eq!(status, 409, "create again: {created}\n{}", log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let b = next.expect("the disk was never given back");
+    assert_eq!(
+        exec(
+            b.clone(),
+            "cat /work/kept.txt /work/parent.txt; ls /work/child.txt 2>/dev/null || echo absent"
+        )
+        .await,
+        "first\nparent\nabsent"
+    );
+    let _ = client.delete(format!("{base}/sandboxes/{b}")).send().await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}

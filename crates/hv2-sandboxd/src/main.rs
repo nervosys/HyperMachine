@@ -2412,6 +2412,7 @@ async fn bring_up(
             state.opts.ready_timeout,
             wasm_network.as_ref().map(|(socket, _)| socket.as_path()),
             snapshot.filter(|_| is_wasm(state)),
+            disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
         )
         .await;
         let vm = match started {
@@ -2445,6 +2446,15 @@ async fn bring_up(
             if let Err(e) =
                 configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
             {
+                startup_cleanup.stop().await;
+                return Err(internal(e));
+            }
+        }
+        // A wasm machine's disk is its `/dev/wda`, mounted in a machine that
+        // just booted. One restored from an image still has it mounted: that
+        // is in its memory.
+        if let Some(disk) = disk.filter(|_| snapshot.is_none() && is_wasm(state)) {
+            if let Err(e) = disks::mount_device(&vm, "/dev/wda", &disk.path).await {
                 startup_cleanup.stop().await;
                 return Err(internal(e));
             }
@@ -3511,10 +3521,10 @@ async fn create_sandbox(
                 "9P volumeMounts require --backend vm",
             );
         }
-        if req.disk_mount.is_some() {
+        if req.disk_mount.is_some() && !is_wasm(&state) {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "block diskMount requires --backend vm",
+                "block diskMount requires --backend vm or --backend wasm",
             );
         }
     }
@@ -5086,12 +5096,48 @@ async fn fork_route(
             Ok(claims)
         };
         let checkpointed = if let Some(proc_cfg) = state.process.as_ref().filter(|_| wasm) {
-            // Saved while it runs on; every fork maps the one image.
-            match process_backend::checkpoint_wasm_machine(proc_cfg, &sandbox_id, &vm).await {
+            // Saved while it runs on; every fork maps the one image. Its disk
+            // is copied as the image is taken, and each fork's own copy made
+            // from that, while the source writes on to its own.
+            match process_backend::checkpoint_wasm_machine(proc_cfg, &sandbox_id, &vm, with_disk)
+                .await
+            {
                 Ok((image, written)) => {
                     tracing::info!("forking wasm machine {sandbox_id}: {written}");
                     checkpoint = image;
-                    Ok((0..count).map(|_| None).collect())
+                    if with_disk {
+                        let taken = process_backend::checkpoint_disk(&checkpoint);
+                        let from = taken.clone();
+                        let (state, source, ids) =
+                            (Arc::clone(&state), sandbox_id.clone(), fork_ids.clone());
+                        let claims = tokio::task::spawn_blocking(move || {
+                            let mut claims = Vec::with_capacity(ids.len());
+                            for id in &ids {
+                                match disks::fork_for_from(&state, &source, id, Some(&from)) {
+                                    Ok(claim) => claims.push(Some(claim)),
+                                    Err(e) => {
+                                        for claim in claims.drain(..).flatten() {
+                                            let serial = claim.serial.clone();
+                                            drop(claim);
+                                            disks::discard(&state, &serial);
+                                        }
+                                        return Err(hv2_agent::AgentError::Script(e));
+                                    }
+                                }
+                            }
+                            Ok(claims)
+                        })
+                        .await
+                        .unwrap_or_else(|e| {
+                            Err(hv2_agent::AgentError::Script(format!(
+                                "copying the disk for the forks: {e}"
+                            )))
+                        });
+                        let _ = std::fs::remove_file(&taken);
+                        claims
+                    } else {
+                        Ok((0..count).map(|_| None).collect())
+                    }
                 }
                 Err(e) => Err(hv2_agent::AgentError::Script(e)),
             }

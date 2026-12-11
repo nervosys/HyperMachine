@@ -46,6 +46,10 @@
 //! - Checkpoint, automatic or manual, and start from a snapshot: it cannot.
 //!   Memory would be restored against a disk that may have moved on since,
 //!   which is how a filesystem is corrupted.
+//!
+//! A wasm machine (`--backend wasm`) has the disk as `/dev/wda`. It forks
+//! while it runs on, so its disk is copied by `iu` at the moment its image
+//! is taken, and each child's copy made from that ([`fork_for_from`]).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -693,6 +697,18 @@ pub(crate) fn abandon_restore(state: &AppState, new_disk: &str) {
 /// when that sandbox ends, and can be attached, moved and deleted like any
 /// other.
 pub(crate) fn fork_for(state: &Arc<AppState>, parent: &str, child: &str) -> Result<Claim, String> {
+    fork_for_from(state, parent, child, None)
+}
+
+/// [`fork_for`], copying `from` instead of the parent's disk when given: a
+/// copy of that disk taken at the moment the fork's memory was, which is
+/// how a wasm machine is forked while it runs on.
+pub(crate) fn fork_for_from(
+    state: &Arc<AppState>,
+    parent: &str,
+    child: &str,
+    from: Option<&std::path::Path>,
+) -> Result<Claim, String> {
     if !held(parent) {
         return Err(format!("sandbox {parent} holds no disk"));
     }
@@ -733,7 +749,7 @@ pub(crate) fn fork_for(state: &Arc<AppState>, parent: &str, child: &str) -> Resu
     let copied = (|| {
         let out = std::process::Command::new("cp")
             .args(["--reflink=auto", "--sparse=always"])
-            .arg(image(state, &source.id))
+            .arg(from.map_or_else(|| image(state, &source.id), std::path::Path::to_path_buf))
             .arg(dir.join("disk.img"))
             .output()
             .map_err(|e| format!("running cp: {e}"))?;
@@ -909,8 +925,18 @@ pub(crate) async fn mount_swapped(vm: &Arc<AgentVM>, path: &str, bytes: u64) -> 
 
 /// Mount the attached disk in the guest at `path`.
 pub(crate) async fn mount(vm: &Arc<AgentVM>, path: &str) -> Result<(), String> {
+    mount_device(vm, "/dev/vda", path).await
+}
+
+/// Mount the disk at `device` in the guest at `path`: `/dev/vda` in a
+/// microVM, `/dev/wda` in a wasm machine.
+pub(crate) async fn mount_device(
+    vm: &Arc<AgentVM>,
+    device: &str,
+    path: &str,
+) -> Result<(), String> {
     match vm
-        .mount_block_in_guest("/dev/vda", path, None, false, MOUNT_TIMEOUT)
+        .mount_block_in_guest(device, path, None, false, MOUNT_TIMEOUT)
         .await
     {
         Ok(_) => {
@@ -923,7 +949,7 @@ pub(crate) async fn mount(vm: &Arc<AgentVM>, path: &str) -> Result<(), String> {
         Err(e) => return Err(format!("mounting the disk at {path} failed: {e}")),
     }
     let script =
-        format!("/bin/busybox mkdir -p {path} && /bin/busybox mount -t ext4 /dev/vda {path}");
+        format!("/bin/busybox mkdir -p {path} && /bin/busybox mount -t ext4 {device} {path}");
     let out = vm
         .exec_in_guest(
             "/bin/busybox",

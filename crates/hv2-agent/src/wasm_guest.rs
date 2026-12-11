@@ -108,10 +108,25 @@ pub struct WasmGuestConfig {
     /// (`hv2_net::stream_link::carry`). None, no network device.
     pub net: Option<PathBuf>,
     /// An image [`WasmGuest::save_and_stop`] wrote, of a machine of this
-    /// kernel with the same devices (a network device or none): the machine
-    /// starts from it instead of booting, at the memory it was saved with
-    /// ([`Self::memory_mib`] is not used).
+    /// kernel with the same devices (a network device or none, and disks of
+    /// the same sizes): the machine starts from it instead of booting, at the
+    /// memory it was saved with ([`Self::memory_mib`] is not used).
     pub restore: Option<PathBuf>,
+    /// Files the guest has as writable disks (`iu --disk`), `/dev/wda`
+    /// first. With [`Self::restore`], each must be the disk as it was when
+    /// the image was written: the same file, untouched since a
+    /// [`WasmGuest::save_and_stop`], or the copy [`save`] made beside the
+    /// image ([`disk_copy`]).
+    pub disks: Vec<PathBuf>,
+}
+
+/// Where [`save`] with `copy_disks` puts the copy of disk `index`: beside
+/// `image`, `IMAGE.wda` for the first, as `iu` names it.
+pub fn disk_copy(image: &Path, index: usize) -> PathBuf {
+    let letter = char::from(b'a' + u8::try_from(index.min(25)).unwrap_or(25));
+    let mut name = image.as_os_str().to_owned();
+    name.push(format!(".wd{letter}"));
+    PathBuf::from(name)
 }
 
 impl WasmGuestConfig {
@@ -132,6 +147,7 @@ impl WasmGuestConfig {
             cache_dir: None,
             net: None,
             restore: None,
+            disks: Vec::new(),
         }
     }
 }
@@ -235,6 +251,9 @@ impl WasmGuest {
         }
         if let Some(net) = &config.net {
             command.arg("--net").arg(net);
+        }
+        for disk in &config.disks {
+            command.arg("--disk").arg(disk);
         }
         if let Some(dir) = &config.cache_dir {
             command.env("IU_CACHE", dir);
@@ -361,7 +380,7 @@ impl WasmGuest {
     /// be UTF-8 with no whitespace), `iu` cannot be reached, or it refused:
     /// the guest did not park within its time, or a device cannot be saved.
     pub fn save_and_stop(&mut self, image: &Path) -> Result<String> {
-        let written = ask_to_save(&self.control, image, true).map_err(|e| match e {
+        let written = ask_to_save(&self.control, image, true, false).map_err(|e| match e {
             AgentError::Script(why) => {
                 AgentError::Script(format!("{why}; the machine printed: {}", self.log_text()))
             }
@@ -411,17 +430,22 @@ impl Drop for WasmGuest {
 ///
 /// Its connections end, as at any save; its listeners survive.
 ///
+/// A machine with a writable disk is saved only with `copy_disks`: each such
+/// disk is then copied beside the image ([`disk_copy`]) at the moment the
+/// image is taken, since the machine runs on and writes its own. A machine
+/// started from the image is given the copies.
+///
 /// # Errors
 ///
 /// [`AgentError::Script`] as for [`WasmGuest::save_and_stop`]. Either way
 /// the machine runs on.
-pub fn save(control: &Path, image: &Path) -> Result<String> {
-    ask_to_save(control, image, false)
+pub fn save(control: &Path, image: &Path, copy_disks: bool) -> Result<String> {
+    ask_to_save(control, image, false, copy_disks)
 }
 
 /// Ask the `iu` behind `control` for a save to `image`, ending it with
-/// `stop`, and wait for its answer.
-fn ask_to_save(control: &Path, image: &Path, stop: bool) -> Result<String> {
+/// `stop`, copying writable disks with `copy_disks`, and wait for its answer.
+fn ask_to_save(control: &Path, image: &Path, stop: bool, copy_disks: bool) -> Result<String> {
     let named = image
         .to_str()
         .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
@@ -439,10 +463,11 @@ fn ask_to_save(control: &Path, image: &Path, stop: bool) -> Result<String> {
     stream
         .set_read_timeout(Some(SAVE_WITHIN))
         .map_err(|e| failed("setting a timeout on", e))?;
-    let options = if stop {
-        " stop drop-caches"
-    } else {
-        " drop-caches"
+    // Only asked for when wanted: an `iu` from before it knows no such word.
+    let options = match (stop, copy_disks) {
+        (true, _) => " stop drop-caches",
+        (false, true) => " drop-caches copy-disks",
+        (false, false) => " drop-caches",
     };
     stream
         .write_all(format!("snapshot {named}{options}\n").as_bytes())
