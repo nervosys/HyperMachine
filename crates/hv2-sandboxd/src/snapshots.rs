@@ -101,6 +101,14 @@ pub(crate) struct SnapshotRequest {
     name: Option<String>,
 }
 
+/// The shared snapshot store when this node's snapshots belong in it. A wasm
+/// machine's memory image is `iu`'s own format rather than a microVM's layered
+/// snapshot, so wasm snapshots stay local under `--process-dir` even when
+/// `--snapshot-store` is set.
+fn portable_store(state: &AppState) -> Option<&crate::SnapshotStore> {
+    state.store.as_ref().filter(|_| !crate::is_wasm(state))
+}
+
 /// `POST /sandboxes/{id}/snapshots`: checkpoint a running sandbox, in
 /// place, into a template new sandboxes are created from. The sandbox runs
 /// on; it is paused only for the checkpoint. A name already in use as a
@@ -110,10 +118,11 @@ pub(crate) async fn create(
     Path(sandbox_id): Path<String>,
     body: Option<Json<SnapshotRequest>>,
 ) -> Response {
-    if state.process.is_some() {
+    let wasm = crate::is_wasm(&state);
+    if state.process.is_some() && !wasm {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
-            "snapshots require --backend vm",
+            "snapshots require --backend vm or --backend wasm",
         );
     }
     let requested = body.and_then(|Json(b)| b.name);
@@ -171,7 +180,7 @@ pub(crate) async fn create(
                 api_error(StatusCode::NOT_FOUND, format!("no sandbox {sandbox_id}"))
             };
         };
-        if !state.templates.read().contains_key(&base) {
+        if !wasm && !state.templates.read().contains_key(&base) {
             return api_error(
                 StatusCode::CONFLICT,
                 "snapshots need sandboxes restored from a template, and this one was booted",
@@ -187,11 +196,16 @@ pub(crate) async fn create(
             );
         }
         let started = std::time::Instant::now();
-        let written = if sizes.is_some() {
+        let written: Result<(), String> = if wasm {
+            crate::process_backend::save_wasm_image(&vm, &file, false)
+                .await
+                .map(|_| ())
+        } else if sizes.is_some() {
             vm.checkpoint_with(&file, true, || Ok::<(), String>(()))
                 .await
+                .map_err(|e| e.to_string())
         } else {
-            vm.checkpoint_to(&file).await
+            vm.checkpoint_to(&file).await.map_err(|e| e.to_string())
         };
         if let Err(e) = written {
             let _ = std::fs::remove_file(&file);
@@ -211,9 +225,15 @@ pub(crate) async fn create(
 }
 
 /// Where a new snapshot named `name` is written: in the store, when there
-/// is one, for every node to restore from.
+/// is one, for every node to restore from; or under `--process-dir/snapshots/`
+/// (owner-only) for `--backend wasm`.
 pub(crate) fn new_file(state: &AppState, name: &str) -> Result<std::path::PathBuf, String> {
-    let dir = match &state.store {
+    if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(state)) {
+        let dir = proc_cfg.root_dir.join("snapshots");
+        crate::process_backend::make_owner_only_dir(&dir)?;
+        return Ok(dir.join(format!("{name}-{}.iusnap", uuid::Uuid::new_v4().simple())));
+    }
+    let dir = match portable_store(state) {
         Some(store) => store.dir.join("snapshots"),
         None => state.suspend_dir.join("snapshots"),
     };
@@ -233,6 +253,7 @@ pub(crate) async fn keep(
     team: Option<TeamId>,
     sizes: Option<crate::Sizes>,
 ) -> Result<(), String> {
+    let store = portable_store(state);
     let snapshot = Snapshot {
         base,
         file,
@@ -241,7 +262,7 @@ pub(crate) async fn keep(
         team,
         shared_with: parking_lot::RwLock::new(Vec::new()),
         sizes,
-        owned: state.store.is_none(),
+        owned: store.is_none(),
     };
     // The check, the store's record and the insert all under one lock, so
     // two teams building one name cannot both be kept. An administrator's
@@ -257,7 +278,7 @@ pub(crate) async fn keep(
                 return Err(format!("the template name {name} is taken"));
             }
         }
-        if let (Some(_), Some(dir)) = (&state.store, snapshot.file.parent()) {
+        if let (Some(_), Some(dir)) = (store, snapshot.file.parent()) {
             let record = record_of(&snapshot);
             if let Err(e) = publish(dir, name, &record) {
                 let _ = std::fs::remove_file(&snapshot.file);
@@ -357,7 +378,7 @@ fn shareable(
 /// Write a changed share list to the store, where another node reads it, and
 /// tell the cluster.
 async fn shared_changed(state: &AppState, name: &str, snapshot: &Snapshot) -> Result<(), String> {
-    if let Some(store) = &state.store {
+    if let Some(store) = portable_store(state) {
         publish(&store.dir.join("snapshots"), name, &record_of(snapshot))?;
     }
     announce(state).await;
@@ -431,7 +452,7 @@ fn publish(dir: &std::path::Path, name: &str, record: &Record) -> Result<(), Str
 /// A store's snapshot file, no longer named by any record: removed. One not
 /// in a store goes with its last reference.
 fn forget_file(state: &AppState, snapshot: &Snapshot) {
-    if state.store.is_some() {
+    if portable_store(state).is_some() {
         let _ = std::fs::remove_file(&snapshot.file);
     }
 }
@@ -536,7 +557,7 @@ pub(crate) async fn delete(
             api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"))
         };
     };
-    if let Some(store) = &state.store {
+    if let Some(store) = portable_store(&state) {
         let _ = std::fs::remove_file(store.dir.join("snapshots").join(format!("{name}.json")));
     }
     forget_file(&state, &removed);
@@ -564,7 +585,7 @@ pub(crate) fn lookup(state: &AppState, name: &str) -> Option<Arc<Snapshot>> {
     if let Some(found) = state.snapshots.read().get(name) {
         return Some(Arc::clone(found));
     }
-    let dir = state.store.as_ref()?.dir.join("snapshots");
+    let dir = portable_store(state)?.dir.join("snapshots");
     let record: Record = std::fs::read(dir.join(format!("{name}.json")))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())?;
@@ -591,7 +612,7 @@ pub(crate) fn lookup(state: &AppState, name: &str) -> Option<Arc<Snapshot>> {
 /// offered, those another node deleted are not -- at start, then every
 /// few seconds.
 pub(crate) async fn follow_store(state: Arc<AppState>) {
-    let Some(store) = &state.store else {
+    let Some(store) = portable_store(&state) else {
         return;
     };
     let dir = store.dir.join("snapshots");

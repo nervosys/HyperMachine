@@ -18,10 +18,12 @@
 //! directories. Its root is in its memory, so a stopped machine keeps
 //! nothing: pausing one writes its memory to an image in the sandbox's
 //! directory ([`save_wasm_machine`]), and resuming starts it from that
-//! image, with its files and processes as they were.
+//! image, with its files and processes as they were; forks, checkpoints, and
+//! named snapshots write images while the machine runs on ([`save_wasm_image`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use hv2_agent::AgentVM;
@@ -111,7 +113,7 @@ pub(crate) fn init_wasm(
         std::fs::canonicalize(&root_dir).map_err(|e| format!("{}: {e}", root_dir.display()))?;
     let cache_dir = root_dir.join("cache");
     make_owner_only_dir(&cache_dir)?;
-    let run_root = run_root_for(&root_dir, hv2_agent::wasm_guest::SOCKET_NAME)?;
+    let run_root = run_root_for(&root_dir, hv2_agent::wasm_guest::CONTROL_NAME)?;
     Ok(ProcessConfig {
         agent,
         root_dir,
@@ -250,10 +252,21 @@ pub(crate) fn sandbox_dir(cfg: &ProcessConfig, sandbox_id: &str) -> PathBuf {
     cfg.root_dir.join("sandboxes").join(sandbox_id)
 }
 
+/// Allocate a fresh, short per-launch socket directory under `cfg.run_root`
+/// for a wasm machine so concurrent instances for the same sandbox (such as
+/// an in-place checkpoint restore or a temporary checkpoint-file reader)
+/// never collide on `vsock.sock`, `control.sock`, or `net.sock`.
+pub(crate) fn next_wasm_run_dir(cfg: &ProcessConfig) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    cfg.run_root.join(format!("w-{seq}"))
+}
+
 /// Start a [`ProcessGuest`](hv2_agent::process_guest::ProcessGuest) over `image_dir` and the sandbox's persistent
 /// `changes/` directory, wait until its agent answers, and wrap it as an
 /// [`AgentVM`].
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_sandbox(
     cfg: &ProcessConfig,
     sandbox_id: &str,
@@ -264,6 +277,7 @@ pub(crate) async fn start_sandbox(
     net: Option<&Path>,
     restore: Option<&Path>,
     disk: Option<&Path>,
+    run_dir: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -273,13 +287,13 @@ pub(crate) async fn start_sandbox(
         return start_wasm_machine(
             cfg,
             wasm,
-            sandbox_id,
             image_dir,
             memory_mb,
             ready_timeout,
             net,
             restore,
             disk,
+            run_dir,
         )
         .await;
     }
@@ -336,25 +350,27 @@ pub(crate) async fn start_sandbox(
 /// Start a wasm machine of the kernel `kernel` (a template's `.wasm`), wait
 /// until its agent answers, and wrap it as an [`AgentVM`]. One vCPU. With
 /// `net`, its `eth0` is that socket, which something already listens on.
-/// With `restore`, it starts from that image, which a pause wrote, instead
-/// of booting. With `disk`, that file is its writable disk, `/dev/wda`.
+/// With `restore`, it starts from that image, which a pause, fork, checkpoint,
+/// or snapshot wrote, instead of booting. With `disk`, that file is its
+/// writable disk, `/dev/wda`.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 async fn start_wasm_machine(
     cfg: &ProcessConfig,
     wasm: &WasmMachines,
-    sandbox_id: &str,
     kernel: &Path,
     memory_mb: u64,
     ready_timeout: Duration,
     net: Option<&Path>,
     restore: Option<&Path>,
     disk: Option<&Path>,
+    run_dir: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
     use hv2_agent::CapabilitySet;
 
-    let mut config =
-        WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, cfg.run_root.join(sandbox_id));
+    let run_dir = run_dir.map_or_else(|| next_wasm_run_dir(cfg), Path::to_path_buf);
+    let mut config = WasmGuestConfig::new(&wasm.iu, kernel, &cfg.agent, run_dir);
     config.memory_mib = u32::try_from(memory_mb).unwrap_or(u32::MAX);
     config.cache_dir = Some(wasm.cache_dir.clone());
     config.net = net.map(Path::to_path_buf);
@@ -378,6 +394,7 @@ async fn start_wasm_machine(
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_sandbox(
     _cfg: &ProcessConfig,
     _sandbox_id: &str,
@@ -388,6 +405,7 @@ pub(crate) async fn start_sandbox(
     _net: Option<&Path>,
     _restore: Option<&Path>,
     _disk: Option<&Path>,
+    _run_dir: Option<&Path>,
 ) -> Result<AgentVM, String> {
     Err("--backend process requires Linux".to_string())
 }
@@ -420,6 +438,41 @@ pub(crate) async fn save_wasm_machine(
     }
 }
 
+/// Write a running wasm machine's memory to `image` (in an owner-only
+/// parent directory) and let it run on: used for forks, checkpoints, and
+/// named snapshots. Returns what `iu` said it wrote.
+///
+/// With `with_disk`, the machine's writable disk is copied beside `image`
+/// at the exact moment memory is taken ([`checkpoint_disk`]). On an error,
+/// any partial `image` and disk copy are removed.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save_wasm_image(
+    vm: &AgentVM,
+    image: &Path,
+    with_disk: bool,
+) -> Result<String, String> {
+    if let Some(parent) = image.parent() {
+        make_owner_only_dir(parent)?;
+    }
+    match vm.save_running(image, with_disk).await {
+        Ok(written) => Ok(written),
+        Err(e) => {
+            let _ = std::fs::remove_file(image);
+            let _ = std::fs::remove_file(checkpoint_disk(image));
+            Err(format!("saving the wasm machine's memory: {e}"))
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn save_wasm_image(
+    _vm: &AgentVM,
+    _image: &Path,
+    _with_disk: bool,
+) -> Result<String, String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
 /// For a fork: write a running wasm machine's memory to a new image in its
 /// sandbox's own directory (owner-only) and let it run on. Returns the
 /// image, which every fork is restored from, and what `iu` said it wrote.
@@ -439,14 +492,8 @@ pub(crate) async fn checkpoint_wasm_machine(
     let dir = sandbox_dir(cfg, sandbox_id);
     make_owner_only_dir(&dir)?;
     let image = dir.join(format!("fork-{}.iusnap", uuid::Uuid::new_v4().simple()));
-    match vm.save_running(&image, with_disk).await {
-        Ok(written) => Ok((image, written)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&image);
-            let _ = std::fs::remove_file(checkpoint_disk(&image));
-            Err(format!("saving the wasm machine's memory: {e}"))
-        }
-    }
+    let written = save_wasm_image(vm, &image, with_disk).await?;
+    Ok((image, written))
 }
 
 /// Where [`checkpoint_wasm_machine`] with a disk left the disk's copy.
@@ -710,8 +757,9 @@ fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
     Err("unpacked OCI symlinks require Unix".to_string())
 }
 
-// Linux only: its callers are, and on macOS it was dead code (an error in CI).
-#[cfg(target_os = "linux")]
+/// Create `dir` (and any missing parents) and restrict `dir` to the owner
+/// (`0o700` on Unix), for sockets and unencrypted memory images.
+#[cfg(unix)]
 pub(crate) fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
@@ -721,6 +769,11 @@ pub(crate) fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("creating {}: {e}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("chmod {}: {e}", dir.display()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))
 }
 
 /// Remove a directory tree, making read-only directories owned by us writable

@@ -1087,6 +1087,676 @@ async fn a_wasm_machine_keeps_its_disk_across_pause_resume_and_forks() {
     let _ = child.wait();
 }
 
+/// A wasm sandbox on a `--network` node with a `diskMount` checkpoints by name
+/// (memory + disk copy, unsynced writes included), lets its checkpoint files
+/// and archives be inspected from outside without touching the running sandbox
+/// or its stored checkpoint disk, rolls back in place (keeping ID, network
+/// policy, and processes while letting its previous disk go unchanged), and
+/// cleans up when deleted.
+#[tokio::test]
+async fn a_wasm_machine_checkpoints_inspects_and_restores_including_with_a_disk() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("checkpoints");
+    let disk_dir = scratch.base.join("disks");
+    let disk_dir_arg = disk_dir.to_string_lossy().to_string();
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &["--network", "--disk-dir", &disk_dir_arg],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    let (status, made) = post(
+        "/disks".to_string(),
+        json!({ "name": "cpwork", "sizeMiB": 64 }),
+    )
+    .await;
+    assert_eq!(status, 201, "create disk: {made}\n{}", log());
+
+    // Automatic checkpoints + diskMount stay refused on wasm, as on VM.
+    let (status, refused) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 120,
+            "autoCheckpoint": 60,
+            "diskMount": { "name": "cpwork", "path": "/work" },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "autoCheckpoint + diskMount must be refused: {refused}"
+    );
+
+    let (status, created) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 300,
+            "allowInternetAccess": false,
+            "diskMount": { "name": "cpwork", "path": "/work" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create: {created}\n{}", log());
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    // Write rootfs state, synced + unsynced disk state, and a live background counter.
+    let setup = exec(
+        id.clone(),
+        "echo v1 > /root/state.txt && \
+         echo disk-v1 > /work/v1.txt && sync && \
+         echo unsynced-v1 > /work/dirty.txt || exit 1; \
+         setsid sh -c 'i=0; while :; do i=$((i+1)); echo $i > /root/count; sleep 0.2; done' \
+         </dev/null >/dev/null 2>&1 & echo $! > /root/sleep.pid; \
+         sleep 0.6; [ -s /root/count ] && echo ready",
+    )
+    .await;
+    assert_eq!(setup, "ready", "setup failed\n{}", log());
+
+    let (status, cp) = post(
+        format!("/sandboxes/{id}/checkpoints"),
+        json!({ "name": "before" }),
+    )
+    .await;
+    assert_eq!(status, 201, "checkpoint: {cp}\n{}", log());
+    assert_eq!(cp["name"], "before");
+
+    // Stored owner-only under --process-dir/checkpoints/<id>/ with no leftover .wda.
+    let cp_dir = scratch.base.join("wasm/checkpoints").join(&id);
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir_meta = std::fs::metadata(&cp_dir).expect("checkpoint dir");
+        assert_eq!(
+            dir_meta.mode() & 0o777,
+            0o700,
+            "checkpoint dir must be owner-only"
+        );
+    }
+    assert!(cp_dir.join("before.iusnap").is_file(), "memory image");
+    assert!(cp_dir.join("before.disk.img").is_file(), "disk copy");
+    let leftover_wda: Vec<_> = walk(&scratch.base.join("wasm"))
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".wda"))
+        .collect();
+    assert!(leftover_wda.is_empty(), "leftover .wda: {leftover_wda:?}");
+
+    // Duplicate name (409) and reserved name "auto" (400) are refused.
+    let (status, _) = post(
+        format!("/sandboxes/{id}/checkpoints"),
+        json!({ "name": "before" }),
+    )
+    .await;
+    assert_eq!(status, 409, "duplicate checkpoint name");
+    let (status, _) = post(
+        format!("/sandboxes/{id}/checkpoints"),
+        json!({ "name": "auto" }),
+    )
+    .await;
+    assert_eq!(status, 400, "reserved auto checkpoint name");
+
+    let listed: Value = client
+        .get(format!("{base}/sandboxes/{id}/checkpoints"))
+        .send()
+        .await
+        .expect("list checkpoints")
+        .json()
+        .await
+        .expect("list json");
+    assert_eq!(
+        listed.as_array().map(|a| a.len()),
+        Some(1),
+        "listed: {listed}"
+    );
+    assert_eq!(listed[0]["name"], "before");
+
+    // Mutate memory, disk, and stop the background counter.
+    let mutated = exec(
+        id.clone(),
+        "echo v2 > /root/state.txt && echo later > /root/after.txt && \
+         echo disk-v2 > /work/v1.txt && echo disk-later > /work/after.txt && sync && \
+         kill -9 $(cat /root/sleep.pid) 2>/dev/null || true; sleep 0.3; \
+         a=$(cat /root/count); sleep 0.5; b=$(cat /root/count); \
+         [ \"$a\" = \"$b\" ] && echo stopped || echo still-counting",
+    )
+    .await;
+    assert_eq!(mutated, "stopped", "mutated: {mutated}");
+
+    // Inspect the checkpoint from outside while the live sandbox runs:
+    // /files, /file (rootfs + disk), and /archive.
+    let files_resp = client
+        .get(format!(
+            "{base}/sandboxes/{id}/checkpoints/before/files?path=/root"
+        ))
+        .send()
+        .await
+        .expect("checkpoint files");
+    assert_eq!(files_resp.status(), 200, "files\n{}", log());
+    let files_json: Value = files_resp.json().await.expect("files json");
+    let names: Vec<&str> = files_json["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"state.txt"), "root entries: {names:?}");
+    assert!(
+        !names.contains(&"after.txt"),
+        "checkpoint must not show post-checkpoint file: {names:?}"
+    );
+
+    for (path, expected) in [
+        ("/root/state.txt", "v1\n"),
+        ("/work/v1.txt", "disk-v1\n"),
+        ("/work/dirty.txt", "unsynced-v1\n"),
+    ] {
+        let resp = client
+            .get(format!(
+                "{base}/sandboxes/{id}/checkpoints/before/file?path={path}"
+            ))
+            .send()
+            .await
+            .expect("checkpoint file");
+        assert_eq!(resp.status(), 200, "read {path}\n{}", log());
+        assert_eq!(resp.text().await.expect("body"), expected, "read {path}");
+    }
+
+    let archive = client
+        .get(format!(
+            "{base}/sandboxes/{id}/checkpoints/before/archive?path=/root"
+        ))
+        .send()
+        .await
+        .expect("checkpoint archive");
+    assert_eq!(archive.status(), 200, "archive\n{}", log());
+    let archive_bytes = archive.bytes().await.expect("archive bytes");
+    assert!(
+        archive_bytes.len() > 2 && archive_bytes[0] == 0x1f && archive_bytes[1] == 0x8b,
+        "archive must be gzipped tar ({} bytes)",
+        archive_bytes.len()
+    );
+
+    // Live sandbox is untouched by outside inspection.
+    assert_eq!(
+        exec(id.clone(), "cat /root/state.txt /work/v1.txt").await,
+        "v2\ndisk-v2"
+    );
+
+    // Restore in place: rolls back rootfs, disk (unsynced writes included), and
+    // background process, keeps network policy, and lets the previous disk go.
+    let restore = client
+        .post(format!("{base}/sandboxes/{id}/checkpoints/before/restore"))
+        .send()
+        .await
+        .expect("restore");
+    let status = restore.status();
+    let restored: Value = restore.json().await.unwrap_or_default();
+    assert_eq!(status, 200, "restore: {restored}\n{}", log());
+    assert_eq!(restored["sandboxID"], id);
+    assert_eq!(restored["checkpoint"], "before");
+
+    let rolled_back = exec(
+        id.clone(),
+        "cat /root/state.txt; \
+         [ -e /root/after.txt ] && echo root-after || echo no-root-after; \
+         cat /work/v1.txt; cat /work/dirty.txt; \
+         [ -e /work/after.txt ] && echo disk-after || echo no-disk-after; \
+         a=$(cat /root/count); sleep 0.6; b=$(cat /root/count); \
+         [ \"$b\" -gt \"$a\" ] && echo counting || echo stopped",
+    )
+    .await;
+    assert_eq!(
+        rolled_back,
+        "v1\nno-root-after\ndisk-v1\nunsynced-v1\nno-disk-after\ncounting",
+        "rolled back state mismatch\n{}",
+        log()
+    );
+
+    // Network policy still enforced behind a fresh gateway after restore.
+    let net_check = exec(
+        id.clone(),
+        "ip -4 addr show eth0 | grep -q '10.0.2.15/24' && echo ip-ok; \
+         wget -T 10 -qO- http://1.1.1.1/ 2>&1; echo rc=$?",
+    )
+    .await;
+    assert!(
+        net_check.contains("ip-ok") && !net_check.contains("rc=0"),
+        "network policy after restore: {net_check}"
+    );
+    let decisions: Value = client
+        .get(format!("{base}/sandboxes/{id}/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    assert!(
+        decisions["decisions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|d| d["kind"] == "tcp"
+                && d["verdict"] == "deny"
+                && d["destination"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("1.1.1.1:80")))),
+        "restore gateway must log deny: {decisions}"
+    );
+
+    // Original disk was let go untouched with post-checkpoint writes; attach it
+    // to another sandbox to prove it.
+    let disks: Value = client
+        .get(format!("{base}/disks"))
+        .send()
+        .await
+        .expect("list disks")
+        .json()
+        .await
+        .expect("disks json");
+    let orig = disks
+        .as_array()
+        .expect("disks array")
+        .iter()
+        .find(|d| d["name"] == "cpwork")
+        .expect("original disk");
+    assert!(
+        orig["attachedTo"].is_null(),
+        "original disk must be released after restore: {disks}"
+    );
+    let (status, verifier) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 120,
+            "allowInternetAccess": false,
+            "diskMount": { "name": "cpwork", "path": "/old" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "attach released disk: {verifier}\n{}", log());
+    let vid = verifier["sandboxID"]
+        .as_str()
+        .expect("verifier id")
+        .to_string();
+    assert_eq!(
+        exec(vid.clone(), "cat /old/v1.txt /old/after.txt").await,
+        "disk-v2\ndisk-later",
+        "released disk must preserve post-checkpoint writes"
+    );
+    let _ = client
+        .delete(format!("{base}/sandboxes/{vid}"))
+        .send()
+        .await;
+
+    // Delete checkpoint and verify image + disk copy are removed.
+    let del_cp = client
+        .delete(format!("{base}/sandboxes/{id}/checkpoints/before"))
+        .send()
+        .await
+        .expect("delete checkpoint");
+    assert_eq!(del_cp.status(), 204);
+    assert!(!cp_dir.join("before.iusnap").exists());
+    assert!(!cp_dir.join("before.disk.img").exists());
+
+    let del = client
+        .delete(format!("{base}/sandboxes/{id}"))
+        .send()
+        .await
+        .expect("delete sandbox");
+    assert_eq!(del.status(), 204);
+    assert!(
+        !cp_dir.exists(),
+        "deleting sandbox must remove its checkpoint directory"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A wasm node accepts `--auto-checkpoint-every` and `autoCheckpoint`, takes
+/// named snapshots kept locally under `--process-dir/snapshots/` (out of any
+/// VM `--snapshot-store`), starts independent E2B and Daytona sandboxes from
+/// them, refuses mismatched sizes and `diskMount` from snapshots, and deletes
+/// the snapshot file without disrupting sandboxes already started from it.
+#[tokio::test]
+async fn a_wasm_machine_snapshots_and_starts_new_sandboxes_from_the_snapshot() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("snapshots");
+    let store = scratch.base.join("store");
+    let store_arg = store.to_string_lossy().to_string();
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--memory-mb",
+            "256",
+            "--snapshot-store",
+            &store_arg,
+            "--auto-checkpoint-every",
+            "60",
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 60 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // Create source sandbox with autoCheckpoint accepted on --backend wasm.
+    let (status, src) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 300,
+            "autoCheckpoint": 60,
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create source: {src}\n{}", log());
+    let src_id = src["sandboxID"].as_str().expect("sandboxID").to_string();
+
+    let baked = exec(
+        src_id.clone(),
+        "echo baked-in > /root/baked.txt || exit 1; \
+         setsid sh -c 'exec sleep 300' </dev/null >/dev/null 2>&1 & echo $! > /root/bg.pid; \
+         kill -0 $(cat /root/bg.pid) && echo ready",
+    )
+    .await;
+    assert_eq!(baked, "ready", "bake source\n{}", log());
+
+    // Take named snapshot.
+    let (status, snap) = post(
+        format!("/sandboxes/{src_id}/snapshots"),
+        json!({ "name": "warm-wasm" }),
+    )
+    .await;
+    assert_eq!(status, 201, "snapshot: {snap}\n{}", log());
+    assert_eq!(snap["snapshotID"], "warm-wasm:default");
+
+    // Stored owner-only under --process-dir/snapshots/, never in --snapshot-store.
+    let snap_dir = scratch.base.join("wasm/snapshots");
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&snap_dir).expect("snapshots dir");
+        assert_eq!(
+            meta.mode() & 0o777,
+            0o700,
+            "snapshots dir must be owner-only"
+        );
+    }
+    let snap_files: Vec<_> = walk(&snap_dir)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".iusnap"))
+        .collect();
+    assert_eq!(
+        snap_files.len(),
+        1,
+        "expected one .iusnap file: {snap_files:?}"
+    );
+    assert!(
+        walk(&store.join("snapshots")).is_empty(),
+        "wasm snapshots must not be written to the VM snapshot store"
+    );
+
+    let listed: Value = client
+        .get(format!("{base}/snapshots"))
+        .send()
+        .await
+        .expect("list snapshots")
+        .json()
+        .await
+        .expect("list json");
+    assert!(
+        listed.as_array().is_some_and(|all| all
+            .iter()
+            .any(|s| s["snapshotID"] == "warm-wasm:default"
+                && s["sandboxID"] == src_id
+                && s["templateID"] == "base")),
+        "listed snapshots: {listed}"
+    );
+
+    // Mismatched memoryMB and diskMount from a snapshot are refused (400).
+    let (status, bad_size) = post(
+        "/sandboxes".to_string(),
+        json!({ "templateID": "warm-wasm", "memoryMB": 512 }),
+    )
+    .await;
+    assert_eq!(status, 400, "mismatched size from snapshot: {bad_size}");
+    let (status, bad_disk) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "warm-wasm",
+            "diskMount": { "name": "any", "path": "/work" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "diskMount from snapshot: {bad_disk}");
+
+    // Start one sandbox via E2B API and one via Daytona API from the snapshot.
+    let (status, s1) = post(
+        "/sandboxes".to_string(),
+        json!({ "templateID": "warm-wasm", "timeout": 300 }),
+    )
+    .await;
+    assert_eq!(status, 201, "create from snapshot (E2B): {s1}\n{}", log());
+    assert_eq!(s1["templateID"], "warm-wasm");
+    let s1_id = s1["sandboxID"].as_str().expect("s1 id").to_string();
+
+    let (status, s2) = post(
+        "/api/sandbox".to_string(),
+        json!({ "snapshot": "warm-wasm", "autoStopInterval": 0 }),
+    )
+    .await;
+    assert!(
+        status == 200 || status == 201,
+        "create from snapshot (Daytona): {status} {s2}\n{}",
+        log()
+    );
+    assert_eq!(s2["state"], "started", "{s2}");
+    let s2_id = s2["id"].as_str().expect("s2 id").to_string();
+
+    // Both sandboxes inherit baked file and running process, draw distinct
+    // randomness, and isolate writes from each other and from the source.
+    let probe = "cat /root/baked.txt; kill -0 $(cat /root/bg.pid) && echo alive; \
+                 head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'";
+    let mut rngs = Vec::new();
+    for id in [&s1_id, &s2_id, &src_id] {
+        let out = exec(id.clone(), probe).await;
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines.get(..2),
+            Some(&["baked-in", "alive"][..]),
+            "{id}: {out}"
+        );
+        rngs.push(lines.get(2).copied().unwrap_or_default().to_string());
+    }
+    assert!(
+        rngs.iter().all(|r| r.len() == 32)
+            && rngs[0] != rngs[1]
+            && rngs[0] != rngs[2]
+            && rngs[1] != rngs[2],
+        "each sandbox from snapshot must draw independent randomness: {rngs:?}"
+    );
+
+    assert_eq!(
+        exec(s1_id.clone(), "echo mine > /root/only-s1.txt && echo ok").await,
+        "ok"
+    );
+    assert_eq!(
+        exec(
+            s2_id.clone(),
+            "[ -e /root/only-s1.txt ] && echo leaked || echo isolated"
+        )
+        .await,
+        "isolated"
+    );
+
+    // Delete source sandbox and delete the snapshot template; its .iusnap is
+    // removed while sandboxes already started from it keep running.
+    let del_src = client
+        .delete(format!("{base}/sandboxes/{src_id}"))
+        .send()
+        .await
+        .expect("delete source");
+    assert_eq!(del_src.status(), 204);
+
+    let del_snap = client
+        .delete(format!("{base}/templates/warm-wasm"))
+        .send()
+        .await
+        .expect("delete snapshot");
+    assert_eq!(del_snap.status(), 204);
+    assert!(
+        walk(&snap_dir).is_empty(),
+        "deleting snapshot must remove its .iusnap file"
+    );
+
+    // Sandbox started from the deleted snapshot still runs, pauses, and
+    // reconnects with memory=true (while memory=false is refused with 400).
+    assert_eq!(
+        exec(s1_id.clone(), "cat /root/baked.txt /root/only-s1.txt").await,
+        "baked-in\nmine"
+    );
+    let pause = client
+        .post(format!("{base}/sandboxes/{s1_id}/pause"))
+        .send()
+        .await
+        .expect("pause s1");
+    assert_eq!(pause.status(), 204);
+    let (status, _) = post(
+        format!("/sandboxes/{s1_id}/connect"),
+        json!({ "memory": false }),
+    )
+    .await;
+    assert_eq!(status, 400, "connect memory=false must be refused on wasm");
+    let (status, reconnected) = post(
+        format!("/sandboxes/{s1_id}/connect"),
+        json!({ "memory": true, "timeout": 120 }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "connect memory=true on wasm: {reconnected}\n{}",
+        log()
+    );
+    assert_eq!(
+        exec(s1_id.clone(), "cat /root/baked.txt /root/only-s1.txt").await,
+        "baked-in\nmine"
+    );
+
+    for id in [&s1_id, &s2_id] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

@@ -24,9 +24,10 @@
 //!
 //! # What it cannot do yet
 //!
-//! One vCPU; no disk (the guest's root is its initrd, in memory, and is lost
-//! when it stops unless its memory is saved first). Each is a milestone of
-//! IronUnkernel's.
+//! One vCPU; the guest's root is its initrd, in memory, and is lost when it
+//! stops unless its memory is saved first (optional writable block disks can
+//! be attached with `--disk`, as `/dev/wda`). Multi-vCPU and rootfs disks are
+//! milestones of IronUnkernel's.
 //!
 //! # Saving and restoring
 //!
@@ -159,6 +160,7 @@ pub struct WasmGuest {
     /// the guest's console shell would exit, and init start it again, over
     /// and over.
     _console: Option<ChildStdin>,
+    run_dir: PathBuf,
     socket: PathBuf,
     control: PathBuf,
     archive: PathBuf,
@@ -258,9 +260,12 @@ impl WasmGuest {
         if let Some(dir) = &config.cache_dir {
             command.env("IU_CACHE", dir);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| AgentError::Script(format!("starting {}: {e}", config.iu.display())))?;
+        let mut child = command.spawn().map_err(|e| {
+            if config.restore.is_none() {
+                let _ = std::fs::remove_file(&archive);
+            }
+            AgentError::Script(format!("starting {}: {e}", config.iu.display()))
+        })?;
 
         let log = Arc::new(Mutex::new(VecDeque::new()));
         let console = child.stdin.take();
@@ -273,6 +278,7 @@ impl WasmGuest {
         Ok(Self {
             child: Mutex::new(child),
             _console: console,
+            run_dir: config.run_dir.clone(),
             socket,
             control,
             archive,
@@ -365,6 +371,9 @@ impl WasmGuest {
         for path in [&self.socket, &self.control, &self.archive] {
             let _ = std::fs::remove_file(path);
         }
+        // Only succeeds when empty (e.g., once any peer socket like `net.sock`
+        // has also been removed), so concurrent launches never collide.
+        let _ = std::fs::remove_dir(&self.run_dir);
     }
 
     /// Write the guest's memory to `image` and end the machine: what

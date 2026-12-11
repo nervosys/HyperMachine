@@ -848,14 +848,12 @@ fn parse_options() -> Result<Options, String> {
             if opts.idle_standby_after.is_some() {
                 return Err("--idle-standby-after requires --backend vm".to_string());
             }
+            if opts.auto_checkpoint_every.is_some() && opts.backend == Backend::Process {
+                return Err(
+                    "--auto-checkpoint-every requires --backend vm or --backend wasm".to_string(),
+                );
+            }
             if opts.backend == Backend::Wasm {
-                if opts.auto_checkpoint_every.is_some() {
-                    return Err(
-                        "--auto-checkpoint-every is not available with --backend wasm: a wasm \
-                         machine pauses, but cannot be checkpointed yet"
-                            .to_string(),
-                    );
-                }
                 let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
                 if opts.wasm_iu.is_none() {
                     opts.wasm_iu = env("HV2_IU").map(Into::into);
@@ -1618,12 +1616,13 @@ async fn connect_sandbox(
     // `Option` means "the SDK sent nothing", not "anything goes": a
     // malformed body is still refused by the extractor.
     let body = body.map(|Json(b)| b);
-    if state.process.is_some() {
+    if state.process.is_some() && !is_wasm(&state) {
         if body.as_ref().and_then(|b| b.memory) == Some(true) {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "memory=true (restoring live processes) requires --backend vm; with --backend \
-                 process, resuming starts fresh processes over the sandbox's kept files",
+                "memory=true (restoring live processes) requires --backend vm or --backend wasm; \
+                 with --backend process, resuming starts fresh processes over the sandbox's kept \
+                 files",
             );
         }
     } else if body.as_ref().and_then(|b| b.memory) == Some(false) {
@@ -2395,12 +2394,19 @@ async fn bring_up(
                     format!("template {template_id:?} not found"),
                 )
             })?;
+        // Each wasm launch gets its own short run directory so an in-place
+        // checkpoint restore or temporary reader never collides with a running
+        // machine's `vsock.sock`, `control.sock`, or `net.sock`.
+        let wasm_run_dir = is_wasm(state).then(|| process_backend::next_wasm_run_dir(proc_cfg));
         // A wasm machine's network: its gateway listens before the machine
         // starts, so the guest's DHCP at boot is answered.
         let wasm_network = match network {
-            Some(spec) => Some(
-                start_wasm_network(state, proc_cfg, sandbox_id, spec, team).map_err(internal)?,
-            ),
+            Some(spec) => {
+                let run_dir = wasm_run_dir
+                    .as_deref()
+                    .ok_or_else(|| internal("network requires --backend wasm".to_string()))?;
+                Some(start_wasm_network(state, run_dir, sandbox_id, spec, team).map_err(internal)?)
+            }
             None => None,
         };
         let started = process_backend::start_sandbox(
@@ -2413,6 +2419,7 @@ async fn bring_up(
             wasm_network.as_ref().map(|(socket, _)| socket.as_path()),
             snapshot.filter(|_| is_wasm(state)),
             disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
+            wasm_run_dir.as_deref(),
         )
         .await;
         let vm = match started {
@@ -2420,6 +2427,9 @@ async fn bring_up(
             Err(e) => {
                 if let Some((_, network)) = &wasm_network {
                     network.bridge.abort();
+                }
+                if let Some(dir) = &wasm_run_dir {
+                    let _ = std::fs::remove_dir(dir);
                 }
                 return Err((StatusCode::SERVICE_UNAVAILABLE, e));
             }
@@ -3509,10 +3519,10 @@ async fn create_sandbox(
         );
     }
     if state.process.is_some() {
-        if from_snapshot.is_some() {
+        if from_snapshot.is_some() && !is_wasm(&state) {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "starting from a VM snapshot is not available with --backend process",
+                "starting from a snapshot requires --backend vm or --backend wasm",
             );
         }
         if !req.volume_mounts.is_empty() {
@@ -3639,13 +3649,14 @@ async fn create_sandbox(
     // default on a sandbox that cannot be checkpointed is not a request, and
     // the timer says why each time it passes that sandbox over.
     if req.auto_checkpoint.is_some_and(|secs| secs > 0) {
-        if state.process.is_some() {
+        let wasm = is_wasm(&state);
+        if state.process.is_some() && !wasm {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "autoCheckpoint requires --backend vm",
+                "autoCheckpoint requires --backend vm or --backend wasm",
             );
         }
-        if !state.templates.read().contains_key(&template_id) {
+        if !wasm && !state.templates.read().contains_key(&template_id) {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "autoCheckpoint needs sandboxes restored from a template, and this node boots \
@@ -4865,11 +4876,11 @@ async fn resume_route(
     body: Option<Json<ResumeRequest>>,
 ) -> Response {
     let body = body.map(|Json(b)| b).unwrap_or_default();
-    if state.process.is_some() {
+    if state.process.is_some() && !is_wasm(&state) {
         if body.memory == Some(true) {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "memory=true (restoring live processes) requires --backend vm",
+                "memory=true (restoring live processes) requires --backend vm or --backend wasm",
             );
         }
     } else if body.memory == Some(false) {
@@ -5208,16 +5219,20 @@ async fn fork_route(
             let creator = creator.clone();
             let source_id = sandbox_id.clone();
             async move {
-                let slot = reserve(&state, create_park(&state))
-                    .await
-                    .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
                 // A fork that does not come to be gives its copy of the disk
-                // back, and the copy is removed.
+                // back, and the copy is removed (including if capacity is full).
                 let serial = claim.as_ref().map(|c| c.serial.clone());
                 let abandon = |claim: Option<disks::Claim>, state: &Arc<AppState>| {
                     drop(claim);
                     if let Some(serial) = &serial {
                         disks::discard(state, serial);
+                    }
+                };
+                let slot = match reserve(&state, create_park(&state)).await {
+                    Ok(slot) => slot,
+                    Err(e) => {
+                        abandon(claim, &state);
+                        return Err((StatusCode::SERVICE_UNAVAILABLE, e));
                     }
                 };
                 let access_token = new_access_token();
@@ -5735,7 +5750,7 @@ async fn start_network(
 }
 
 /// Put a gateway at the far end of a wasm machine's network link: a Unix
-/// socket in the sandbox's run directory, bound now so that `iu --net` (started
+/// socket in the launch's `run_dir`, bound now so that `iu --net` (started
 /// next) connects at once, and the guest's DHCP at boot is answered. Returns
 /// the socket to give `iu`.
 ///
@@ -5744,25 +5759,49 @@ async fn start_network(
 #[cfg(target_os = "linux")]
 fn start_wasm_network(
     state: &Arc<AppState>,
-    proc_cfg: &process_backend::ProcessConfig,
+    run_dir: &std::path::Path,
     sandbox_id: &str,
     spec: NetworkSpec,
     team: Option<&hv2_cluster::ownership::TeamId>,
 ) -> Result<(std::path::PathBuf, LiveNetwork), String> {
-    let run_dir = proc_cfg.run_root.join(sandbox_id);
-    process_backend::make_owner_only_dir(&run_dir)?;
+    struct NetSocketCleanup {
+        socket: std::path::PathBuf,
+        run_dir: std::path::PathBuf,
+    }
+    impl Drop for NetSocketCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.socket);
+            let _ = std::fs::remove_dir(&self.run_dir);
+        }
+    }
+
+    process_backend::make_owner_only_dir(run_dir)?;
     let socket = run_dir.join("net.sock");
     let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| {
+        let _ = std::fs::remove_dir(run_dir);
         format!(
             "binding the sandbox's network socket {}: {e}",
             socket.display()
         )
     })?;
-    let gateway = build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team)?;
+    let gateway = match build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team) {
+        Ok(gateway) => gateway,
+        Err(e) => {
+            drop(listener);
+            let _ = std::fs::remove_file(&socket);
+            let _ = std::fs::remove_dir(run_dir);
+            return Err(e);
+        }
+    };
     let handle = gateway.handle();
     let id = sandbox_id.to_string();
+    let cleanup = NetSocketCleanup {
+        socket: socket.clone(),
+        run_dir: run_dir.to_path_buf(),
+    };
     let carrier = tokio::spawn(async move {
+        let _cleanup = cleanup;
         // One link: the machine's. Nothing else is accepted on it.
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -5789,7 +5828,7 @@ fn start_wasm_network(
 #[cfg(not(target_os = "linux"))]
 fn start_wasm_network(
     _state: &Arc<AppState>,
-    _proc_cfg: &process_backend::ProcessConfig,
+    _run_dir: &std::path::Path,
     _sandbox_id: &str,
     _spec: NetworkSpec,
     _team: Option<&hv2_cluster::ownership::TeamId>,

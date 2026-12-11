@@ -43,13 +43,15 @@
 //!   placeholder disk) is restored and the placeholder swapped for the disk.
 //!   virtio-mmio has no hot-plug, and a template's guest booted without a
 //!   disk has no driver bound to one.
-//! - Checkpoint, automatic or manual, and start from a snapshot: it cannot.
-//!   Memory would be restored against a disk that may have moved on since,
-//!   which is how a filesystem is corrupted.
+//! - Checkpoint by name: it can; a copy of the disk is taken at the same
+//!   moment as memory, and restoring hands the sandbox a new disk made from
+//!   that copy while letting its current disk go unchanged. Automatic
+//!   checkpoints and named snapshots are refused for a sandbox holding a disk.
 //!
-//! A wasm machine (`--backend wasm`) has the disk as `/dev/wda`. It forks
-//! while it runs on, so its disk is copied by `iu` at the moment its image
-//! is taken, and each child's copy made from that ([`fork_for_from`]).
+//! A wasm machine (`--backend wasm`) has the disk as `/dev/wda`. It forks and
+//! checkpoints while it runs on, so its disk is copied by `iu` at the moment
+//! its image is taken, and each fork's copy ([`fork_for_from`]) or checkpoint
+//! copy ([`adopt_copy`]) is made from that.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -542,6 +544,22 @@ pub(crate) struct DiskCopy {
     team: Option<TeamId>,
 }
 
+/// Copy a disk image sparsely, using a reflink where the filesystem supports
+/// it. Removes `to` on error.
+pub(crate) fn copy_image(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let out = std::process::Command::new("cp")
+        .args(["--reflink=auto", "--sparse=always"])
+        .arg(from)
+        .arg(to)
+        .output()
+        .map_err(|e| format!("running cp: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(to);
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
 /// Copy the disk `sandbox_id` holds to `file`, for a checkpoint. Called with
 /// its guest paused. The copy is sparse, and a reflink where the filesystem
 /// has them; elsewhere it reads every allocated block while the guest waits.
@@ -564,22 +582,47 @@ pub(crate) fn copy_out(
         .mount_path
         .clone()
         .ok_or("the disk has no recorded mount path")?;
-    let out = std::process::Command::new("cp")
-        .args(["--reflink=auto", "--sparse=always"])
-        .arg(image(state, &source.id))
-        .arg(file)
-        .output()
-        .map_err(|e| format!("running cp: {e}"))?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(file);
-        return Err(format!(
-            "copying disk {}: {}",
-            source.name,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    copy_image(&image(state, &source.id), file)
+        .map_err(|e| format!("copying disk {}: {e}", source.name))?;
     Ok(DiskCopy {
         file: file.to_path_buf(),
+        name: source.name,
+        size_mib: source.size_mib,
+        mount_path,
+        guest_cid: source.guest_cid,
+        team: source.team,
+    })
+}
+
+/// Adopt a disk copy `taken` that `iu` wrote beside a wasm checkpoint image
+/// at the exact moment memory was saved, moving it to `dest` and capturing
+/// the attached disk's metadata for a later [`restore_copy`].
+pub(crate) fn adopt_copy(
+    state: &AppState,
+    sandbox_id: &str,
+    taken: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<DiskCopy, String> {
+    if !held(sandbox_id) {
+        return Err(format!("sandbox {sandbox_id} holds no disk"));
+    }
+    let _lock = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let source = all(state)
+        .into_iter()
+        .find(|m| m.attached_to.as_deref() == Some(sandbox_id))
+        .ok_or_else(|| format!("sandbox {sandbox_id} holds no disk"))?;
+    let mount_path = source
+        .mount_path
+        .clone()
+        .ok_or("the disk has no recorded mount path")?;
+    if std::fs::rename(taken, dest).is_err() {
+        copy_image(taken, dest).map_err(|e| format!("copying disk {}: {e}", source.name))?;
+        let _ = std::fs::remove_file(taken);
+    }
+    Ok(DiskCopy {
+        file: dest.to_path_buf(),
         name: source.name,
         size_mib: source.size_mib,
         mount_path,
@@ -618,18 +661,8 @@ pub(crate) fn restore_copy(
     let dir = root(state).join(&meta.id);
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let made = (|| {
-        let out = std::process::Command::new("cp")
-            .args(["--reflink=auto", "--sparse=always"])
-            .arg(&copy.file)
-            .arg(dir.join("disk.img"))
-            .output()
-            .map_err(|e| format!("running cp: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "copying the checkpoint's disk: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+        copy_image(&copy.file, &dir.join("disk.img"))
+            .map_err(|e| format!("copying the checkpoint's disk: {e}"))?;
         write_meta(state, &meta).map_err(|e| format!("recording disk {}: {e}", meta.name))
     })();
     if let Err(e) = made {
@@ -747,19 +780,9 @@ pub(crate) fn fork_for_from(
     let dir = root(state).join(&meta.id);
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let copied = (|| {
-        let out = std::process::Command::new("cp")
-            .args(["--reflink=auto", "--sparse=always"])
-            .arg(from.map_or_else(|| image(state, &source.id), std::path::Path::to_path_buf))
-            .arg(dir.join("disk.img"))
-            .output()
-            .map_err(|e| format!("running cp: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "copying disk {}: {}",
-                source.name,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+        let src = from.map_or_else(|| image(state, &source.id), std::path::Path::to_path_buf);
+        copy_image(&src, &dir.join("disk.img"))
+            .map_err(|e| format!("copying disk {}: {e}", source.name))?;
         write_meta(state, &meta).map_err(|e| format!("recording disk {}: {e}", meta.name))
     })();
     if let Err(e) = copied {

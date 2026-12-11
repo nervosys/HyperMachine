@@ -101,11 +101,27 @@ compiler's leftover heap is the rest of its size.
 Everything in the source's memory is in every fork: files, processes,
 environment, and any keys or tokens a program held.
 
+## Checkpoints
+
+A running wasm sandbox can be checkpointed by name (`POST /sandboxes/{id}/checkpoints`), listed (`GET`), deleted (`DELETE`), and rolled back in place (`POST /sandboxes/{id}/checkpoints/{name}/restore`) — keeping its sandbox ID, access token, URL, and network policy — as well as automatically on an interval (`autoCheckpoint` or `--auto-checkpoint-every`, stored under `auto`).
+
+Each checkpoint writes the machine's memory to an owner-only `.iusnap` image under `--process-dir/checkpoints/<sandboxID>/` while the sandbox runs on. On restore, the daemon starts the replacement machine from that image in a fresh socket directory before stopping the old one, so a failed restore leaves the sandbox untouched; clock and RNG are reset and, on a `--network` node, a fresh gateway is attached with the same policy. Open connections end at the checkpoint; listening sockets survive.
+
+A checkpoint's files can also be inspected from outside without touching the sandbox (`GET /sandboxes/{id}/checkpoints/{name}/files`, `/file`, and `/archive`): the daemon restores the checkpoint into a temporary wasm machine with its own socket directory, a blackhole network socket (zero egress) on `--network` nodes, and a scratch copy of any checkpointed disk so the stored checkpoint disk is never modified, freezes guest processes, reads via the guest agent, and tears the reader down.
+
+Checkpoints live on the node that took them and hold the machine's full unencrypted memory until deleted or the sandbox ends.
+
+## Snapshots
+
+`POST /sandboxes/{id}/snapshots` saves a running wasm sandbox (without an attached disk) as a named template that new sandboxes can start from via `POST /sandboxes` (`"templateID": "<name>"`) or Daytona (`"snapshot": "<name>"`). `GET /snapshots`, `DELETE /templates/{id}`, and team sharing (`PUT`/`DELETE /templates/{id}/shares/{team}`) work as on `--backend vm`.
+
+Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, token, clock, and RNG seed, and runs independently; deleting the snapshot removes its `.iusnap` file while sandboxes already started from it keep running.
+
+Wasm snapshots hold unencrypted guest memory in owner-only `--process-dir/snapshots/` and are local to the node that took them — they are never written to or read from a VM `--snapshot-store`. Starting from a snapshot with a different `memoryMB` or with a `diskMount` is refused (400).
+
 ## What is refused
 
-Standby, checkpoints (`--auto-checkpoint-every`), resuming or forking at
-another size, templates from OCI images, Dockerfile builds, machines and 9P
-volumes.
+Standby, resuming or forking at another size, templates from OCI images, Dockerfile builds, machines and 9P volumes.
 
 ## Disks
 
@@ -122,10 +138,19 @@ the path asked for, and held by that sandbox until it ends.
   disk made from that copy, which is then removed. A fork has the disk as the
   image describes it, unsynced writes included, and it and the source write
   apart from then on.
-- **Needs** IronUnkernel 8c2259c or later for a pause or a fork of a sandbox
-  with a disk: an older `iu` refuses to save a guest with a writable disk.
-- Checkpoints and starting from a snapshot are refused, as for a VM sandbox
-  with a disk.
+- **Checkpoints.** A named checkpoint (`POST /sandboxes/{id}/checkpoints`)
+  copies the disk at the moment memory is taken (`snapshot ... copy-disks`),
+  keeps the copy beside the `.iusnap` image, and restores by making a new
+  disk from that copy while letting the sandbox's previous disk go unchanged
+  (as in [VM disk checkpoints](DISKS.md#checkpoints-of-a-sandbox-with-a-disk)).
+  Reading files from a checkpoint copies the checkpoint's disk into a
+  temporary scratch directory so the stored checkpoint disk stays untouched.
+- **Needs** IronUnkernel 8c2259c or later for a pause, fork, or checkpoint of
+  a sandbox with a disk: an older `iu` refuses to save a guest with a writable
+  disk.
+- Automatic checkpoints (`autoCheckpoint`), taking a named snapshot
+  (`POST /sandboxes/{id}/snapshots`), and starting from a snapshot with a
+  `diskMount` are refused, as for a VM sandbox with a disk.
 
 ## The network
 
@@ -149,8 +174,9 @@ no network device at all.
   bundle, as in a VM.
 - **Private networks.** Its gateway routes to this node's `/networks`, as a
   VM sandbox's does (a peer is reached through its agent, over vsock), but
-  not to the cluster's, whose router reaches back into a VM. A wasm sandbox
-  reaching a peer by alias has not been run end to end yet.
+  not to the cluster's, whose router reaches back into a VM. End-to-end tests
+  verify wasm sandboxes and their forks reaching each other by alias while
+  non-members are blocked.
 
 `tools/check-wasm-gateway.py` exercises the same link with `hv2-net`'s
 `stream_gateway` example, outside sandboxd: an allowed name over TCP both
