@@ -77,8 +77,11 @@ listening on ports keep listening.
 
 The image is the sandbox's whole memory: whatever its programs held,
 environment variables, tokens and keys included, sits unencrypted in an
-owner-only directory until the sandbox is resumed or deleted. A paused wasm
-sandbox resumes only on the node that paused it. Resuming at the saved size
+owner-only directory until the sandbox is resumed or deleted. Without
+`--snapshot-store`, a paused wasm sandbox resumes only on the node that paused
+it; with `--snapshot-store`, diskless paused wasm sandboxes are portable across
+`--backend wasm` nodes sharing the store (see [Snapshots and shared snapshot
+store](#snapshots-and-shared-snapshot-store)). Resuming at the saved size
 restores its memory copy-on-write; resuming with a different `memoryMB` (for a
 template-backed sandbox, keeping `cpuCount: 1`) boots fresh (or restores a
 sized template) at the new size while carrying its `diskMount`, `volumeMounts`,
@@ -161,8 +164,9 @@ Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, t
 
 Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/KVM delta), `--snapshot-store DIR` makes both paused sandboxes and named snapshots portable across `--backend wasm` nodes sharing the store:
 
-- **Cross-node pause, proxy auto-resume, and `SIGTERM` drain.** Pausing a diskless wasm sandbox (explicitly, via `autoPause` / eviction, or during a graceful `SIGTERM` drain) writes `<store>/paused/<id>.iusnap` and `<store>/paused/<id>.json` (`"wasm": true`, carrying command history and network spec). Any other `--backend wasm` node sharing `--snapshot-store` can atomically claim and resume it via `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/connect`, or transparent proxy `autoResume` (using the store's shared `egress-ca/ca.pem` MITM CA). In mixed VM/wasm clusters, resuming a paused record on the opposite backend is refused with `409 Conflict` and the claim is released intact.
-- **Cross-node named snapshots and step builds.** With `--snapshot-store`, named wasm snapshots and step-built templates are written owner-only under `<store>/wasm-snapshots/` (separate from VM `<store>/snapshots/`) and synchronized across wasm nodes by `follow_store`. Without `--snapshot-store`, snapshots remain node-local under `--process-dir/snapshots/`.
+- **Cross-node pause, proxy auto-resume, and `SIGTERM` drain.** Pausing a diskless wasm sandbox (explicitly, via `autoPause` / eviction, or during a graceful `SIGTERM` drain) writes `<store>/paused/<id>.iusnap` and `<store>/paused/<id>.json` (`"wasm": true`, carrying command history and network spec). Any other `--backend wasm` node sharing `--snapshot-store` can atomically claim and resume it via `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/connect`, or transparent proxy `autoResume` (using the store's shared `egress-ca/ca.pem` MITM CA). In mixed VM/wasm clusters, `hv2-cluster` tracks `wasm: true` on `NodeInfo` and `SandboxRecord` so portable paused failover, cluster proxy `autoResume`, and multi-vCPU (`cpuCount > 1`) creates stay on matching-backend nodes, while direct cross-backend resumes return `409 Conflict` and release the claim intact.
+- **Cross-node named snapshots and step builds.** With `--snapshot-store`, named wasm snapshots and step-built templates are written owner-only under `<store>/wasm-snapshots/` (separate from VM `<store>/snapshots/`) and synchronized across wasm nodes by `follow_store`, and step-build `COPY` uploads live under `<store>/uploads/`. Without `--snapshot-store`, snapshots and uploads remain node-local under `--process-dir/snapshots/` and `--process-dir/uploads/`.
+- **Offline backup and relocation (`tools/backup-snapshot-store.py`).** Wasm snapshot stores participate in the `.backup.lock` protocol (`offline_lock` refuses backup while any node is live). `backup-snapshot-store.py` validates and relocates both VM (`built/*.json`, `*.snap`) and wasm (`wasm-built/*.json` → `wasm-images/*.cpio`, `wasm-snapshots/`, `paused/*.iusnap`) artifacts when restoring a store to a new directory path.
 
 ## OCI templates and step builds
 
@@ -186,9 +190,10 @@ Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/
   (`fromTemplate: "base"` / `FROM base`) and `linux/arm64` OCI images
   (`fromImage` / `FROM <oci-image>`). `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`,
   `ENTRYPOINT`, `CMD`, `startCmd`, `readyCmd`, and step-cache snapshots all run
-  inside a wasm build sandbox and publish the resulting template as a
-  node-local wasm snapshot under `--process-dir/snapshots/` (with `COPY`
-  uploads stored owner-only under `--process-dir/uploads/`).
+  inside a wasm build sandbox and publish the resulting template under
+  `<store>/wasm-snapshots/` (with `COPY` uploads under `<store>/uploads/`) when
+  `--snapshot-store` is set, or node-locally under `--process-dir/snapshots/`
+  and `--process-dir/uploads/` otherwise.
 
 ## Standby and warm pool
 

@@ -3046,6 +3046,7 @@ pub(crate) mod tests {
             jwk: None,
             templates: Vec::new(),
             template_metadata: std::collections::BTreeMap::new(),
+            wasm: false,
         }
     }
 
@@ -3066,6 +3067,7 @@ pub(crate) mod tests {
             paused: false,
             portable: false,
             volume_mounts: Vec::new(),
+            wasm: false,
         }
     }
 

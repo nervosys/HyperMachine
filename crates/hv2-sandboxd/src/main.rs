@@ -3889,6 +3889,7 @@ async fn create_sandbox(
         paused: false,
         portable: false,
         volume_mounts: mounts,
+        wasm: is_wasm(&state),
     };
     let registration_lock = transition_lock(&state, &sandbox_id);
     let _held = registration_lock.lock().await;
@@ -4374,6 +4375,7 @@ async fn pause_sandbox(
     });
     let mut record = live.record;
     record.paused = true;
+    record.wasm = is_wasm(state);
     // In a shared store, described there too -- after the snapshot, so a
     // node that finds the description finds a whole snapshot beside it.
     // Not with a disk, and not for a process sandbox (whose overlayfs upperdir
@@ -5538,6 +5540,7 @@ async fn fork_route(
                     paused: false,
                     portable: false,
                     volume_mounts: volume_mounts.clone(),
+                    wasm: is_wasm(&state),
                 };
                 let lifecycle = Lifecycle {
                     lifetime_secs,
@@ -8465,6 +8468,7 @@ async fn main() -> std::process::ExitCode {
                     ttl: opts.node_ttl,
                     jwk: identity.as_ref().map(|i| i.jwk()),
                     templates: initrds.keys().cloned().collect(),
+                    wasm: opts.backend == Backend::Wasm,
                 },
             );
             agent.set_template_metadata(
@@ -9822,6 +9826,7 @@ mod adoption_claim_tests {
             paused: true,
             portable: true,
             volume_mounts: Vec::new(),
+            wasm: false,
         };
 
         // VM metadata omits `"wasm"` and defaults to `wasm = false` on older records.
@@ -10384,6 +10389,7 @@ mod wasm_cluster_private_network_tests {
                 ttl: Duration::from_secs(60),
                 jwk: None,
                 templates: vec!["base".to_string()],
+                wasm: true,
             },
         );
         node_agent.join().await.expect("node join");
@@ -10613,6 +10619,7 @@ mod wasm_cluster_private_network_tests {
             paused: false,
             portable: false,
             volume_mounts: Vec::new(),
+            wasm: true,
         };
         register(
             state,
@@ -12077,6 +12084,7 @@ mod wasm_identity_and_git_credentials_tests {
                 ttl: Duration::from_secs(60),
                 jwk: None,
                 templates: vec!["base".to_string()],
+                wasm: true,
             },
         );
         node_agent.join().await.expect("node join");
@@ -12490,5 +12498,525 @@ mod wasm_identity_and_git_credentials_tests {
             .await;
         https_server.abort();
         let _ = stop_tx.send(());
+    }
+}
+
+/// Real `hv2-cluster` `ControlPlane` + `ProxyResolver` driving two confined
+/// `--backend wasm` nodes sharing a `SnapshotStore` alongside a higher-headroom
+/// VM node in the same cluster:
+/// - Multi-vCPU creates (`cpuCount: 2`) route to the VM node instead of failing
+///   with 400 on the wasm nodes.
+/// - A real `unkernel.wasm` sandbox created via `ControlPlane` records
+///   `wasm: true`, pauses into the shared store, and fails over across wasm
+///   nodes for BOTH `POST /sandboxes/{id}/resume` AND transparent cluster
+///   sandbox proxy `autoResume` without ever routing to the higher-headroom VM
+///   node.
+#[cfg(all(test, target_os = "linux"))]
+mod wasm_control_plane_tests {
+    use super::*;
+    use hv2_cluster::control::{ClusterRoutes, ControlConfig, ControlPlane};
+    use hv2_cluster::store::{ClusterStore, MemoryStore};
+    use serde_json::Value;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::path::PathBuf;
+
+    fn wasm_bins() -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let iu = PathBuf::from(std::env::var_os("HV2_IU")?);
+        let kernel = PathBuf::from(std::env::var_os("HV2_WASM_KERNEL")?);
+        let agent = PathBuf::from(std::env::var_os("HV2_WASM_AGENTD")?);
+        (iu.is_file() && kernel.is_file() && agent.is_file()).then_some((iu, kernel, agent))
+    }
+
+    async fn spawn_wasm_cluster_node(
+        node_id: &str,
+        capacity: u32,
+        store: Arc<dyn ClusterStore>,
+        snap_store_dir: &std::path::Path,
+        token: &str,
+        iu: &std::path::Path,
+        kernel: &std::path::Path,
+        agent: &std::path::Path,
+        dir: &std::path::Path,
+    ) -> (
+        Arc<AppState>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind api");
+        let api_addr = api_listener.local_addr().unwrap();
+        let proxy_probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("probe proxy");
+        let proxy_addr = proxy_probe.local_addr().unwrap();
+        drop(proxy_probe);
+
+        let proc_dir = dir.join("wasm");
+        let suspend_dir = dir.join("suspended");
+        std::fs::create_dir_all(&suspend_dir).expect("suspend_dir");
+        let proc_cfg = process_backend::init_wasm(
+            agent.to_path_buf(),
+            iu.to_path_buf(),
+            proc_dir.clone(),
+            true,
+        )
+        .expect("init_wasm");
+        let mut initrds = BTreeMap::new();
+        initrds.insert("base".to_string(), kernel.to_string_lossy().into_owned());
+        initrds.insert(
+            "wasm-only".to_string(),
+            kernel.to_string_lossy().into_owned(),
+        );
+
+        let snap_store = SnapshotStore::open(snap_store_dir).expect("open snapshot store");
+        let node_agent = NodeAgent::new(
+            Arc::clone(&store),
+            NodeConfig {
+                id: node_id.to_string(),
+                api: format!("http://{api_addr}"),
+                proxy: proxy_addr,
+                capacity,
+                ttl: Duration::from_secs(60),
+                jwk: None,
+                templates: vec!["base".to_string(), "wasm-only".to_string()],
+                wasm: true,
+            },
+        );
+        node_agent.join().await.expect("node join");
+
+        let opts = Options {
+            backend: Backend::Wasm,
+            rootfs: None,
+            process_dir: Some(proc_dir),
+            process_binds: Vec::new(),
+            wasm_iu: Some(iu.to_path_buf()),
+            wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
+            require_wasm_confinement: true,
+            port: api_addr.port(),
+            proxy_port: proxy_addr.port(),
+            bind: None,
+            allow_unauthenticated: false,
+            proxy_open: false,
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            tls_cert: None,
+            tls_key: None,
+            kernel: String::new(),
+            initrd: String::new(),
+            memory_mb: 256,
+            cpu_cores: 1,
+            ready_timeout: Duration::from_secs(30),
+            cold_start_concurrency: None,
+            guest_transport: GuestTransport::default(),
+            network: false,
+            egress_secrets_file: None,
+            egress_upstream_ca: None,
+            egress_default: Verdict::Deny,
+            allow_private_egress_proxy: false,
+            shields: shields::ShieldOptions::default(),
+            verify_upload_hash: false,
+            tenant_reserved: Vec::new(),
+            capacity,
+            cluster_store: Some("memory:".to_string()),
+            cluster_namespace: "wasm-cp".to_string(),
+            node_id: Some(node_id.to_string()),
+            advertise_api: Some(format!("http://{api_addr}")),
+            advertise_proxy: Some(proxy_addr.to_string()),
+            cluster_token: Some(token.to_string()),
+            node_ttl: Duration::from_secs(60),
+            registration_reconcile_interval: None,
+            no_template: true,
+            require_template: false,
+            prefault: false,
+            no_net_offload: false,
+            fips: false,
+            templates: Vec::new(),
+            guest_kit: None,
+            volume_dir: None,
+            disk_dir: None,
+            machine_dir: None,
+            machine_ports: (20000, 29999),
+            machine_port_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            firmware: None,
+            guest_agent: None,
+            image_dir: None,
+            lit: None,
+            lit_remotes: Vec::new(),
+            git_remotes: Vec::new(),
+            git_credentials: Vec::new(),
+            git_in_sandbox: false,
+            team_git_credentials: Vec::new(),
+            otlp_flags: hv2_cluster::otlp::Flags::default(),
+            otlp: None,
+            allow_private_webhooks: false,
+            allow_private_registries: false,
+            registry_allow: Vec::new(),
+            allow_unconfined_e2fs_tools: false,
+            snapshot_store: Some(snap_store_dir.to_path_buf()),
+            mtls_ca: None,
+            mtls_cert: None,
+            mtls_key: None,
+            identity_issuer: None,
+            trust_domain: "hv2.local".to_string(),
+            identity_key: None,
+            evict_idle_after: None,
+            warm_pool: 0,
+            sized_templates: sized::DEFAULT_LIMIT,
+            sized_template_disk_gb: sized::DEFAULT_DISK_GB,
+            template_sizes: Vec::new(),
+            disk_slot: false,
+            idle_pause_after: None,
+            auto_checkpoint_every: None,
+            idle_standby_after: None,
+        };
+
+        let events = hv2_cluster::events::Dispatcher::new(Arc::clone(&store), false);
+        let state = Arc::new(AppState {
+            shields: shields::NodeShields::open(&opts.shields).expect("shields"),
+            events,
+            checkpoints: parking_lot::Mutex::new(HashMap::new()),
+            authority: None,
+            secret_scopes: None,
+            host_git: HostGit::default(),
+            upstream_roots: Vec::new(),
+            resolver: None,
+            opts,
+            process: Some(proc_cfg),
+            sandboxes: Mutex::new(HashMap::new()),
+            next_cid: Mutex::new(0),
+            local_networks: Arc::new(local_network::Registry::default()),
+            routes: Arc::new(PortMap::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(capacity as usize)),
+            cold_boot_slots: None,
+            templates: parking_lot::RwLock::new(BTreeMap::new()),
+            initrds: parking_lot::RwLock::new(initrds),
+            wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
+            builds: Mutex::new(BTreeMap::new()),
+            sizes: parking_lot::RwLock::new(BTreeMap::new()),
+            sized: sized::SizedTemplates::default(),
+            telemetry: parking_lot::Mutex::new(HashMap::new()),
+            pool: pool::Pool::default(),
+            forwards: forwards::Forwards::default(),
+            snapshots: parking_lot::RwLock::new(BTreeMap::new()),
+            step_builds: parking_lot::Mutex::new(HashMap::new()),
+            uploads: builds::UploadGrants::default(),
+            http: reqwest::Client::new(),
+            metrics: NodeMetrics::default(),
+            node: Some(node_agent),
+            paused: Mutex::new(HashMap::new()),
+            suspend_dir,
+            store: Some(snap_store),
+            identity: None,
+            node_id: node_id.to_string(),
+            transitions: Mutex::new(HashMap::new()),
+        });
+
+        let routes: Arc<dyn sandbox_proxy::SandboxRoutes> = Arc::new(ResumingRoutes {
+            preamble: proxy_preamble_policy(&state.opts),
+            state: Arc::clone(&state),
+        });
+        let (proxy_tx, proxy_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = sandbox_proxy::serve(proxy_addr, routes, proxy_rx).await;
+        });
+
+        let app = Router::new()
+            .route("/sandboxes", post(create_v1).get(list_sandboxes))
+            .route(
+                "/sandboxes/{sandboxID}",
+                get(sandbox_detail).delete(destroy_sandbox),
+            )
+            .route("/sandboxes/{sandboxID}/exec", post(exec))
+            .route("/sandboxes/{sandboxID}/pause", post(pause_route))
+            .route("/sandboxes/{sandboxID}/resume", post(resume_route))
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                require_cluster_token,
+            ))
+            .with_state(Arc::clone(&state));
+        let (api_tx, api_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = api_rx.await;
+                })
+                .await;
+        });
+
+        (state, api_tx, proxy_tx)
+    }
+
+    #[tokio::test]
+    async fn wasm_cluster_control_plane_mixed_routing_failover_and_proxy_autoresume() {
+        let Some((iu, kernel, agent)) = wasm_bins() else {
+            eprintln!(
+                "skipping wasm control-plane E2E: HV2_IU/HV2_WASM_KERNEL/HV2_WASM_AGENTD unset"
+            );
+            return;
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let snap_store_dir = tmp.path().join("shared-store");
+        let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+        let cluster_token = "wasm-cp-cluster-token";
+        let api_key = "wasm-cp-api-key";
+
+        // 1. Two real confined `--backend wasm` nodes sharing `--snapshot-store`
+        //    plus a higher-headroom simulated VM node (`vm-c`, `wasm: false`).
+        let (state_a, stop_a, pstop_a) = spawn_wasm_cluster_node(
+            "wasm-a",
+            4,
+            Arc::clone(&store),
+            &snap_store_dir,
+            cluster_token,
+            &iu,
+            &kernel,
+            &agent,
+            &tmp.path().join("node-a"),
+        )
+        .await;
+        let (state_b, stop_b, pstop_b) = spawn_wasm_cluster_node(
+            "wasm-b",
+            2,
+            Arc::clone(&store),
+            &snap_store_dir,
+            cluster_token,
+            &iu,
+            &kernel,
+            &agent,
+            &tmp.path().join("node-b"),
+        )
+        .await;
+
+        let vm_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let vm_hits_clone = Arc::clone(&vm_hits);
+        let vm_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind vm stub");
+        let vm_addr = vm_listener.local_addr().unwrap();
+        let vm_app =
+            Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
+                let vm_hits = Arc::clone(&vm_hits_clone);
+                async move {
+                    vm_hits.lock().push(format!("{method} {}", uri.path()));
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "sandboxID": "vm-sbx-2cpu", "node": "vm-c" })),
+                    )
+                }
+            });
+        let vm_server = tokio::spawn(async move {
+            let _ = axum::serve(vm_listener, vm_app).await;
+        });
+        let vm_node = hv2_cluster::model::NodeInfo {
+            id: "vm-c".to_string(),
+            api: format!("http://{vm_addr}"),
+            proxy: vm_addr,
+            capacity: 64,
+            running: 0,
+            heartbeat_ms: now_ms(),
+            version: "fixture".to_string(),
+            jwk: None,
+            templates: vec!["base".to_string()],
+            template_metadata: BTreeMap::new(),
+            wasm: false,
+        };
+        store
+            .put_node(&vm_node, Duration::from_secs(60))
+            .await
+            .expect("put vm node");
+
+        // 2. Real `ControlPlane` API + cluster `sandbox_proxy` with `ClusterRoutes`.
+        let cp_proxy_probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("probe cp proxy");
+        let cp_proxy_addr = cp_proxy_probe.local_addr().unwrap();
+        drop(cp_proxy_probe);
+        let cp_routes = Arc::new(
+            ClusterRoutes::new(Arc::clone(&store), Duration::from_millis(50))
+                .with_proxy_token(Some(cluster_token.to_string())),
+        );
+        let (cp_proxy_tx, cp_proxy_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = sandbox_proxy::serve(cp_proxy_addr, cp_routes, cp_proxy_rx).await;
+        });
+
+        let control = ControlPlane::new(
+            Arc::clone(&store),
+            ControlConfig {
+                api_key: Some(api_key.to_string()),
+                api_keys: Vec::new(),
+                access_audit: None,
+                cluster_token: Some(cluster_token.to_string()),
+                proxy_port: cp_proxy_addr.port(),
+                create_timeout: Duration::from_secs(30),
+                identity_issuer: None,
+            },
+        );
+        let cp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind cp");
+        let cp_base = format!("http://{}", cp_listener.local_addr().unwrap());
+        let (cp_tx, cp_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(cp_listener, hv2_cluster::control::router(control))
+                .with_graceful_shutdown(async {
+                    let _ = cp_rx.await;
+                })
+                .await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 3. Multi-vCPU request routes to `vm-c` despite wasm nodes being alive.
+        let multi: Value = client
+            .post(format!("{cp_base}/sandboxes"))
+            .header("x-api-key", api_key)
+            .json(&json!({ "templateID": "base", "cpuCount": 2 }))
+            .send()
+            .await
+            .expect("multi cpu create")
+            .json()
+            .await
+            .expect("multi cpu json");
+        assert_eq!(multi["node"], "vm-c", "{multi}");
+        vm_hits.lock().clear();
+
+        // 4. Create real wasm sandbox via `ControlPlane` (`wasm-only` -> lands on `wasm-a`
+        //    which has capacity 4 > `wasm-b`'s capacity 2).
+        let created_resp = client
+            .post(format!("{cp_base}/sandboxes"))
+            .header("x-api-key", api_key)
+            .json(&json!({
+                "templateID": "wasm-only",
+                "timeout": 300,
+                "autoResume": { "enabled": true },
+            }))
+            .send()
+            .await
+            .expect("create wasm via cp");
+        assert_eq!(created_resp.status().as_u16(), 201);
+        let created: Value = created_resp.json().await.expect("created json");
+        let sbx_id = created["sandboxID"]
+            .as_str()
+            .expect("sandboxID")
+            .to_string();
+
+        let rec = store
+            .sandbox(&sbx_id)
+            .await
+            .expect("store sandbox")
+            .expect("record exists");
+        assert!(
+            rec.wasm,
+            "wasm sandbox must advertise wasm=true in cluster store"
+        );
+        assert_eq!(rec.node_id, "wasm-a");
+
+        let exec_cp = |cmd: &str| {
+            let req = client
+                .post(format!("{cp_base}/sandboxes/{sbx_id}/exec"))
+                .header("x-api-key", api_key)
+                .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+            async move {
+                let v: Value = req.send().await.expect("exec").json().await.expect("json");
+                assert_eq!(v["exit_code"].as_i64(), Some(0), "{v}");
+                v["stdout"].as_str().unwrap_or_default().trim().to_string()
+            }
+        };
+        assert_eq!(
+            exec_cp("echo cluster-failover-ok > /tmp/cp.txt && echo ok").await,
+            "ok"
+        );
+
+        // Start a persistent HTTP responder on port 8080 inside the wasm guest.
+        assert_eq!(
+            exec_cp(
+                "setsid sh -c 'while true; do printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 16\\r\\nConnection: close\\r\\n\\r\\nwasm-cp-proxy-ok\" | nc -l -p 8080; done' </dev/null >/dev/null 2>&1 & echo ok"
+            )
+            .await,
+            "ok"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // 5. Pause into shared store and simulate `wasm-a` leaving the cluster.
+        //    `vm-c` still has 64 free slots vs `wasm-b`'s 2, yet `ControlPlane` MUST
+        //    resume strictly on `wasm-b` and never touch `vm-c`!
+        let pause = client
+            .post(format!("{cp_base}/sandboxes/{sbx_id}/pause"))
+            .header("x-api-key", api_key)
+            .send()
+            .await
+            .expect("pause");
+        assert_eq!(pause.status().as_u16(), 204);
+        store.remove_node("wasm-a").await.expect("remove wasm-a");
+
+        let resume = client
+            .post(format!("{cp_base}/sandboxes/{sbx_id}/resume"))
+            .header("x-api-key", api_key)
+            .send()
+            .await
+            .expect("resume via cp");
+        assert_eq!(resume.status().as_u16(), 201);
+        assert!(
+            vm_hits.lock().is_empty(),
+            "VM node must never receive wasm resume: {:?}",
+            vm_hits.lock()
+        );
+        let rec_b = store.sandbox(&sbx_id).await.unwrap().unwrap();
+        assert_eq!(rec_b.node_id, "wasm-b");
+        assert_eq!(exec_cp("cat /tmp/cp.txt").await, "cluster-failover-ok");
+
+        // 6. Pause again on `wasm-b`, remove `wasm-b` and rejoin `wasm-a`, then hit
+        //    the CLUSTER sandbox proxy -> `ProxyResolver` routes strictly to `wasm-a`
+        //    (never `vm-c`), transparently auto-resumes the wasm sandbox, and serves
+        //    port 8080!
+        let pause2 = client
+            .post(format!("{cp_base}/sandboxes/{sbx_id}/pause"))
+            .header("x-api-key", api_key)
+            .send()
+            .await
+            .expect("pause 2");
+        assert_eq!(pause2.status().as_u16(), 204);
+        store.remove_node("wasm-b").await.expect("remove wasm-b");
+        state_a
+            .node
+            .as_ref()
+            .unwrap()
+            .announce(0)
+            .await
+            .expect("rejoin wasm-a");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let proxied = client
+            .get(format!("http://{cp_proxy_addr}/"))
+            .header("Host", format!("8080-{sbx_id}.local"))
+            .send()
+            .await
+            .expect("cluster proxy autoResume");
+        assert_eq!(proxied.status().as_u16(), 200);
+        assert_eq!(proxied.text().await.expect("body"), "wasm-cp-proxy-ok");
+        assert!(
+            vm_hits.lock().is_empty(),
+            "VM node must never receive wasm proxy autoResume: {:?}",
+            vm_hits.lock()
+        );
+        let rec_a = store.sandbox(&sbx_id).await.unwrap().unwrap();
+        assert_eq!(rec_a.node_id, "wasm-a");
+        assert!(!rec_a.paused);
+
+        let _ = client
+            .delete(format!("{cp_base}/sandboxes/{sbx_id}"))
+            .header("x-api-key", api_key)
+            .send()
+            .await;
+        let _ = (state_a, state_b);
+        vm_server.abort();
+        let _ = cp_tx.send(());
+        let _ = cp_proxy_tx.send(());
+        let _ = stop_a.send(());
+        let _ = pstop_a.send(());
+        let _ = stop_b.send(());
+        let _ = pstop_b.send(());
     }
 }

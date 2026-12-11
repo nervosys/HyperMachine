@@ -788,6 +788,7 @@ mod tests {
             paused,
             portable: false,
             volume_mounts: Vec::new(),
+            wasm: false,
         }
     }
 

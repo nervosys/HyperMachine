@@ -106,6 +106,7 @@ async fn world() -> World {
                     ("blue-private".to_owned(), snapshot("blue")),
                 ]
                 .into(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )

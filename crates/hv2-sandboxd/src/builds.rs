@@ -329,13 +329,12 @@ fn upload_path(state: &AppState, scope: &str, hash: &str) -> Option<std::path::P
         && hash
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    let dir = if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(state)) {
-        proc_cfg.root_dir.join("uploads")
-    } else {
-        match &state.store {
-            Some(store) => store.dir.join("uploads"),
+    let dir = match &state.store {
+        Some(store) => store.dir.join("uploads"),
+        None => match state.process.as_ref().filter(|_| crate::is_wasm(state)) {
+            Some(proc_cfg) => proc_cfg.root_dir.join("uploads"),
             None => state.suspend_dir.join("uploads"),
-        }
+        },
     };
     valid.then(|| dir.join(stored_name(scope, hash)))
 }

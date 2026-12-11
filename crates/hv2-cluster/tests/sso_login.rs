@@ -698,6 +698,7 @@ async fn a_guest_url_tells_the_guest_who_signed_in_and_never_shows_it_the_pass()
                 jwk: None,
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
+                wasm: false,
             },
             Duration::from_secs(60),
         )

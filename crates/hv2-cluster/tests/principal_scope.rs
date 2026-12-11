@@ -164,6 +164,7 @@ fn node(name: &str, address: std::net::SocketAddr) -> NodeInfo {
         jwk: None,
         templates: vec!["base".into()],
         template_metadata: Default::default(),
+        wasm: false,
     }
 }
 

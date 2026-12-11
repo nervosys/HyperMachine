@@ -12,6 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Milliseconds since the Unix epoch, now.
 #[must_use]
 pub fn now_ms() -> u64 {
@@ -69,6 +73,10 @@ pub struct NodeInfo {
     /// Preparation state and resources, absent on older node heartbeats.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub template_metadata: BTreeMap<String, TemplateInfo>,
+    /// Whether this node runs the software-isolated `--backend wasm` backend
+    /// (`unkernel.wasm`, 1 vCPU, `.iusnap` snapshots) rather than microVMs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wasm: bool,
 }
 
 impl NodeInfo {
@@ -146,6 +154,9 @@ pub struct SandboxRecord {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub volume_mounts: Vec<VolumeMount>,
+    /// Whether this sandbox runs on `--backend wasm` (`.iusnap` snapshots).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wasm: bool,
 }
 
 /// The ID of the volume named `name`: derived, not drawn, so a control
@@ -454,6 +465,7 @@ mod tests {
             paused: false,
             portable: false,
             volume_mounts: Vec::new(),
+            wasm: false,
         }
     }
 
@@ -532,5 +544,45 @@ mod tests {
         ));
         assert!(!metadata_matches(&r, &parse_metadata_query("team=blue")));
         assert!(metadata_matches(&r, &parse_metadata_query("")));
+    }
+
+    #[test]
+    fn wasm_flag_is_omitted_when_false_and_defaults_false_for_legacy_records() {
+        let mut r = record();
+        let encoded = serde_json::to_value(&r).unwrap();
+        assert!(encoded.get("wasm").is_none());
+        let decoded: SandboxRecord = serde_json::from_value(encoded).unwrap();
+        assert!(!decoded.wasm);
+
+        r.wasm = true;
+        let encoded_wasm = serde_json::to_value(&r).unwrap();
+        assert_eq!(encoded_wasm["wasm"], json!(true));
+        let decoded_wasm: SandboxRecord = serde_json::from_value(encoded_wasm).unwrap();
+        assert!(decoded_wasm.wasm);
+
+        let node = NodeInfo {
+            id: "node-w".into(),
+            api: "http://127.0.0.1:3980".into(),
+            proxy: "127.0.0.1:3981".parse().unwrap(),
+            capacity: 4,
+            running: 0,
+            heartbeat_ms: 0,
+            version: "1.0.0".into(),
+            jwk: None,
+            templates: vec!["base".into()],
+            template_metadata: BTreeMap::new(),
+            wasm: false,
+        };
+        let encoded_node = serde_json::to_value(&node).unwrap();
+        assert!(encoded_node.get("wasm").is_none());
+        let decoded_node: NodeInfo = serde_json::from_value(encoded_node).unwrap();
+        assert!(!decoded_node.wasm);
+
+        let mut wasm_node = node;
+        wasm_node.wasm = true;
+        let encoded_wasm_node = serde_json::to_value(&wasm_node).unwrap();
+        assert_eq!(encoded_wasm_node["wasm"], json!(true));
+        let decoded_wasm_node: NodeInfo = serde_json::from_value(encoded_wasm_node).unwrap();
+        assert!(decoded_wasm_node.wasm);
     }
 }

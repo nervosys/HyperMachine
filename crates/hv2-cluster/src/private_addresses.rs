@@ -196,6 +196,7 @@ mod tests {
             paused: false,
             portable: false,
             volume_mounts: vec![],
+            wasm: false,
         }
     }
     fn snapshot() -> PrivateRouteSnapshot {
