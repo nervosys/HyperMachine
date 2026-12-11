@@ -3426,6 +3426,15 @@ impl HyperMachineOntology {
                      `--cluster-token` (503 otherwise). Naming the sandbox with \
                      `metadata[\"hm.name\"]` reserves the name first and then tries one node \
                      only; a name that is taken (or that a legacy sandbox carries) is 409. \
+                     When no node has room the create is 503 at once, unless the control plane \
+                     runs with `--admission-wait SECS`: then it waits in this control plane's \
+                     first-in-first-out line, the oldest waiting create trying the nodes first, \
+                     for up to that long. Out of time, it is 503 with a `queueTicket` (also the \
+                     `x-hm-queue-ticket` header) and its `queuePosition`; sending that header \
+                     back keeps its place, ahead of later arrivals, for the ticket's lifetime \
+                     (60 seconds by default). A full line is 503 at once with no ticket. The line \
+                     is per control-plane replica, and strict: its front waits even when a \
+                     younger create could land elsewhere. \
                      `POST {path}` has a default lifetime of {default_timeout} seconds.{rewritten} \
                      Not idempotent: each call boots a new sandbox.",
                     if v2 { "_v2" } else { "" }
@@ -3487,7 +3496,9 @@ impl HyperMachineOntology {
                 responses.push(json_error(
                     503,
                     "no node has room, every node refused, the name inventory or reservation is \
-                     unavailable, or owner attribution is requested without a `--cluster-token`",
+                     unavailable, or owner attribution is requested without a `--cluster-token`; \
+                     with `--admission-wait`, a create that waited its limit (carrying \
+                     `queueTicket` and `queuePosition`) or found the admission queue full",
                 ));
             }
             responses.extend(Self::sandbox_access_responses(node, false));
