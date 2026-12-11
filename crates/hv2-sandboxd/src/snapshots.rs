@@ -101,12 +101,22 @@ pub(crate) struct SnapshotRequest {
     name: Option<String>,
 }
 
-/// The shared snapshot store when this node's snapshots belong in it. A wasm
-/// machine's memory image is `iu`'s own format rather than a microVM's layered
-/// snapshot, so wasm snapshots stay local under `--process-dir` even when
-/// `--snapshot-store` is set.
+/// The shared snapshot store when this node's snapshots belong in it.
+/// VM snapshots live under `<store>/snapshots/` and wasm `.iusnap` snapshots
+/// live under `<store>/wasm-snapshots/` so mixed clusters never confuse formats.
 fn portable_store(state: &AppState) -> Option<&crate::SnapshotStore> {
-    state.store.as_ref().filter(|_| !crate::is_wasm(state))
+    state
+        .store
+        .as_ref()
+        .filter(|_| state.process.is_none() || crate::is_wasm(state))
+}
+
+fn snapshots_dir(state: &AppState, store: &crate::SnapshotStore) -> std::path::PathBuf {
+    store.dir.join(if crate::is_wasm(state) {
+        "wasm-snapshots"
+    } else {
+        "snapshots"
+    })
 }
 
 /// `POST /sandboxes/{id}/snapshots`: checkpoint a running sandbox, in
@@ -236,16 +246,20 @@ pub(crate) async fn create(
 }
 
 /// Where a new snapshot named `name` is written: in the store, when there
-/// is one, for every node to restore from; or under `--process-dir/snapshots/`
-/// (owner-only) for `--backend wasm`.
+/// is one, for every node of the same backend to restore from (`snapshots/`
+/// for microVMs, `wasm-snapshots/` for `--backend wasm`); or locally when no
+/// store is configured.
 pub(crate) fn new_file(state: &AppState, name: &str) -> Result<std::path::PathBuf, String> {
     if let Some(proc_cfg) = state.process.as_ref().filter(|_| crate::is_wasm(state)) {
-        let dir = proc_cfg.root_dir.join("snapshots");
+        let dir = match portable_store(state) {
+            Some(store) => snapshots_dir(state, store),
+            None => proc_cfg.root_dir.join("snapshots"),
+        };
         crate::process_backend::make_owner_only_dir(&dir)?;
         return Ok(dir.join(format!("{name}-{}.iusnap", uuid::Uuid::new_v4().simple())));
     }
     let dir = match portable_store(state) {
-        Some(store) => store.dir.join("snapshots"),
+        Some(store) => snapshots_dir(state, store),
         None => state.suspend_dir.join("snapshots"),
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -390,7 +404,7 @@ fn shareable(
 /// tell the cluster.
 async fn shared_changed(state: &AppState, name: &str, snapshot: &Snapshot) -> Result<(), String> {
     if let Some(store) = portable_store(state) {
-        publish(&store.dir.join("snapshots"), name, &record_of(snapshot))?;
+        publish(&snapshots_dir(state, store), name, &record_of(snapshot))?;
     }
     announce(state).await;
     Ok(())
@@ -569,7 +583,7 @@ pub(crate) async fn delete(
         };
     };
     if let Some(store) = portable_store(&state) {
-        let _ = std::fs::remove_file(store.dir.join("snapshots").join(format!("{name}.json")));
+        let _ = std::fs::remove_file(snapshots_dir(&state, store).join(format!("{name}.json")));
     }
     forget_file(&state, &removed);
     announce(&state).await;
@@ -596,7 +610,7 @@ pub(crate) fn lookup(state: &AppState, name: &str) -> Option<Arc<Snapshot>> {
     if let Some(found) = state.snapshots.read().get(name) {
         return Some(Arc::clone(found));
     }
-    let dir = portable_store(state)?.dir.join("snapshots");
+    let dir = snapshots_dir(state, portable_store(state)?);
     let record: Record = std::fs::read(dir.join(format!("{name}.json")))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())?;
@@ -626,7 +640,7 @@ pub(crate) async fn follow_store(state: Arc<AppState>) {
     let Some(store) = portable_store(&state) else {
         return;
     };
-    let dir = store.dir.join("snapshots");
+    let dir = snapshots_dir(&state, store);
     loop {
         // One taken here since the scan began is not in it, and not deleted.
         let scanned_at = now_ms();

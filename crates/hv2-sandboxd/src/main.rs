@@ -4047,6 +4047,10 @@ struct PausedMeta {
     /// It keeps no history, which the node that resumes it keeps to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     history_off: bool,
+    /// Saved by `--backend wasm` (an `iu` `.iusnap` memory image rather than a
+    /// microVM `.snap` delta). Missing on older records, which are VM snapshots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wasm: bool,
 }
 
 /// A directory every node of a cluster mounts at the same path, holding
@@ -4093,8 +4097,9 @@ impl SnapshotStore {
         self.dir.join("paused")
     }
 
-    fn snapshot(&self, sandbox_id: &str) -> std::path::PathBuf {
-        self.paused_dir().join(format!("{sandbox_id}.snap"))
+    fn snapshot_for(&self, sandbox_id: &str, wasm: bool) -> std::path::PathBuf {
+        let ext = if wasm { "iusnap" } else { "snap" };
+        self.paused_dir().join(format!("{sandbox_id}.{ext}"))
     }
 
     fn meta(&self, sandbox_id: &str) -> std::path::PathBuf {
@@ -4154,9 +4159,9 @@ impl SnapshotStore {
     }
 
     /// Forget a claimed sandbox: resumed, or deleted.
-    fn finish(&self, sandbox_id: &str, claimed: &std::path::Path) {
+    fn finish_for(&self, sandbox_id: &str, claimed: &std::path::Path, wasm: bool) {
         let _ = std::fs::remove_file(claimed);
-        let _ = std::fs::remove_file(self.snapshot(sandbox_id));
+        let _ = std::fs::remove_file(self.snapshot_for(sandbox_id, wasm));
     }
 }
 
@@ -4263,8 +4268,21 @@ async fn pause_sandbox(
                 .await;
         }
         // A wasm machine's files are in its memory: saved, or it is not
-        // paused.
-        match process_backend::save_wasm_machine(proc_cfg, sandbox_id, &live.vm).await {
+        // paused. With a shared snapshot store (and no node-local disk), write
+        // directly to `<store>/paused/<id>.iusnap` so any `--backend wasm`
+        // node sharing the store can resume it.
+        let portable_target = state
+            .store
+            .as_ref()
+            .filter(|_| !disks::holds_one(sandbox_id))
+            .map(|store| store.snapshot_for(sandbox_id, true));
+        let saved = match portable_target {
+            Some(target) => process_backend::save_wasm_and_stop(&live.vm, &target)
+                .await
+                .map(|written| (target, written)),
+            None => process_backend::save_wasm_machine(proc_cfg, sandbox_id, &live.vm).await,
+        };
+        match saved {
             Ok((image, written)) => {
                 tracing::info!("paused wasm machine {sandbox_id}: {written}");
                 image
@@ -4356,11 +4374,12 @@ async fn pause_sandbox(
     // In a shared store, described there too -- after the snapshot, so a
     // node that finds the description finds a whole snapshot beside it.
     // Not with a disk, and not for a process sandbox (whose overlayfs upperdir
-    // lives on this node).
+    // lives on this node). Wasm `.iusnap` images are self-contained and
+    // portable across `--backend wasm` nodes sharing the store.
     if let Some(store) = state
         .store
         .as_ref()
-        .filter(|_| state.process.is_none() && !disks::holds_one(sandbox_id))
+        .filter(|_| (state.process.is_none() || is_wasm(state)) && !disks::holds_one(sandbox_id))
     {
         record.portable = true;
         let meta = PausedMeta {
@@ -4370,6 +4389,7 @@ async fn pause_sandbox(
             network: live.network_request.clone(),
             history: history::export(sandbox_id),
             history_off: history::is_off(sandbox_id),
+            wasm: is_wasm(state),
         };
         if let Err(e) = store.put(sandbox_id, &meta) {
             tracing::warn!("{e}; {sandbox_id} can resume only on this node");
@@ -4431,7 +4451,8 @@ async fn resume_sandbox(
     // of a sandbox it paused may be stale, if another node has resumed it
     // since. Claimed first, then taken from the note or the description.
     let mut claim = None;
-    // Paused here and kept here -- a process or wasm sandbox, one with a
+    let mut claim_wasm = false;
+    // Paused here and kept here -- a process sandbox, a sandbox with a
     // disk, or one whose description could not be written -- has no
     // description in the store to claim: it resumes from this node's note.
     let kept_here = state
@@ -4448,7 +4469,20 @@ async fn resume_sandbox(
                     format!("paused {sandbox_id} was resumed or deleted elsewhere"),
                 ));
             };
+            if meta.wasm != is_wasm(state) {
+                store.release(sandbox_id, &claimed);
+                let saved_by = if meta.wasm { "wasm" } else { "vm" };
+                let this_node = if is_wasm(state) { "wasm" } else { "vm" };
+                return Err((
+                    StatusCode::CONFLICT,
+                    format!(
+                        "paused {sandbox_id} was saved by --backend {saved_by} and cannot resume \
+                         on --backend {this_node}"
+                    ),
+                ));
+            }
             claim = Some(claimed);
+            claim_wasm = meta.wasm;
             match state.paused.lock().remove(sandbox_id) {
                 Some(paused) => paused,
                 None => {
@@ -4459,7 +4493,7 @@ async fn resume_sandbox(
                     }
                     history::import(sandbox_id, meta.history);
                     PausedSandbox {
-                        snapshot: store.snapshot(sandbox_id),
+                        snapshot: store.snapshot_for(sandbox_id, meta.wasm),
                         descriptor: meta.descriptor,
                         record: meta.record,
                         lifecycle: meta.lifecycle,
@@ -4638,7 +4672,7 @@ async fn resume_sandbox(
         }
     };
     match (&state.store, &claim) {
-        (Some(store), Some(claimed)) => store.finish(sandbox_id, claimed),
+        (Some(store), Some(claimed)) => store.finish_for(sandbox_id, claimed, claim_wasm),
         // A restored wasm machine maps its image; the mapping outlives the
         // name.
         _ if state.process.is_none() || is_wasm(state) => {
@@ -5660,7 +5694,7 @@ impl sandbox_proxy::SandboxRoutes for ResumingRoutes {
                 .store
                 .as_ref()
                 .and_then(|store| store.peek(sandbox))
-                .is_some_and(|meta| meta.lifecycle.auto_resume)
+                .is_some_and(|meta| meta.lifecycle.auto_resume && meta.wasm == is_wasm(&self.state))
         });
         if !wakes {
             tracing::debug!("proxy: {sandbox} is neither running nor paused to wake");
@@ -7803,8 +7837,8 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
         let paused = state.paused.lock().remove(sandbox_id);
         let claimed = match &state.store {
             Some(store) => match store.claim(sandbox_id, &state.node_id) {
-                Some((claimed, _)) => {
-                    store.finish(sandbox_id, &claimed);
+                Some((claimed, meta)) => {
+                    store.finish_for(sandbox_id, &claimed, meta.wasm);
                     true
                 }
                 None => false,
@@ -7816,6 +7850,9 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
         if let Some(paused) = &paused {
             if let Some(proc_cfg) = &state.process {
                 process_backend::cleanup_sandbox(proc_cfg, sandbox_id);
+                if is_wasm(state) && !paused.record.portable {
+                    let _ = std::fs::remove_file(&paused.snapshot);
+                }
             } else if state.store.is_none() {
                 let _ = std::fs::remove_file(&paused.snapshot);
             }
@@ -7823,9 +7860,11 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
         // With a store, only a claim makes it this node's to delete: a note
         // of a sandbox this node paused, claimed since by another that has
         // resumed it, is not a sandbox here -- and its record, which now
-        // names the other node, is not this node's to remove.
+        // names the other node, is not this node's to remove. Locally kept
+        // non-portable paused sandboxes (e.g. holding a disk) belong to this
+        // node alone.
         let ours = if state.store.is_some() {
-            claimed
+            claimed || paused.as_ref().is_some_and(|p| !p.record.portable)
         } else {
             paused.is_some()
         };
@@ -8493,6 +8532,7 @@ async fn main() -> std::process::ExitCode {
         for size in state.opts.template_sizes.clone() {
             sized::want(&state, "base", size);
         }
+        tokio::spawn(snapshots::follow_store(Arc::clone(&state)));
         tokio::spawn(machines::supervise(Arc::clone(&state)));
         tokio::spawn(pool::keep_full(Arc::clone(&state)));
     }
@@ -8985,7 +9025,9 @@ async fn main() -> std::process::ExitCode {
     // draining a node loses no sandbox. Without one, everything ends --
     // paused ones too, whose snapshots are layered over a template this
     // process is about to delete.
-    if state.process.is_none() && state.store.is_some() && !state.templates.read().is_empty() {
+    if state.store.is_some()
+        && ((state.process.is_none() && !state.templates.read().is_empty()) || is_wasm(&state))
+    {
         let running: Vec<String> = state.sandboxes.lock().keys().cloned().collect();
         for id in running {
             match pause_sandbox(&state, &id, false).await {
@@ -8994,7 +9036,8 @@ async fn main() -> std::process::ExitCode {
             }
         }
     }
-    let ids: Vec<String> = if state.process.is_none() && state.store.is_some() {
+    let ids: Vec<String> = if state.store.is_some() && (state.process.is_none() || is_wasm(&state))
+    {
         state.sandboxes.lock().keys().cloned().collect()
     } else {
         state
@@ -9662,6 +9705,75 @@ mod adoption_claim_tests {
             std::fs::read(store.meta("sbx-adoption")).unwrap(),
             b"preserved-description"
         );
+    }
+
+    #[test]
+    fn paused_meta_wasm_flag_defaults_false_and_store_uses_matching_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::open(dir.path()).unwrap();
+
+        let descriptor = SandboxResponse {
+            template_id: "base".into(),
+            sandbox_id: "sbx-wasm1".into(),
+            client_id: "sbx-wasm1".into(),
+            envd_version: ENVD_VERSION.into(),
+            process_port: 49983,
+            envd_host: "49983-sbx-wasm1".into(),
+            proxy_port: 8080,
+            envd_access_token: "tok".into(),
+        };
+        let record = SandboxRecord {
+            owner_id: None,
+            team_id: None,
+            sandbox_id: "sbx-wasm1".into(),
+            node_id: "node-a".into(),
+            template_id: "base".into(),
+            started_at_ms: 1,
+            end_at_ms: 2,
+            cpu_count: 1,
+            memory_mb: 256,
+            metadata: BTreeMap::new(),
+            envd_version: ENVD_VERSION.into(),
+            descriptor: serde_json::json!({}),
+            paused: true,
+            portable: true,
+            volume_mounts: Vec::new(),
+        };
+
+        // VM metadata omits `"wasm"` and defaults to `wasm = false` on older records.
+        let vm_meta = PausedMeta {
+            descriptor: descriptor.clone(),
+            record: record.clone(),
+            lifecycle: Lifecycle::default(),
+            network: None,
+            history: Vec::new(),
+            history_off: false,
+            wasm: false,
+        };
+        let vm_json = serde_json::to_string(&vm_meta).unwrap();
+        assert!(!vm_json.contains("\"wasm\""), "{vm_json}");
+        let vm_back: PausedMeta = serde_json::from_str(&vm_json).unwrap();
+        assert!(!vm_back.wasm);
+
+        // Wasm metadata serializes `"wasm":true` and uses `.iusnap` in `paused/`.
+        let wasm_meta = PausedMeta {
+            wasm: true,
+            ..vm_meta
+        };
+        let wasm_json = serde_json::to_string(&wasm_meta).unwrap();
+        assert!(wasm_json.contains("\"wasm\":true"), "{wasm_json}");
+        store.put("sbx-wasm1", &wasm_meta).unwrap();
+        let snap_path = store.snapshot_for("sbx-wasm1", true);
+        assert!(snap_path.ends_with("sbx-wasm1.iusnap"));
+        assert!(store
+            .snapshot_for("sbx-wasm1", false)
+            .ends_with("sbx-wasm1.snap"));
+        std::fs::write(&snap_path, b"iusnap-bytes").unwrap();
+        let (claimed, loaded) = store.claim("sbx-wasm1", "node-b").expect("claim");
+        assert!(loaded.wasm);
+        store.finish_for("sbx-wasm1", &claimed, loaded.wasm);
+        assert!(!claimed.exists());
+        assert!(!snap_path.exists());
     }
 }
 
