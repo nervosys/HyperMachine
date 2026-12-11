@@ -5443,11 +5443,14 @@ impl HyperMachineOntology {
                     runs with scrubbed environment, `no_new_privs`, `dumpable=0`, `core=0`, \
                     read-only precompiled `.cwasm` cache, per-sandbox snapshot staging, and \
                     (when supported by the Linux kernel; required with \
-                    `--require-wasm-confinement`) Landlock filesystem, TCP-deny (ABI >= 4), \
-                    and signal/abstract-Unix scope (ABI >= 6) confinement — but UDP/non-TCP \
-                    sockets remain outside Landlock and Wasmtime/Cranelift is software \
-                    isolation, weaker than hardware virtualization. `--disk-slot`, \
-                    multi-vCPU requests, and firmware disk `image` machines are refused."
+                    `--require-wasm-confinement`) seccomp-bpf (`AF_UNIX`-only sockets closing \
+                    direct host TCP/UDP/ICMP/raw/netlink plus denying `io_uring`, `ptrace`, \
+                    `bpf`, `mount`, `unshare`, `keyctl`, and foreign-arch ABIs on \
+                    `x86_64`/`aarch64`) plus Landlock filesystem, TCP-deny (ABI >= 4), and \
+                    signal/abstract-Unix scope (ABI >= 6) confinement — still software \
+                    isolation plus same-uid host confinement, weaker than hardware \
+                    virtualization. `--disk-slot`, multi-vCPU requests, and firmware disk \
+                    `image` machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",

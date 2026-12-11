@@ -97,10 +97,10 @@ pub(crate) fn init_wasm(
     require_confinement: bool,
 ) -> Result<ProcessConfig, String> {
     let confinement = hv2_agent::wasm_jail::probe();
-    if require_confinement && confinement.landlock_abi.is_none() {
+    if require_confinement && (confinement.landlock_abi.is_none() || !confinement.seccomp) {
         return Err(
-            "--require-wasm-confinement: Landlock is not available on this kernel (requires \
-             Linux 5.13+ with landlock enabled)"
+            "--require-wasm-confinement: Landlock (Linux 5.13+) and seccomp-bpf (x86_64/aarch64) \
+             are required on this host"
                 .to_string(),
         );
     }
@@ -133,10 +133,10 @@ pub(crate) fn init_wasm(
     make_owner_only_dir(&cache_dir)?;
     let run_root = run_root_for(&root_dir, hv2_agent::wasm_guest::CONTROL_NAME)?;
     let confinement_summary = confinement.summary();
-    if confinement.landlock_abi.is_none() {
+    if confinement.landlock_abi.is_none() || !confinement.seccomp {
         tracing::warn!(
             "--backend wasm: {confinement_summary}; pass --require-wasm-confinement to refuse \
-             startup without Landlock"
+             startup without full Landlock + seccomp confinement"
         );
     }
     Ok(ProcessConfig {
