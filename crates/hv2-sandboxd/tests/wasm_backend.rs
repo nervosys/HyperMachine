@@ -5469,6 +5469,928 @@ echo ready
     let _ = child.wait();
 }
 
+/// Find an owned non-loopback host IPv4 address for local upstream fixtures
+/// reachable through the egress gateway via `--tenant-reserved-cidr`.
+fn owned_host_ipv4() -> Option<std::net::Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("198.51.100.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Signed ML-DSA-87 gateway + in-guest seccomp user-notify syscall shields on
+/// `--backend wasm` under `--require-wasm-confinement`:
+/// - Loads a signed shield scoped to a running wasm sandbox with both a
+///   network CIDR rule and a guest `unshare` syscall rule.
+/// - Verifies `GET /shields` reports `syscallGuests[id].status == "applied"`.
+/// - Monitor mode: both `unshare -u true` and HTTP egress succeed while
+///   `GET /shields/hits` records monitored (`enforced: false`) hits.
+/// - Enforce mode (signed directive): both `unshare -u true` and HTTP egress
+///   are refused live with zero sandbox restart (`enforced: true` in hits),
+///   while regular `/exec` keeps working.
+/// - Remove (signed directive): both `unshare -u true` and HTTP egress succeed
+///   again.
+#[tokio::test]
+async fn wasm_gateway_and_guest_syscall_shields_monitor_enforce_and_remove() {
+    use hv2_shield::sign::{Action, Directive, KeyringEntry, SignedDirective, SignedShield};
+    use hv2_shield::{now_secs, to_hex, KeyringFile, SigningKey};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let Some(host_ip) = owned_host_ipv4() else {
+        eprintln!("skipping wasm shield test: no owned non-loopback host IPv4");
+        return;
+    };
+
+    // Plain HTTP fixture listening on the owned host IPv4.
+    let http_listener = tokio::net::TcpListener::bind((host_ip, 0))
+        .await
+        .expect("bind http fixture");
+    let http_port = http_listener.local_addr().unwrap().port();
+    let http_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = http_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nshield-ok")
+                    .await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let scratch = Scratch::new("shields");
+    let shield_dir = scratch.base.join("shields");
+    std::fs::create_dir_all(&shield_dir).expect("shield_dir");
+    std::fs::set_permissions(&shield_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod shield_dir");
+
+    let operator = SigningKey::generate().expect("generate ML-DSA-87 key");
+    let keyring = KeyringFile {
+        keys: vec![KeyringEntry {
+            public_key: operator.public_key().to_hex(),
+            label: "wasm-test-operator".to_string(),
+        }],
+        ..Default::default()
+    };
+    hv2_shield::dir::write_private(
+        &shield_dir.join(hv2_shield::dir::KEYRING),
+        serde_json::to_string(&keyring).unwrap().as_bytes(),
+    )
+    .expect("write keyring");
+
+    let cidr = format!("{host_ip}/32");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--memory-mb",
+            "256",
+            "--require-wasm-confinement",
+            "--tenant-reserved-cidr",
+            &cidr,
+            "--shield-dir",
+            shield_dir.to_str().expect("shield_dir"),
+            "--shield-guests",
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({exited}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let exec_raw = |id: &str, cmd: &str| {
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        async move {
+            let resp = req.send().await.expect("exec");
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.json::<Value>().await.expect("exec json")
+        }
+    };
+
+    // Create a wasm sandbox allowed to reach the local HTTP fixture.
+    let created: Value = client
+        .post(format!("{base}/sandboxes"))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 180,
+            "network": { "allowOut": [cidr] },
+        }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    // Baseline before shield: both `unshare` and HTTP egress work.
+    let base_unshare = exec_raw(&id, "unshare -u true").await;
+    assert_eq!(
+        base_unshare["exit_code"].as_i64(),
+        Some(0),
+        "{base_unshare}"
+    );
+    let fetch_cmd = format!("wget -T 5 -qO- http://{host_ip}:{http_port}/");
+    let base_http = exec_raw(&id, &fetch_cmd).await;
+    assert_eq!(base_http["exit_code"].as_i64(), Some(0), "{base_http}");
+    assert_eq!(base_http["stdout"].as_str(), Some("shield-ok"));
+
+    // Load a signed shield (starts in monitor mode) covering both the HTTP
+    // fixture CIDR and guest `unshare`.
+    let spec_json = serde_json::to_string(&json!({
+        "name": "wasm-shield-check",
+        "description": "monitor and enforce network + guest syscall on wasm",
+        "scope": { "kind": "sandboxes", "ids": [&id] },
+        "network": [{ "cidr": format!("{host_ip}/32") }],
+        "syscalls": [{ "syscall": "unshare", "action": { "kind": "errno", "errno": 1 } }],
+        "expiresAt": now_secs() + 3600,
+    }))
+    .expect("spec json");
+    let signed_shield = SignedShield::sign(&spec_json, &operator).expect("sign shield");
+    let digest = to_hex(&signed_shield.digest());
+    let load_resp = client
+        .post(format!("{base}/shields"))
+        .json(&signed_shield)
+        .send()
+        .await
+        .expect("load shield");
+    let load_status = load_resp.status().as_u16();
+    let load_body = load_resp.text().await.unwrap_or_default();
+    assert!(
+        load_status == 200 || load_status == 201,
+        "load shield ({load_status}): {load_body}\n{}",
+        log()
+    );
+
+    // Wait for `guest_shields` sweep to apply the syscall rule inside `unkernel.wasm`.
+    let apply_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let shields: Value = client
+            .get(format!("{base}/shields"))
+            .send()
+            .await
+            .expect("GET /shields")
+            .json()
+            .await
+            .expect("shields json");
+        if shields["syscallGuests"][&id]["status"].as_str() == Some("applied") {
+            break;
+        }
+        assert!(
+            Instant::now() < apply_deadline,
+            "guest syscall shield was not applied inside wasm guest:\n{shields}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Monitor mode: both succeed, and hits are recorded with enforced=false.
+    let mon_unshare = exec_raw(&id, "unshare -u true").await;
+    assert_eq!(mon_unshare["exit_code"].as_i64(), Some(0), "{mon_unshare}");
+    let mon_http = exec_raw(&id, &fetch_cmd).await;
+    assert_eq!(mon_http["exit_code"].as_i64(), Some(0), "{mon_http}");
+    assert_eq!(mon_http["stdout"].as_str(), Some("shield-ok"));
+
+    let hit_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let hits: Value = client
+            .get(format!("{base}/shields/hits"))
+            .send()
+            .await
+            .expect("GET /shields/hits")
+            .json()
+            .await
+            .expect("hits json");
+        let list = hits["hits"].as_array().cloned().unwrap_or_default();
+        let saw_net = list.iter().any(|h| {
+            h["shield"] == "wasm-shield-check"
+                && h["enforced"] == false
+                && h["what"].as_str().is_some_and(|w| w.starts_with("tcp "))
+        });
+        let saw_sys = list.iter().any(|h| {
+            h["shield"] == "wasm-shield-check"
+                && h["enforced"] == false
+                && h["what"]
+                    .as_str()
+                    .is_some_and(|w| w.starts_with("unshare("))
+        });
+        if saw_net && saw_sys {
+            break;
+        }
+        assert!(
+            Instant::now() < hit_deadline,
+            "expected monitored network + syscall hits:\n{hits}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    // Enforce via signed directive.
+    let enforce_dir = SignedDirective::sign(
+        &Directive {
+            action: Action::Enforce,
+            shield: digest.clone(),
+            issued_at: now_secs(),
+        },
+        &operator,
+    )
+    .expect("sign enforce");
+    let enf_resp = client
+        .post(format!("{base}/shields/directives"))
+        .json(&enforce_dir)
+        .send()
+        .await
+        .expect("enforce directive");
+    assert!(
+        enf_resp.status().is_success(),
+        "enforce failed ({}): {}",
+        enf_resp.status(),
+        enf_resp.text().await.unwrap_or_default()
+    );
+
+    // Wait briefly for the enforced syscall rule to reach the guest agent.
+    let enf_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let out = exec_raw(&id, "unshare -u true").await;
+        if out["exit_code"].as_i64() != Some(0) {
+            break;
+        }
+        assert!(
+            Instant::now() < enf_deadline,
+            "enforced guest syscall shield never refused unshare:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // Regular commands still work cleanly while enforced.
+    let alive = exec_raw(&id, "echo still-alive").await;
+    assert_eq!(alive["exit_code"].as_i64(), Some(0));
+    assert_eq!(alive["stdout"].as_str().map(str::trim), Some("still-alive"));
+    // Enforced network rule refuses HTTP egress live without restarting.
+    let blocked_http = exec_raw(&id, &fetch_cmd).await;
+    assert_ne!(
+        blocked_http["exit_code"].as_i64(),
+        Some(0),
+        "enforced network shield must refuse HTTP egress: {blocked_http}"
+    );
+
+    let enf_hit_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let hits: Value = client
+            .get(format!("{base}/shields/hits"))
+            .send()
+            .await
+            .expect("GET /shields/hits enforced")
+            .json()
+            .await
+            .expect("hits json");
+        let list = hits["hits"].as_array().cloned().unwrap_or_default();
+        let saw_net = list.iter().any(|h| {
+            h["shield"] == "wasm-shield-check"
+                && h["enforced"] == true
+                && h["what"].as_str().is_some_and(|w| w.starts_with("tcp "))
+        });
+        let saw_sys = list.iter().any(|h| {
+            h["shield"] == "wasm-shield-check"
+                && h["enforced"] == true
+                && h["what"]
+                    .as_str()
+                    .is_some_and(|w| w.starts_with("unshare("))
+        });
+        if saw_net && saw_sys {
+            break;
+        }
+        assert!(
+            Instant::now() < enf_hit_deadline,
+            "expected enforced network + syscall hits:\n{hits}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    // Remove via signed directive: both unshare and HTTP egress work again.
+    let remove_dir = SignedDirective::sign(
+        &Directive {
+            action: Action::Remove,
+            shield: digest,
+            issued_at: now_secs(),
+        },
+        &operator,
+    )
+    .expect("sign remove");
+    let rem_resp = client
+        .post(format!("{base}/shields/directives"))
+        .json(&remove_dir)
+        .send()
+        .await
+        .expect("remove directive");
+    assert!(
+        rem_resp.status().is_success(),
+        "remove failed ({}): {}",
+        rem_resp.status(),
+        rem_resp.text().await.unwrap_or_default()
+    );
+
+    let unblocked_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let out = exec_raw(&id, "unshare -u true").await;
+        if out["exit_code"].as_i64() == Some(0) {
+            break;
+        }
+        assert!(
+            Instant::now() < unblocked_deadline,
+            "removed shield never unblocked unshare:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let after_http = exec_raw(&id, &fetch_cmd).await;
+    assert_eq!(after_http["exit_code"].as_i64(), Some(0), "{after_http}");
+    assert_eq!(after_http["stdout"].as_str(), Some("shield-ok"));
+
+    http_server.abort();
+    let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Real `--backend wasm` subprocess test for operator-held egress secret CLI
+/// flags (`--egress-secrets-file`, `--egress-upstream-ca`) and live `SIGHUP`
+/// reload under `--require-wasm-confinement`:
+/// - Daemon validates 0o600/0o700 private policy + upstream CA files and
+///   installs the gateway intercepting CA inside the wasm guest.
+/// - Unscoped guest reaches owned HTTPS upstream with raw placeholders.
+/// - `SIGHUP` reloads valid policy (`secret policy reload completed`),
+///   retains active scopes on malformed JSON (`secret policy reload refused;
+///   active scopes retained`), and enforces the gateway's DNS-resolution
+///   binding check when a bound host does not resolve to the destination IP.
+/// - `SIGHUP` revocation (`sandboxes: []`) restores unscoped pass-through.
+/// (Full MITM header/query substitution, rotation, cert SAN mismatch, pause +
+/// resume, and fork exclusion are tested in `main.rs::wasm_egress_secrets_tests`
+/// with an in-process deterministic DNS resolver.)
+#[tokio::test]
+async fn wasm_egress_secret_cli_and_sighup_lifecycle() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let Some(host_ip) = owned_host_ipv4() else {
+        eprintln!("skipping wasm egress secrets test: no owned non-loopback host IPv4");
+        return;
+    };
+    let openssl = Path::new("/usr/bin/openssl");
+    if !openssl.is_file() {
+        eprintln!("skipping wasm egress secrets test: /usr/bin/openssl unavailable");
+        return;
+    }
+
+    let scratch = Scratch::new("egress-secrets");
+    std::fs::set_permissions(&scratch.base, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod scratch.base");
+    let tls_dir = scratch.base.join("tls");
+    std::fs::create_dir_all(&tls_dir).expect("tls_dir");
+    std::fs::set_permissions(&tls_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod tls_dir");
+
+    // Generate upstream CA and TLS server certificate covering both hosts.
+    let ca_key = tls_dir.join("root.key");
+    let ca_pem = tls_dir.join("root.pem");
+    let srv_key = tls_dir.join("server.key");
+    let srv_csr = tls_dir.join("server.csr");
+    let srv_pem = tls_dir.join("server.pem");
+    let srv_ext = tls_dir.join("server.ext");
+    std::fs::write(
+        &srv_ext,
+        "basicConstraints=CA:FALSE\n\
+         keyUsage=critical,digitalSignature\n\
+         extendedKeyUsage=serverAuth\n\
+         subjectAltName=DNS:localhost,DNS:other.secret.example.test\n",
+    )
+    .expect("srv_ext");
+    let run_openssl = |args: &[&str]| {
+        let out = Command::new(openssl)
+            .args(args)
+            .output()
+            .expect("run openssl");
+        assert!(
+            out.status.success(),
+            "openssl {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_pem.to_str().unwrap(),
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Wasm Upstream Fixture Root",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+    ]);
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=api.secret.example.test",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_pem.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        srv_pem.to_str().unwrap(),
+        "-days",
+        "1",
+        "-extfile",
+        srv_ext.to_str().unwrap(),
+    ]);
+    std::fs::set_permissions(&ca_pem, std::fs::Permissions::from_mode(0o600)).expect("chmod ca");
+
+    // Start in-process Rust HTTPS upstream server recording request line + headers.
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&srv_pem)
+        .expect("read server cert")
+        .collect::<Result<_, _>>()
+        .expect("parse server cert");
+    let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
+    let server_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("tls server cfg");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+    let tls_listener = tokio::net::TcpListener::bind((host_ip, 0))
+        .await
+        .expect("bind https upstream");
+    let https_port = tls_listener.local_addr().unwrap().port();
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let https_server = tokio::spawn(async move {
+        while let Ok((tcp, _)) = tls_listener.accept().await {
+            let acceptor = acceptor.clone();
+            let recorded = Arc::clone(&recorded_srv);
+            tokio::spawn(async move {
+                // Split coalesced TLS 1.2 handshake records so BusyBox 1.37
+                // `wget`/`ssl_client` in unkernel.wasm can handshake directly
+                // when the gateway passes unscoped TLS through unintercepted.
+                struct SplitTls12 {
+                    inner: tokio::net::TcpStream,
+                    plaintext_handshake: bool,
+                    pending: Vec<u8>,
+                    off: usize,
+                }
+                impl SplitTls12 {
+                    fn poll_drain(
+                        &mut self,
+                        cx: &mut std::task::Context<'_>,
+                    ) -> std::task::Poll<std::io::Result<()>> {
+                        use tokio::io::AsyncWrite;
+                        while self.off < self.pending.len() {
+                            let n = std::task::ready!(std::pin::Pin::new(&mut self.inner)
+                                .poll_write(cx, &self.pending[self.off..]))?;
+                            if n == 0 {
+                                return std::task::Poll::Ready(Err(std::io::Error::new(
+                                    std::io::ErrorKind::WriteZero,
+                                    "write zero",
+                                )));
+                            }
+                            self.off += n;
+                        }
+                        self.pending.clear();
+                        self.off = 0;
+                        std::task::Poll::Ready(Ok(()))
+                    }
+                }
+                impl tokio::io::AsyncRead for SplitTls12 {
+                    fn poll_read(
+                        mut self: std::pin::Pin<&mut Self>,
+                        cx: &mut std::task::Context<'_>,
+                        buf: &mut tokio::io::ReadBuf<'_>,
+                    ) -> std::task::Poll<std::io::Result<()>> {
+                        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+                    }
+                }
+                impl tokio::io::AsyncWrite for SplitTls12 {
+                    fn poll_write(
+                        mut self: std::pin::Pin<&mut Self>,
+                        cx: &mut std::task::Context<'_>,
+                        buf: &[u8],
+                    ) -> std::task::Poll<std::io::Result<usize>> {
+                        if self.off < self.pending.len() {
+                            std::task::ready!(self.poll_drain(cx))?;
+                        }
+                        if self.plaintext_handshake && buf.len() >= 5 && buf[0] == 0x16 {
+                            let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                            if buf[1] == 0x03 && buf[2] == 0x03 && 5 + rec_len == buf.len() {
+                                let body = &buf[5..];
+                                let mut parts = Vec::new();
+                                let mut pos = 0;
+                                while pos + 4 <= body.len() {
+                                    let mlen = ((body[pos + 1] as usize) << 16)
+                                        | ((body[pos + 2] as usize) << 8)
+                                        | (body[pos + 3] as usize);
+                                    if pos + 4 + mlen > body.len() {
+                                        break;
+                                    }
+                                    parts.push(&body[pos..pos + 4 + mlen]);
+                                    pos += 4 + mlen;
+                                }
+                                if pos == body.len() && parts.len() >= 2 {
+                                    self.pending.clear();
+                                    self.off = 0;
+                                    for part in parts {
+                                        self.pending.extend_from_slice(&[0x16, 0x03, 0x03]);
+                                        self.pending
+                                            .extend_from_slice(&(part.len() as u16).to_be_bytes());
+                                        self.pending.extend_from_slice(part);
+                                    }
+                                    if let std::task::Poll::Ready(Err(e)) = self.poll_drain(cx) {
+                                        return std::task::Poll::Ready(Err(e));
+                                    }
+                                    return std::task::Poll::Ready(Ok(buf.len()));
+                                }
+                            }
+                        } else if !buf.is_empty() && buf[0] != 0x16 {
+                            self.plaintext_handshake = false;
+                        }
+                        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+                    }
+                    fn poll_flush(
+                        mut self: std::pin::Pin<&mut Self>,
+                        cx: &mut std::task::Context<'_>,
+                    ) -> std::task::Poll<std::io::Result<()>> {
+                        std::task::ready!(self.poll_drain(cx))?;
+                        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+                    }
+                    fn poll_shutdown(
+                        mut self: std::pin::Pin<&mut Self>,
+                        cx: &mut std::task::Context<'_>,
+                    ) -> std::task::Poll<std::io::Result<()>> {
+                        std::task::ready!(self.poll_drain(cx))?;
+                        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+                    }
+                }
+                let Ok(mut tls) = acceptor
+                    .accept(SplitTls12 {
+                        inner: tcp,
+                        plaintext_handshake: true,
+                        pending: Vec::new(),
+                        off: 0,
+                    })
+                    .await
+                else {
+                    return;
+                };
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = tls.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if req_buf.windows(4).any(|w| w == b"\r\n\r\n") || req_buf.len() >= 16384 {
+                        break;
+                    }
+                }
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&req_buf).into_owned());
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+
+    // Initial empty secret policy file (owner-only 0o600).
+    let policy_path = scratch.base.join("egress-secrets.json");
+    std::fs::write(&policy_path, r#"{"version":1,"sandboxes":[]}"#).expect("write policy");
+    std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod policy");
+
+    let cidr = format!("{host_ip}/32");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--memory-mb",
+            "256",
+            "--require-wasm-confinement",
+            "--tenant-reserved-cidr",
+            &cidr,
+            "--egress-secrets-file",
+            policy_path.to_str().expect("policy_path"),
+            "--egress-upstream-ca",
+            ca_pem.to_str().expect("ca_pem"),
+        ],
+    );
+    let daemon_pid = child.id() as libc::pid_t;
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({exited}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let exec = |id: &str, cmd: &str| {
+        let cmd_owned = cmd.to_string();
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    let created: Value = client
+        .post(format!("{base}/sandboxes"))
+        .json(&json!({
+            "templateID": "base",
+            "timeout": 180,
+            "network": { "allowOut": [cidr] },
+        }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    // Verify gateway intercepting CA was installed in the wasm guest, and map
+    // `localhost` + `other.secret.example.test` in guest `/etc/hosts` to the
+    // host upstream IP (on the host `localhost` resolves instantly to 127.0.0.1
+    // from `/etc/hosts`, which != `host_ip`, triggering instant DNS-binding refusal).
+    let ca_installed = exec(
+        &id,
+        &format!(
+            "grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt && \
+             printf '{host_ip} localhost other.secret.example.test\\n' > /etc/hosts"
+        ),
+    )
+    .await;
+    let ca_count: usize = ca_installed.parse().expect("ca cert count");
+    assert!(
+        ca_count >= 1,
+        "expected gateway CA installed in guest: {ca_installed}"
+    );
+
+    let placeholder = format!("hms_{}", "a".repeat(64));
+    let send_https = |host: &str| {
+        let cmd = format!(
+            "wget --no-check-certificate -T 10 -O- --header='X-Fixture: {placeholder}' \
+             'https://{host}:{https_port}/fixture?key={placeholder}'"
+        );
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        let recorded = Arc::clone(&recorded);
+        let log_path_clone = log_path.clone();
+        async move {
+            let before = recorded.lock().unwrap().len();
+            let resp = req.send().await.expect("exec");
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(
+                v["exit_code"].as_i64(),
+                Some(0),
+                "exec `{cmd}` failed: {v}\ndaemon log:\n{}",
+                std::fs::read_to_string(&log_path_clone).unwrap_or_default()
+            );
+            let body = v["stdout"].as_str().unwrap_or_default().trim().to_string();
+            assert_eq!(body, "OK");
+            let all = recorded.lock().unwrap();
+            assert_eq!(all.len(), before + 1, "expected exactly 1 upstream request");
+            all.last().unwrap().clone()
+        }
+    };
+
+    let reload_policy = |content: &str, expect_marker: &str| {
+        let before = log().matches(expect_marker).count();
+        std::fs::write(&policy_path, content).expect("write policy");
+        // SAFETY: sending SIGHUP to our own spawned hv2-sandboxd child process.
+        assert_eq!(unsafe { libc::kill(daemon_pid, libc::SIGHUP) }, 0, "SIGHUP");
+        let wait_deadline = Instant::now() + Duration::from_secs(10);
+        while log().matches(expect_marker).count() <= before {
+            assert!(
+                Instant::now() < wait_deadline,
+                "timed out waiting for `{expect_marker}`:\n{}",
+                log()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // 1. Unscoped guest: upstream receives raw placeholder over HTTPS.
+    let req0 = send_https("localhost").await;
+    assert!(req0.contains(&format!("key={placeholder}")), "{req0}");
+    assert!(
+        req0.contains(&format!("X-Fixture: {placeholder}")),
+        "{req0}"
+    );
+
+    // 2. Bind placeholder via SIGHUP: real daemon reloads and attaches scope.
+    let policy_v1 = serde_json::to_string(&json!({
+        "version": 1,
+        "sandboxes": [{
+            "sandbox_id": &id,
+            "bindings": [{
+                "placeholder": &placeholder,
+                "value": "wasm-secret-v1",
+                "hosts": ["localhost"],
+            }],
+        }],
+    }))
+    .unwrap();
+    reload_policy(&policy_v1, "secret policy reload completed");
+
+    // 3. Malformed SIGHUP reload is refused and retains active scopes.
+    reload_policy(
+        "{not-json",
+        "secret policy reload refused; active scopes retained",
+    );
+
+    // 4. On the host, `localhost` resolves to 127.0.0.1 (not `host_ip`), so
+    //    the gateway refuses secret injection immediately before upstream sees
+    //    any payload (proving the DNS-binding invariant on the live binary).
+    let before_refused = recorded.lock().unwrap().len();
+    let refused_cmd = format!(
+        "wget --no-check-certificate -T 10 -O- --header='X-Fixture: {placeholder}' \
+         'https://localhost:{https_port}/fixture?key={placeholder}'"
+    );
+    let refused_v: Value = client
+        .post(format!("{base}/sandboxes/{id}/exec"))
+        .json(&json!({ "cmd": refused_cmd, "timeout_secs": 20 }))
+        .send()
+        .await
+        .expect("exec refused")
+        .json()
+        .await
+        .expect("exec refused json");
+    assert_ne!(
+        refused_v["exit_code"].as_i64(),
+        Some(0),
+        "mismatched-IP bound host must be refused: {refused_v}"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        before_refused,
+        "refused connection must not reach upstream"
+    );
+    let decisions: Value = client
+        .get(format!("{base}/sandboxes/{id}/network/decisions"))
+        .send()
+        .await
+        .expect("decisions")
+        .json()
+        .await
+        .expect("decisions json");
+    assert!(
+        decisions["decisions"]
+            .as_array()
+            .expect("decisions array")
+            .iter()
+            .any(|row| {
+                row["verdict"].as_str() == Some("deny")
+                    && row["name"].as_str() == Some("localhost")
+                    && row["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("not where it resolves")
+            }),
+        "expected resolves-here refusal in decisions: {decisions}"
+    );
+
+    // 5. Different unbound host (`other.secret.example.test`) still passes through.
+    let req_other = send_https("other.secret.example.test").await;
+    assert!(
+        req_other.contains(&format!("key={placeholder}")),
+        "{req_other}"
+    );
+    assert!(
+        !req_other.contains("wasm-secret-v1"),
+        "secret leaked to unbound host: {req_other}"
+    );
+
+    // 6. Revoke (`sandboxes: []`) via SIGHUP: `localhost` reverts to
+    //    unintercepted pass-through carrying the raw placeholder.
+    reload_policy(
+        r#"{"version":1,"sandboxes":[]}"#,
+        "secret policy reload completed",
+    );
+    let req_revoked = send_https("localhost").await;
+    assert!(
+        req_revoked.contains(&format!("X-Fixture: {placeholder}")),
+        "{req_revoked}"
+    );
+    assert!(!req_revoked.contains("wasm-secret-v1"), "{req_revoked}");
+
+    https_server.abort();
+    let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

@@ -1214,6 +1214,9 @@ struct AppState {
     /// The Git credentials the gateway presents to a sandbox's own requests.
     host_git: HostGit,
     upstream_roots: Vec<tokio_rustls::rustls::pki_types::CertificateDer<'static>>,
+    /// Test-only DNS resolver override for deterministic gateway interception tests.
+    #[cfg(test)]
+    resolver: Option<Arc<dyn hv2_net::gateway::Resolver>>,
     sandboxes: Mutex<HashMap<String, LiveSandbox>>,
     next_cid: Mutex<u64>,
     /// What the proxy resolves a sandbox hostname to. Shared with the proxy
@@ -4271,7 +4274,19 @@ async fn pause_sandbox(
                 state
                     .routes
                     .insert(sandbox_id, ENVD_PORT, live.process_addr);
-                state.sandboxes.lock().insert(sandbox_id.to_string(), live);
+                let mut sandboxes = state.sandboxes.lock();
+                if let (Some(scopes), Some(network)) = (&state.secret_scopes, &live.network) {
+                    if network
+                        .gateway
+                        .set_secret_store(scopes.get(sandbox_id))
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            "secret policy gateway attachment failed after wasm pause refusal"
+                        );
+                    }
+                }
+                sandboxes.insert(sandbox_id.to_string(), live);
                 return Err((
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("pausing {sandbox_id}: {e}"),
@@ -5844,6 +5859,10 @@ fn build_gateway(
     }
     for root in &state.upstream_roots {
         builder = builder.upstream_root(root.clone());
+    }
+    #[cfg(test)]
+    if let Some(resolver) = &state.resolver {
+        builder = builder.resolver(Arc::clone(resolver));
     }
     let gateway = builder
         .build()
@@ -8386,6 +8405,8 @@ async fn main() -> std::process::ExitCode {
         secret_scopes,
         host_git,
         upstream_roots,
+        #[cfg(test)]
+        resolver: None,
         opts,
         process,
         sandboxes: Mutex::new(HashMap::new()),
@@ -8449,18 +8470,7 @@ async fn main() -> std::process::ExitCode {
                     .egress_secrets_file
                     .as_ref()
                     .expect("configured policy");
-                if scopes.rotate_file(std::path::Path::new(path)).is_err() {
-                    tracing::warn!("secret policy reload refused; active scopes retained");
-                    continue;
-                }
-                for (id, sandbox) in selected.sandboxes.lock().iter() {
-                    if let Some(network) = &sandbox.network {
-                        if network.gateway.set_secret_store(scopes.get(id)).is_err() {
-                            tracing::warn!("secret policy gateway attachment failed");
-                        }
-                    }
-                }
-                tracing::info!("secret policy reload completed");
+                let _ = reload_secret_policy(&selected, &scopes, std::path::Path::new(path));
             }
         });
     }
@@ -10279,6 +10289,7 @@ mod wasm_cluster_private_network_tests {
                 teams: BTreeMap::new(),
             },
             upstream_roots: Vec::new(),
+            resolver: None,
             opts,
             process: Some(proc_cfg),
             sandboxes: Mutex::new(HashMap::new()),
@@ -10573,5 +10584,864 @@ mod wasm_cluster_private_network_tests {
         end_sandbox(&node_b, "sbx-dst", "sandbox-deleted").await;
         let _ = stop_a.send(());
         let _ = stop_b.send(());
+    }
+}
+
+/// Reload the operator-held egress secret policy from `path` and re-attach
+/// updated scopes to every running sandbox's gateway. Returns `false` when the
+/// policy file is invalid, leaving all active scopes untouched.
+#[cfg(target_os = "linux")]
+fn reload_secret_policy(
+    state: &AppState,
+    scopes: &hv2_net::secret_substitution::ScopedStores,
+    path: &std::path::Path,
+) -> bool {
+    if scopes.rotate_file(path).is_err() {
+        tracing::warn!("secret policy reload refused; active scopes retained");
+        return false;
+    }
+    for (id, sandbox) in state.sandboxes.lock().iter() {
+        if let Some(network) = &sandbox.network {
+            if network.gateway.set_secret_store(scopes.get(id)).is_err() {
+                tracing::warn!("secret policy gateway attachment failed");
+            }
+        }
+    }
+    tracing::info!("secret policy reload completed");
+    true
+}
+
+/// End-to-end HTTPS egress secret substitution on `--backend wasm` under strict
+/// Landlock + seccomp confinement: proves gateway MITM certificate installation,
+/// verified upstream TLS against `--egress-upstream-ca`, exact-host placeholder
+/// substitution in headers and query parameters, non-matching host isolation,
+/// DNS-resolution binding refusal, upstream cert SAN mismatch refusal, malformed
+/// policy retention, live rotation, pause + rotate-while-paused + resume, fork
+/// exclusion, and live revocation.
+#[cfg(all(test, target_os = "linux"))]
+mod wasm_egress_secrets_tests {
+    use super::*;
+    use hv2_cluster::store::{ClusterStore, MemoryStore};
+    use serde_json::{json, Value};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    fn wasm_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let iu = PathBuf::from(std::env::var_os("HV2_IU")?);
+        let kernel = PathBuf::from(std::env::var_os("HV2_WASM_KERNEL")?);
+        let agent = PathBuf::from(std::env::var_os("HV2_WASM_AGENTD")?);
+        (iu.is_file() && kernel.is_file() && agent.is_file()).then_some((iu, kernel, agent))
+    }
+
+    fn host_non_loopback_ipv4() -> Option<Ipv4Addr> {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("192.0.2.1:80").is_ok() {
+                if let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr() {
+                    if !v4.ip().is_loopback() && !v4.ip().is_unspecified() {
+                        return Some(*v4.ip());
+                    }
+                }
+            }
+        }
+        hv2_net::network_policy::host_interface_addresses()
+            .into_iter()
+            .find_map(|ip| match ip {
+                IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4),
+                _ => None,
+            })
+    }
+
+    struct FixedResolver {
+        entries: HashMap<String, Vec<IpAddr>>,
+    }
+
+    #[async_trait::async_trait]
+    impl hv2_net::gateway::Resolver for FixedResolver {
+        async fn resolve(&self, name: &str) -> std::io::Result<Vec<IpAddr>> {
+            let key = name.trim_end_matches('.').to_ascii_lowercase();
+            self.entries
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "unknown host"))
+        }
+    }
+
+    fn generate_upstream_tls(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        if !Path::new("/usr/bin/openssl").is_file() {
+            return None;
+        }
+        let tls_dir = dir.join("tls");
+        std::fs::create_dir_all(&tls_dir).expect("mkdir tls");
+        std::fs::set_permissions(&tls_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tls_dir");
+        let ca_key = tls_dir.join("ca.key");
+        let ca_pem = tls_dir.join("ca.pem");
+        let srv_key = tls_dir.join("srv.key");
+        let srv_csr = tls_dir.join("srv.csr");
+        let srv_pem = tls_dir.join("srv.pem");
+        let srv_ext = tls_dir.join("srv.ext");
+        std::fs::write(
+            &srv_ext,
+            "subjectAltName=DNS:api.secret.example.test,DNS:other.secret.example.test\n\
+             extendedKeyUsage=serverAuth\n\
+             basicConstraints=critical,CA:FALSE\n",
+        )
+        .expect("write srv.ext");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("/usr/bin/openssl")
+                .args(args)
+                .output()
+                .expect("spawn openssl");
+            assert!(
+                out.status.success(),
+                "openssl {args:?} failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=hv2-wasm-egress-test-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ]);
+        run(&[
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            srv_key.to_str().unwrap(),
+            "-out",
+            srv_csr.to_str().unwrap(),
+            "-subj",
+            "/CN=api.secret.example.test",
+        ]);
+        run(&[
+            "x509",
+            "-req",
+            "-in",
+            srv_csr.to_str().unwrap(),
+            "-CA",
+            ca_pem.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-out",
+            srv_pem.to_str().unwrap(),
+            "-days",
+            "1",
+            "-extfile",
+            srv_ext.to_str().unwrap(),
+        ]);
+        std::fs::set_permissions(&ca_pem, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod ca");
+        Some((ca_pem, srv_pem, srv_key))
+    }
+
+    #[tokio::test]
+    async fn wasm_egress_secret_substitution_rotation_refusal_and_pause_resume() {
+        let Some((iu, kernel, agent)) = wasm_files() else {
+            eprintln!(
+                "skipping wasm egress secrets E2E: HV2_IU/HV2_WASM_KERNEL/HV2_WASM_AGENTD unset"
+            );
+            return;
+        };
+        let Some(host_ip) = host_non_loopback_ipv4() else {
+            eprintln!("skipping wasm egress secrets E2E: no non-loopback IPv4 interface");
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tmp");
+        let Some((ca_pem, srv_pem, srv_key)) = generate_upstream_tls(tmp.path()) else {
+            eprintln!("skipping wasm egress secrets E2E: /usr/bin/openssl unavailable");
+            return;
+        };
+
+        // Start in-process HTTPS upstream recording every request line + headers.
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&srv_pem)
+            .expect("read server cert")
+            .collect::<Result<_, _>>()
+            .expect("parse server cert");
+        let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
+        let server_cfg =
+            tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
+                .with_safe_default_protocol_versions()
+                .expect("tls versions")
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .expect("tls server cfg");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let tls_listener = tokio::net::TcpListener::bind((host_ip, 0))
+            .await
+            .expect("bind https upstream");
+        let https_port = tls_listener.local_addr().unwrap().port();
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_srv = Arc::clone(&recorded);
+        let https_server = tokio::spawn(async move {
+            while let Ok((tcp, _)) = tls_listener.accept().await {
+                let acceptor = acceptor.clone();
+                let recorded = Arc::clone(&recorded_srv);
+                tokio::spawn(async move {
+                    // Split coalesced TLS 1.2 handshake records so BusyBox 1.37
+                    // `wget`/`ssl_client` in unkernel.wasm can handshake directly
+                    // when the gateway passes unscoped TLS through unintercepted.
+                    struct SplitTls12 {
+                        inner: tokio::net::TcpStream,
+                        plaintext_handshake: bool,
+                        pending: Vec<u8>,
+                        off: usize,
+                    }
+                    impl SplitTls12 {
+                        fn poll_drain(
+                            &mut self,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            use tokio::io::AsyncWrite;
+                            while self.off < self.pending.len() {
+                                let n = std::task::ready!(std::pin::Pin::new(&mut self.inner)
+                                    .poll_write(cx, &self.pending[self.off..]))?;
+                                if n == 0 {
+                                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                                        std::io::ErrorKind::WriteZero,
+                                        "write zero",
+                                    )));
+                                }
+                                self.off += n;
+                            }
+                            self.pending.clear();
+                            self.off = 0;
+                            std::task::Poll::Ready(Ok(()))
+                        }
+                    }
+                    impl tokio::io::AsyncRead for SplitTls12 {
+                        fn poll_read(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                            buf: &mut tokio::io::ReadBuf<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+                        }
+                    }
+                    impl tokio::io::AsyncWrite for SplitTls12 {
+                        fn poll_write(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                            buf: &[u8],
+                        ) -> std::task::Poll<std::io::Result<usize>> {
+                            if self.off < self.pending.len() {
+                                std::task::ready!(self.poll_drain(cx))?;
+                            }
+                            if self.plaintext_handshake && buf.len() >= 5 && buf[0] == 0x16 {
+                                let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                                if buf[1] == 0x03 && buf[2] == 0x03 && 5 + rec_len == buf.len() {
+                                    let body = &buf[5..];
+                                    let mut parts = Vec::new();
+                                    let mut pos = 0;
+                                    while pos + 4 <= body.len() {
+                                        let mlen = ((body[pos + 1] as usize) << 16)
+                                            | ((body[pos + 2] as usize) << 8)
+                                            | (body[pos + 3] as usize);
+                                        if pos + 4 + mlen > body.len() {
+                                            break;
+                                        }
+                                        parts.push(&body[pos..pos + 4 + mlen]);
+                                        pos += 4 + mlen;
+                                    }
+                                    if pos == body.len() && parts.len() >= 2 {
+                                        self.pending.clear();
+                                        self.off = 0;
+                                        for part in parts {
+                                            self.pending.extend_from_slice(&[0x16, 0x03, 0x03]);
+                                            self.pending.extend_from_slice(
+                                                &(part.len() as u16).to_be_bytes(),
+                                            );
+                                            self.pending.extend_from_slice(part);
+                                        }
+                                        if let std::task::Poll::Ready(Err(e)) = self.poll_drain(cx)
+                                        {
+                                            return std::task::Poll::Ready(Err(e));
+                                        }
+                                        return std::task::Poll::Ready(Ok(buf.len()));
+                                    }
+                                }
+                            } else if !buf.is_empty() && buf[0] != 0x16 {
+                                self.plaintext_handshake = false;
+                            }
+                            std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+                        }
+                        fn poll_flush(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::task::ready!(self.poll_drain(cx))?;
+                            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+                        }
+                        fn poll_shutdown(
+                            mut self: std::pin::Pin<&mut Self>,
+                            cx: &mut std::task::Context<'_>,
+                        ) -> std::task::Poll<std::io::Result<()>> {
+                            std::task::ready!(self.poll_drain(cx))?;
+                            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+                        }
+                    }
+                    let Ok(mut tls) = acceptor
+                        .accept(SplitTls12 {
+                            inner: tcp,
+                            plaintext_handshake: true,
+                            pending: Vec::new(),
+                            off: 0,
+                        })
+                        .await
+                    else {
+                        return;
+                    };
+                    let mut req_buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n) = tls.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if req_buf.windows(4).any(|w| w == b"\r\n\r\n") || req_buf.len() >= 16384 {
+                            break;
+                        }
+                    }
+                    recorded
+                        .lock()
+                        .push(String::from_utf8_lossy(&req_buf).into_owned());
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let policy_dir = tmp.path().join("secrets");
+        std::fs::create_dir_all(&policy_dir).expect("mkdir secrets");
+        std::fs::set_permissions(&policy_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod secrets");
+        let policy_path = policy_dir.join("policy.json");
+        std::fs::write(&policy_path, r#"{"version":1,"sandboxes":[]}"#).expect("write policy");
+        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod policy");
+
+        let upstream_roots = hv2_net::gateway::mitm::upstream_roots_from_private_file(&ca_pem)
+            .expect("upstream_roots_from_private_file");
+        let scopes = Arc::new(
+            hv2_net::secret_substitution::ScopedStores::from_file(&policy_path).expect("from_file"),
+        );
+        let authority = Arc::new(Authority::generate().expect("authority"));
+
+        let proc_dir = tmp.path().join("wasm");
+        let suspend_dir = tmp.path().join("suspended");
+        std::fs::create_dir_all(&suspend_dir).expect("suspend_dir");
+        let proc_cfg = process_backend::init_wasm(agent, iu.clone(), proc_dir.clone(), true)
+            .expect("init_wasm");
+        let mut initrds = BTreeMap::new();
+        initrds.insert("base".to_string(), kernel.to_string_lossy().into_owned());
+
+        let cidr_str = format!("{host_ip}/32");
+        let cidr = hv2_net::network_policy::Cidr::parse(&cidr_str).expect("cidr");
+        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind api");
+        let api_port = api_listener.local_addr().unwrap().port();
+        let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+        let opts = Options {
+            backend: Backend::Wasm,
+            rootfs: None,
+            process_dir: Some(proc_dir),
+            process_binds: Vec::new(),
+            wasm_iu: Some(iu),
+            wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
+            require_wasm_confinement: true,
+            port: api_port,
+            proxy_port: 1,
+            bind: None,
+            allow_unauthenticated: true,
+            proxy_open: false,
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            tls_cert: None,
+            tls_key: None,
+            kernel: String::new(),
+            initrd: String::new(),
+            memory_mb: 256,
+            cpu_cores: 1,
+            ready_timeout: Duration::from_secs(30),
+            cold_start_concurrency: None,
+            guest_transport: GuestTransport::default(),
+            network: true,
+            egress_secrets_file: Some(policy_path.to_string_lossy().into_owned()),
+            egress_upstream_ca: Some(ca_pem.to_string_lossy().into_owned()),
+            egress_default: Verdict::Deny,
+            allow_private_egress_proxy: false,
+            shields: shields::ShieldOptions::default(),
+            verify_upload_hash: false,
+            tenant_reserved: vec![cidr],
+            capacity: 8,
+            cluster_store: None,
+            cluster_namespace: "wasm-secrets-test".to_string(),
+            node_id: None,
+            advertise_api: None,
+            advertise_proxy: None,
+            cluster_token: None,
+            node_ttl: Duration::from_secs(60),
+            registration_reconcile_interval: None,
+            no_template: true,
+            require_template: false,
+            prefault: false,
+            no_net_offload: false,
+            fips: false,
+            templates: Vec::new(),
+            guest_kit: None,
+            volume_dir: None,
+            disk_dir: None,
+            machine_dir: None,
+            machine_ports: (20000, 29999),
+            machine_port_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            firmware: None,
+            guest_agent: None,
+            image_dir: None,
+            lit: None,
+            lit_remotes: Vec::new(),
+            git_remotes: Vec::new(),
+            git_credentials: Vec::new(),
+            git_in_sandbox: false,
+            team_git_credentials: Vec::new(),
+            otlp_flags: hv2_cluster::otlp::Flags::default(),
+            otlp: None,
+            allow_private_webhooks: false,
+            allow_private_registries: false,
+            registry_allow: Vec::new(),
+            allow_unconfined_e2fs_tools: false,
+            snapshot_store: None,
+            mtls_ca: None,
+            mtls_cert: None,
+            mtls_key: None,
+            identity_issuer: None,
+            trust_domain: "hv2.local".to_string(),
+            identity_key: None,
+            evict_idle_after: None,
+            warm_pool: 0,
+            sized_templates: sized::DEFAULT_LIMIT,
+            sized_template_disk_gb: sized::DEFAULT_DISK_GB,
+            template_sizes: Vec::new(),
+            disk_slot: false,
+            idle_pause_after: None,
+            auto_checkpoint_every: None,
+            idle_standby_after: None,
+        };
+
+        let resolver: Arc<dyn hv2_net::gateway::Resolver> = Arc::new(FixedResolver {
+            entries: HashMap::from([
+                (
+                    "api.secret.example.test".to_string(),
+                    vec![IpAddr::V4(host_ip)],
+                ),
+                (
+                    "other.secret.example.test".to_string(),
+                    vec![IpAddr::V4(host_ip)],
+                ),
+                (
+                    "wrong-cert.secret.example.test".to_string(),
+                    vec![IpAddr::V4(host_ip)],
+                ),
+            ]),
+        });
+        let events = hv2_cluster::events::Dispatcher::new(Arc::clone(&store), false);
+        let state = Arc::new(AppState {
+            shields: shields::NodeShields::open(&opts.shields).expect("shields"),
+            events,
+            checkpoints: parking_lot::Mutex::new(HashMap::new()),
+            authority: Some(authority),
+            secret_scopes: Some(Arc::clone(&scopes)),
+            host_git: HostGit {
+                node: None,
+                teams: BTreeMap::new(),
+            },
+            upstream_roots,
+            resolver: Some(resolver),
+            opts,
+            process: Some(proc_cfg),
+            sandboxes: Mutex::new(HashMap::new()),
+            next_cid: Mutex::new(0),
+            local_networks: Arc::new(local_network::Registry::default()),
+            routes: Arc::new(PortMap::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            cold_boot_slots: None,
+            templates: parking_lot::RwLock::new(BTreeMap::new()),
+            initrds: parking_lot::RwLock::new(initrds),
+            wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
+            builds: Mutex::new(BTreeMap::new()),
+            sizes: parking_lot::RwLock::new(BTreeMap::new()),
+            sized: sized::SizedTemplates::default(),
+            telemetry: parking_lot::Mutex::new(HashMap::new()),
+            pool: pool::Pool::default(),
+            forwards: forwards::Forwards::default(),
+            snapshots: parking_lot::RwLock::new(BTreeMap::new()),
+            step_builds: parking_lot::Mutex::new(HashMap::new()),
+            uploads: builds::UploadGrants::default(),
+            http: reqwest::Client::new(),
+            metrics: NodeMetrics::default(),
+            node: None,
+            paused: Mutex::new(HashMap::new()),
+            suspend_dir,
+            store: None,
+            identity: None,
+            node_id: "wasm-secrets-node".to_string(),
+            transitions: Mutex::new(HashMap::new()),
+        });
+
+        let app = Router::new()
+            .route("/sandboxes", post(create_v1))
+            .route(
+                "/sandboxes/{sandboxID}",
+                axum::routing::delete(destroy_sandbox),
+            )
+            .route("/sandboxes/{sandboxID}/exec", post(exec))
+            .route("/sandboxes/{sandboxID}/pause", post(pause_route))
+            .route("/sandboxes/{sandboxID}/resume", post(resume_route))
+            .route("/sandboxes/{sandboxID}/fork", post(fork_route))
+            .route(
+                "/sandboxes/{sandboxID}/network/decisions",
+                get(network_decisions),
+            )
+            .with_state(Arc::clone(&state));
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        let base = format!("http://127.0.0.1:{api_port}");
+        let client = reqwest::Client::new();
+
+        let created: Value = client
+            .post(format!("{base}/sandboxes"))
+            .json(&json!({
+                "templateID": "base",
+                "timeout": 180,
+                "network": { "allowOut": [cidr_str] },
+            }))
+            .send()
+            .await
+            .expect("create")
+            .json()
+            .await
+            .expect("create json");
+        let id = created["sandboxID"]
+            .as_str()
+            .expect("sandboxID")
+            .to_string();
+
+        let exec_raw = |sbx: &str, cmd: &str| {
+            let req = client
+                .post(format!("{base}/sandboxes/{sbx}/exec"))
+                .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+            async move {
+                let resp = req.send().await.expect("exec");
+                assert_eq!(resp.status().as_u16(), 200);
+                resp.json::<Value>().await.expect("exec json")
+            }
+        };
+
+        // Verify the gateway interception CA was installed in the wasm guest,
+        // and seed `/etc/hosts` so the guest connects to `host_ip` for each
+        // hostname while the gateway verifies resolution against `FixedResolver`.
+        let setup = exec_raw(
+            &id,
+            &format!(
+                "grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt && \
+                 echo '{host_ip} api.secret.example.test other.secret.example.test wrong-cert.secret.example.test unmapped.secret.example.test' >> /etc/hosts"
+            ),
+        )
+        .await;
+        assert_eq!(setup["exit_code"].as_i64(), Some(0), "setup: {setup}");
+        let ca_count: usize = setup["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .expect("ca cert count");
+        assert!(ca_count >= 1, "gateway CA must be installed in guest");
+
+        let placeholder = format!("hms_{}", "a".repeat(64));
+        let send_https = |sbx: &str, host: &str| {
+            let cmd = format!(
+                "wget --no-check-certificate -T 10 -O- \
+                 --header='X-Fixture: {placeholder}' \
+                 'https://{host}:{https_port}/fixture?key={placeholder}'"
+            );
+            let req = client
+                .post(format!("{base}/sandboxes/{sbx}/exec"))
+                .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let before = recorded.lock().len();
+                let resp = req.send().await.expect("exec");
+                let v: Value = resp.json().await.expect("exec json");
+                assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd}` failed: {v}");
+                assert_eq!(v["stdout"].as_str().unwrap_or_default().trim(), "OK");
+                let all = recorded.lock();
+                assert_eq!(all.len(), before + 1, "expected 1 upstream request");
+                all.last().unwrap().clone()
+            }
+        };
+
+        let write_and_reload = |content: &str, expect_ok: bool| {
+            std::fs::write(&policy_path, content).expect("write policy");
+            assert_eq!(
+                reload_secret_policy(&state, &scopes, &policy_path),
+                expect_ok,
+                "reload_secret_policy outcome mismatch"
+            );
+        };
+
+        // 1. Unscoped guest: upstream receives raw placeholder.
+        let req0 = send_https(&id, "api.secret.example.test").await;
+        assert!(req0.contains(&format!("key={placeholder}")), "{req0}");
+        assert!(
+            req0.to_ascii_lowercase()
+                .contains(&format!("x-fixture: {placeholder}")),
+            "{req0}"
+        );
+
+        // 2. Bind `api.secret.example.test` -> `wasm-secret-v1`: substituted in header + query.
+        let policy_v1 = serde_json::to_string(&json!({
+            "version": 1,
+            "sandboxes": [{
+                "sandbox_id": &id,
+                "bindings": [{
+                    "placeholder": &placeholder,
+                    "value": "wasm-secret-v1",
+                    "hosts": [
+                        "api.secret.example.test",
+                        "unmapped.secret.example.test",
+                        "wrong-cert.secret.example.test",
+                    ],
+                }],
+            }],
+        }))
+        .unwrap();
+        write_and_reload(&policy_v1, true);
+        let req1 = send_https(&id, "api.secret.example.test").await;
+        assert!(req1.contains("key=wasm-secret-v1"), "{req1}");
+        assert!(
+            req1.to_ascii_lowercase()
+                .contains("x-fixture: wasm-secret-v1"),
+            "{req1}"
+        );
+        assert!(!req1.contains(&placeholder), "placeholder leaked: {req1}");
+
+        // 3. Different unbound host (`other.secret.example.test`) must NOT receive the secret.
+        let req_other = send_https(&id, "other.secret.example.test").await;
+        assert!(
+            req_other.contains(&format!("key={placeholder}")),
+            "{req_other}"
+        );
+        assert!(
+            !req_other.contains("wasm-secret-v1"),
+            "secret leaked to unbound host: {req_other}"
+        );
+
+        // 4. Bound host that does NOT resolve to destination IP is refused before upstream sees anything.
+        let before_unmapped = recorded.lock().len();
+        let unmapped = exec_raw(
+            &id,
+            &format!(
+                "wget --no-check-certificate -T 10 -O- \
+                 --header='X-Fixture: {placeholder}' \
+                 'https://unmapped.secret.example.test:{https_port}/fixture'"
+            ),
+        )
+        .await;
+        assert_ne!(
+            unmapped["exit_code"].as_i64(),
+            Some(0),
+            "unmapped host must be refused: {unmapped}"
+        );
+        assert_eq!(
+            recorded.lock().len(),
+            before_unmapped,
+            "unmapped host must never deliver HTTP payload upstream"
+        );
+
+        // 5. Bound host resolving to destination IP whose upstream TLS cert SAN does NOT match
+        //    reaches https-intercept and is rejected by upstream TLS verification.
+        let before_wrong_cert = recorded.lock().len();
+        let wrong_cert = exec_raw(
+            &id,
+            &format!(
+                "wget --no-check-certificate -T 10 -O- \
+                 --header='X-Fixture: {placeholder}' \
+                 'https://wrong-cert.secret.example.test:{https_port}/fixture'"
+            ),
+        )
+        .await;
+        assert_ne!(
+            wrong_cert["exit_code"].as_i64(),
+            Some(0),
+            "cert SAN mismatch must be refused: {wrong_cert}"
+        );
+        assert_eq!(
+            recorded.lock().len(),
+            before_wrong_cert,
+            "cert SAN mismatch must never deliver HTTP payload upstream"
+        );
+        let decisions: Value = client
+            .get(format!("{base}/sandboxes/{id}/network/decisions"))
+            .send()
+            .await
+            .expect("decisions")
+            .json()
+            .await
+            .expect("decisions json");
+        let rows = decisions["decisions"].as_array().expect("decisions array");
+        assert!(
+            rows.iter().any(|r| {
+                r["kind"].as_str() == Some("https-intercept")
+                    && r["name"].as_str() == Some("wrong-cert.secret.example.test")
+            }),
+            "expected https-intercept audit entry for wrong-cert host: {decisions}"
+        );
+        assert!(
+            rows.iter().any(|r| {
+                r["verdict"].as_str() == Some("deny")
+                    && r["name"].as_str() == Some("unmapped.secret.example.test")
+                    && r["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("not where it resolves")
+            }),
+            "expected resolves-here refusal for unmapped host: {decisions}"
+        );
+
+        // 6. Malformed policy reload fails and retains `wasm-secret-v1`.
+        write_and_reload("{not-json", false);
+        let req_malformed = send_https(&id, "api.secret.example.test").await;
+        assert!(
+            req_malformed
+                .to_ascii_lowercase()
+                .contains("x-fixture: wasm-secret-v1"),
+            "{req_malformed}"
+        );
+
+        // 7. Live rotation to `wasm-secret-v2`.
+        let make_policy = |val: &str| {
+            serde_json::to_string(&json!({
+                "version": 1,
+                "sandboxes": [{
+                    "sandbox_id": &id,
+                    "bindings": [{
+                        "placeholder": &placeholder,
+                        "value": val,
+                        "hosts": ["api.secret.example.test"],
+                    }],
+                }],
+            }))
+            .unwrap()
+        };
+        write_and_reload(&make_policy("wasm-secret-v2"), true);
+        let req2 = send_https(&id, "api.secret.example.test").await;
+        assert!(
+            req2.to_ascii_lowercase()
+                .contains("x-fixture: wasm-secret-v2"),
+            "{req2}"
+        );
+
+        // 8. Pause -> rotate to `wasm-secret-v3` while paused -> resume: resumed sandbox uses v3.
+        let pause = client
+            .post(format!("{base}/sandboxes/{id}/pause"))
+            .send()
+            .await
+            .expect("pause");
+        assert_eq!(pause.status().as_u16(), 204);
+        write_and_reload(&make_policy("wasm-secret-v3"), true);
+        let resume = client
+            .post(format!("{base}/sandboxes/{id}/resume"))
+            .send()
+            .await
+            .expect("resume");
+        assert_eq!(resume.status().as_u16(), 201);
+        let req3 = send_https(&id, "api.secret.example.test").await;
+        assert!(
+            req3.to_ascii_lowercase()
+                .contains("x-fixture: wasm-secret-v3"),
+            "{req3}"
+        );
+
+        // 9. Fork receives a new sandbox ID and does NOT inherit the parent's secret scope.
+        let forked: Value = client
+            .post(format!("{base}/sandboxes/{id}/fork"))
+            .json(&json!({ "count": 1 }))
+            .send()
+            .await
+            .expect("fork")
+            .json()
+            .await
+            .expect("fork json");
+        let fork_id = forked[0]["sandbox"]["sandboxID"]
+            .as_str()
+            .unwrap_or_else(|| panic!("fork sandboxID: {forked}"))
+            .to_string();
+        assert_ne!(fork_id, id);
+        let req_fork = send_https(&fork_id, "api.secret.example.test").await;
+        assert!(
+            req_fork
+                .to_ascii_lowercase()
+                .contains(&format!("x-fixture: {placeholder}")),
+            "fork must not inherit parent secret scope: {req_fork}"
+        );
+        assert!(
+            !req_fork.contains("wasm-secret-v3"),
+            "parent secret leaked to fork: {req_fork}"
+        );
+
+        // 10. Revocation (`sandboxes: []`): parent immediately reverts to raw placeholder.
+        write_and_reload(r#"{"version":1,"sandboxes":[]}"#, true);
+        let req_revoked = send_https(&id, "api.secret.example.test").await;
+        assert!(
+            req_revoked
+                .to_ascii_lowercase()
+                .contains(&format!("x-fixture: {placeholder}")),
+            "{req_revoked}"
+        );
+        assert!(!req_revoked.contains("wasm-secret-v3"), "{req_revoked}");
+
+        let _ = client
+            .delete(format!("{base}/sandboxes/{fork_id}"))
+            .send()
+            .await;
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+        https_server.abort();
+        let _ = stop_tx.send(());
     }
 }

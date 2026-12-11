@@ -23,7 +23,9 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
@@ -35,7 +37,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::network_policy::Headers;
 
@@ -397,6 +399,136 @@ where
     .await
 }
 
+/// Splits coalesced plaintext TLS 1.2 Handshake records (`0x16 0x03 0x03`)
+/// into one TLS record per handshake message on the guest-facing server
+/// stream. RFC 5246 §6.2.1 permits both forms and the handshake transcript
+/// hash covers handshake message bodies rather than record headers; sending
+/// individual records (as OpenSSL does) preserves full TLS 1.2/1.3
+/// compatibility while unblocking lightweight clients such as BusyBox
+/// `ssl_client` / `wget` that expect one handshake message per record.
+/// Once any non-handshake record (e.g. `ChangeCipherSpec` `0x14` or TLS 1.3
+/// encrypted `ApplicationData` `0x17`) is written, this wrapper becomes a
+/// direct zero-allocation passthrough.
+struct HandshakeRecordSplitter<S> {
+    inner: S,
+    plaintext_handshake: bool,
+    pending: Vec<u8>,
+    pending_off: usize,
+}
+
+impl<S: Unpin> HandshakeRecordSplitter<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            plaintext_handshake: true,
+            pending: Vec::new(),
+            pending_off: 0,
+        }
+    }
+
+    fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
+    where
+        S: AsyncWrite,
+    {
+        while self.pending_off < self.pending.len() {
+            let n = std::task::ready!(
+                Pin::new(&mut self.inner).poll_write(cx, &self.pending[self.pending_off..])
+            )?;
+            if n == 0 {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write split TLS handshake record",
+                )));
+            }
+            self.pending_off += n;
+        }
+        self.pending.clear();
+        self.pending_off = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn split_coalesced_tls12_handshake_record(buf: &[u8]) -> Option<Vec<u8>> {
+    if buf.len() < 5 || buf[0] != 0x16 || buf[1] != 0x03 || buf[2] != 0x03 {
+        return None;
+    }
+    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+    if 5 + rec_len != buf.len() {
+        return None;
+    }
+    let body = &buf[5..];
+    let mut parts = Vec::new();
+    let mut off = 0;
+    while off + 4 <= body.len() {
+        let msg_len = ((body[off + 1] as usize) << 16)
+            | ((body[off + 2] as usize) << 8)
+            | (body[off + 3] as usize);
+        let end = off.checked_add(4)?.checked_add(msg_len)?;
+        if end > body.len() || (end - off) > 16384 {
+            return None;
+        }
+        parts.push(&body[off..end]);
+        off = end;
+    }
+    if off != body.len() || parts.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() + parts.len() * 5);
+    for part in parts {
+        let len = u16::try_from(part.len()).ok()?;
+        out.extend_from_slice(&[0x16, 0x03, 0x03]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(part);
+    }
+    Some(out)
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for HandshakeRecordSplitter<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for HandshakeRecordSplitter<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.pending_off < self.pending.len() {
+            std::task::ready!(self.poll_drain(cx))?;
+        }
+        if self.plaintext_handshake && !buf.is_empty() {
+            if let Some(split) = split_coalesced_tls12_handshake_record(buf) {
+                self.pending = split;
+                self.pending_off = 0;
+                if let Poll::Ready(Err(e)) = self.poll_drain(cx) {
+                    return Poll::Ready(Err(e));
+                }
+                return Poll::Ready(Ok(buf.len()));
+            }
+            if buf[0] != 0x16 {
+                self.plaintext_handshake = false;
+            }
+        }
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        std::task::ready!(self.poll_drain(cx))?;
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        std::task::ready!(self.poll_drain(cx))?;
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn intercept_policy<G, U>(
     guest: G,
@@ -419,7 +551,7 @@ where
     // an upstream connection open indefinitely.
     let guest = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        tokio_rustls::TlsAcceptor::from(server).accept(guest),
+        tokio_rustls::TlsAcceptor::from(server).accept(HandshakeRecordSplitter::new(guest)),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "guest TLS handshake"))??;
@@ -1056,5 +1188,39 @@ mod tests {
     fn a_key_that_is_not_pem_is_refused() {
         let original = Authority::generate().expect("a CA");
         assert!(Authority::from_pem(original.ca_pem(), "not a key").is_err());
+    }
+
+    #[test]
+    fn coalesced_tls12_handshake_record_splits_at_message_boundaries() {
+        // Two handshake messages coalesced into one TLS 1.2 record:
+        // ServerHello (type 2, 3-byte payload) + ServerHelloDone (type 14, 0-byte payload).
+        let coalesced = vec![
+            0x16, 0x03, 0x03, 0x00, 0x0b, // TLS Handshake record, len 11
+            0x02, 0x00, 0x00, 0x03, 0xaa, 0xbb, 0xcc, // msg 1 (7 bytes)
+            0x0e, 0x00, 0x00, 0x00, // msg 2 (4 bytes)
+        ];
+        let split =
+            split_coalesced_tls12_handshake_record(&coalesced).expect("must split 2 messages");
+        assert_eq!(
+            split,
+            vec![
+                0x16, 0x03, 0x03, 0x00, 0x07, 0x02, 0x00, 0x00, 0x03, 0xaa, 0xbb, 0xcc, 0x16, 0x03,
+                0x03, 0x00, 0x04, 0x0e, 0x00, 0x00, 0x00,
+            ]
+        );
+
+        // Single handshake message (e.g. TLS 1.3 ServerHello) is untouched.
+        let single = vec![
+            0x16, 0x03, 0x03, 0x00, 0x07, 0x02, 0x00, 0x00, 0x03, 0xaa, 0xbb, 0xcc,
+        ];
+        assert!(split_coalesced_tls12_handshake_record(&single).is_none());
+
+        // Non-handshake records (ChangeCipherSpec / ApplicationData) are untouched.
+        assert!(
+            split_coalesced_tls12_handshake_record(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]).is_none()
+        );
+        assert!(
+            split_coalesced_tls12_handshake_record(&[0x17, 0x03, 0x03, 0x00, 0x02, 1, 2]).is_none()
+        );
     }
 }

@@ -295,8 +295,17 @@ no network device at all.
 - **The guest.** It configures `eth0` itself, by the gateway's DHCP
   (10.0.2.15, router 10.0.2.2, resolver 10.0.2.3). The create call answers
   once `eth0` has its address, and fails if it has none within 10 seconds.
-  When the gateway intercepts HTTPS, its CA is appended to the guest's
-  bundle, as in a VM.
+  When the gateway intercepts HTTPS (such as with `--egress-secrets-file`),
+  its CA is appended to `/etc/ssl/certs/ca-certificates.crt` in the guest;
+  the MITM acceptor emits uncoalesced TLS 1.2 handshake records for
+  compatibility with lightweight BusyBox guests while verifying upstream TLS
+  against Web PKI and `--egress-upstream-ca`, and host-scoped secret
+  substitution, `SIGHUP` rotation/revocation, fork exclusion, and
+  pause/resume persistence work identically to `--backend vm`.
+- **Shields.** Signed ML-DSA-87 shields (`--shield-dir` and `--shield-guests`)
+  work live on `--backend wasm`: network rules enforce at each sandbox's
+  egress gateway without restarting, and guest syscall rules enforce inside
+  `unkernel.wasm` via `hv2-guest-agentd` seccomp user-notify.
 - **Private networks.** Its gateway routes to both this node's `/networks` and
   authenticated mTLS cluster private networks (`PrivateNetworks::LocalAndCluster`),
   as a VM sandbox's does (a peer is reached through its agent, over vsock).
