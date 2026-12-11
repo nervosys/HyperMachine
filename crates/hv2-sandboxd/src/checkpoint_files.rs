@@ -413,6 +413,7 @@ async fn open(state: &AppState, sandbox_id: &str, name: &str) -> Result<Reader, 
             Some(&checkpoint.path),
             tmp_disk.as_deref(),
             Some(&run_dir),
+            None,
         )
         .await
         .map_err(|e| {

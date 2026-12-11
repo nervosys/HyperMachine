@@ -278,6 +278,7 @@ pub(crate) async fn start_sandbox(
     restore: Option<&Path>,
     disk: Option<&Path>,
     run_dir: Option<&Path>,
+    initrd_extra: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::process_guest::{ProcessGuest, ProcessGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -294,6 +295,7 @@ pub(crate) async fn start_sandbox(
             restore,
             disk,
             run_dir,
+            initrd_extra,
         )
         .await;
     }
@@ -365,6 +367,7 @@ async fn start_wasm_machine(
     restore: Option<&Path>,
     disk: Option<&Path>,
     run_dir: Option<&Path>,
+    initrd_extra: Option<&Path>,
 ) -> Result<AgentVM, String> {
     use hv2_agent::wasm_guest::{WasmGuest, WasmGuestConfig};
     use hv2_agent::CapabilitySet;
@@ -376,6 +379,10 @@ async fn start_wasm_machine(
     config.net = net.map(Path::to_path_buf);
     config.restore = restore.map(Path::to_path_buf);
     config.disks = disk.map(Path::to_path_buf).into_iter().collect();
+    if let Some(extra) = initrd_extra {
+        config.initrd_extra = Some(extra.to_path_buf());
+        config.cmdline = Some(crate::initramfs::WASM_OCI_CMDLINE.to_string());
+    }
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     tokio::task::spawn_blocking(move || {
         let guest = WasmGuest::start(&config).map_err(|e| format!("starting wasm machine: {e}"))?;
@@ -406,6 +413,7 @@ pub(crate) async fn start_sandbox(
     _restore: Option<&Path>,
     _disk: Option<&Path>,
     _run_dir: Option<&Path>,
+    _initrd_extra: Option<&Path>,
 ) -> Result<AgentVM, String> {
     Err("--backend process requires Linux".to_string())
 }

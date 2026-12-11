@@ -129,13 +129,27 @@ Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, t
 
 Wasm snapshots hold unencrypted guest memory in owner-only `--process-dir/snapshots/` and are local to the node that took them — they are never written to or read from a VM `--snapshot-store`. Starting from a snapshot with a different `memoryMB` or with a `diskMount` is refused (400).
 
-## Step builds
+## OCI templates and step builds
 
-E2B's template build API (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files/{hash}`, `POST /v2/templates/{id}/builds/{buildID}`, `GET /templates/{id}/builds/{buildID}/status`) and Daytona `Dockerfile` builds work on `--backend wasm` when building from a wasm template or snapshot (`fromTemplate: "base"` or `FROM base` / `FROM <snapshot>`):
-
-- `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`, `ENTRYPOINT`, `CMD`, `startCmd`, `readyCmd`, and step-cache snapshots all run inside a wasm build sandbox and publish the resulting template as a node-local wasm snapshot under `--process-dir/snapshots/` (with `COPY` uploads stored owner-only under `--process-dir/uploads/`).
-- No `--guest-kit` is required for template-based builds on `--backend wasm`.
-- Building from an OCI base image (`fromImage` or `FROM <oci-image>`) is refused (400).
+- **OCI image templates (`POST /templates`, `fromImage`, Daytona `FROM <image>`).**
+  The node pulls `linux/arm64` OCI images directly from the registry (no Docker
+  daemon and no `--guest-kit` required), packs the OCI filesystem with the
+  aarch64 `hv2-guest-agentd` and `/etc/hv2/defaults.json` (`ENV`, `WORKDIR`,
+  `USER`) into an owner-only `.cpio` under `--process-dir/images/`, boots it
+  inside `unkernel.wasm` with `rdinit=/hv2/oci-init` (bringing up loopback and
+  `eth0` DHCP via unkernel's busybox before `pivot_root`ing cleanly into the
+  OCI root and execing `/hv2/agentd` as PID 1), and pre-warms `template.iusnap`
+  for fast copy-on-write restores. Works for both standard and shell-free /
+  distroless `linux/arm64` images; `amd64`-only images are refused.
+- **Step builds (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files/{hash}`,
+  `POST /v2/templates/{id}/builds/{buildID}`, `GET /templates/{id}/builds/{buildID}/status`)
+  and Daytona `Dockerfile` builds.** Work from both wasm templates/snapshots
+  (`fromTemplate: "base"` / `FROM base`) and `linux/arm64` OCI images
+  (`fromImage` / `FROM <oci-image>`). `RUN`, `COPY`, `ENV`, `WORKDIR`, `USER`,
+  `ENTRYPOINT`, `CMD`, `startCmd`, `readyCmd`, and step-cache snapshots all run
+  inside a wasm build sandbox and publish the resulting template as a
+  node-local wasm snapshot under `--process-dir/snapshots/` (with `COPY`
+  uploads stored owner-only under `--process-dir/uploads/`).
 
 ## Standby and warm pool
 
@@ -154,8 +168,7 @@ E2B's template build API (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files
 
 ## What is refused
 
-Resuming or forking at another size, `--disk-slot`, templates from OCI images
-and machines.
+Resuming or forking at another size, `--disk-slot`, and machines.
 
 ## Volumes
 

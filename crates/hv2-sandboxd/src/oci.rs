@@ -328,6 +328,35 @@ pub async fn pull(
     image: &str,
     credentials: Option<Credentials>,
 ) -> Result<Image, String> {
+    pull_for(policy, image, credentials, "amd64").await
+}
+
+/// Select the manifest entry in an OCI image index matching `linux/{arch}`,
+/// preferring `variant: null` (or `"v8"` for `arm64`).
+fn select_platform<'a>(manifests: &'a [Value], arch: &str) -> Option<&'a Value> {
+    manifests
+        .iter()
+        .find(|m| {
+            m["platform"]["os"] == "linux"
+                && m["platform"]["architecture"] == arch
+                && (m["platform"]["variant"].is_null()
+                    || (arch == "arm64" && m["platform"]["variant"] == "v8"))
+        })
+        .or_else(|| {
+            manifests
+                .iter()
+                .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == arch)
+        })
+}
+
+/// Pull `image` for `linux/{arch}` (e.g. `"amd64"` for microVMs or `"arm64"`
+/// for `--backend wasm`) and assemble its filesystem.
+pub async fn pull_for(
+    policy: &Policy,
+    image: &str,
+    credentials: Option<Credentials>,
+    arch: &str,
+) -> Result<Image, String> {
     let reference = Reference::parse(image)?;
     let mut registry = Registry {
         policy: policy.clone(),
@@ -344,19 +373,8 @@ pub async fn pull(
     let mut digest = reference.reference.clone();
     // An index names one manifest per platform.
     if let Some(manifests) = manifest["manifests"].as_array() {
-        let chosen = manifests
-            .iter()
-            .find(|m| {
-                m["platform"]["os"] == "linux"
-                    && m["platform"]["architecture"] == "amd64"
-                    && m["platform"]["variant"].is_null()
-            })
-            .or_else(|| {
-                manifests.iter().find(|m| {
-                    m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64"
-                })
-            })
-            .ok_or_else(|| format!("{image} has no linux/amd64 image"))?;
+        let chosen = select_platform(manifests, arch)
+            .ok_or_else(|| format!("{image} has no linux/{arch} image"))?;
         digest = chosen["digest"]
             .as_str()
             .ok_or("an index entry without a digest")?
@@ -373,6 +391,16 @@ pub async fn pull(
         .to_string();
     let config: Value = serde_json::from_slice(&registry.blob(&config_digest, 16 << 20).await?)
         .map_err(|e| format!("{image}: the config did not parse: {e}"))?;
+    if let Some(got_os) = config["os"].as_str().filter(|o| !o.is_empty()) {
+        if got_os != "linux" {
+            return Err(format!("{image} is for {got_os}, not linux/{arch}"));
+        }
+    }
+    if let Some(got_arch) = config["architecture"].as_str().filter(|a| !a.is_empty()) {
+        if got_arch != arch {
+            return Err(format!("{image} is for linux/{got_arch}, not linux/{arch}"));
+        }
+    }
     let env = config["config"]["Env"]
         .as_array()
         .map(|vars| {
@@ -1169,5 +1197,24 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("169.254.169.254"), "{e}");
         assert!(e.contains("no public address"), "{e}");
+    }
+
+    #[test]
+    fn select_platform_picks_linux_arm64_v8_and_amd64() {
+        let index = serde_json::json!([
+            {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}},
+            {"digest": "sha256:arm64v8", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            {"digest": "sha256:arm64other", "platform": {"os": "linux", "architecture": "arm64", "variant": "v9"}},
+        ]);
+        let list = index.as_array().unwrap();
+        assert_eq!(
+            select_platform(list, "amd64").unwrap()["digest"],
+            "sha256:amd"
+        );
+        assert_eq!(
+            select_platform(list, "arm64").unwrap()["digest"],
+            "sha256:arm64v8"
+        );
+        assert!(select_platform(list, "riscv64").is_none());
     }
 }
