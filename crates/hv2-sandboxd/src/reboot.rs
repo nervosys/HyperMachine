@@ -129,11 +129,16 @@ pub(crate) async fn resize_route(
             "give cpuCount, memoryMB or both: the size to reboot it at",
         );
     }
-    let current = state.sandboxes.lock().get(&sandbox_id).map(|live| Sizes {
-        cpus: live.record.cpu_count,
-        memory_mb: live.record.memory_mb,
+    let current = state.sandboxes.lock().get(&sandbox_id).map(|live| {
+        (
+            Sizes {
+                cpus: live.record.cpu_count,
+                memory_mb: live.record.memory_mb,
+            },
+            live.descriptor.template_id.clone(),
+        )
     });
-    let Some(current) = current else {
+    let Some((current, descriptor_template_id)) = current else {
         let paused = state.paused.lock().contains_key(&sandbox_id)
             || state
                 .store
@@ -155,11 +160,19 @@ pub(crate) async fn resize_route(
         Ok(size) => size,
         Err(why) => return api_error(StatusCode::BAD_REQUEST, why),
     };
-    if crate::is_wasm(&state) && size.cpus != 1 {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "a wasm machine has one vCPU; omit cpuCount or set it to 1",
-        );
+    if crate::is_wasm(&state) {
+        if size.cpus != 1 {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+            );
+        }
+        if size != current && !state.initrds.read().contains_key(&descriptor_template_id) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "a sandbox created from a wasm snapshot can only run at its saved memoryMB",
+            );
+        }
     }
     let answer = |size: Sizes, resized: bool| {
         Json(json!({
@@ -267,6 +280,18 @@ pub(crate) async fn reboot(
     // Unroutable while it is down, and its guest gone before another starts.
     forwards::stop(state, sandbox_id);
     state.routes.remove_sandbox(sandbox_id);
+    if crate::is_wasm(state)
+        && disks::holds_one(sandbox_id)
+        && old_vm.state() != hv2_core::VMState::Stopped
+    {
+        let _ = old_vm
+            .exec_in_guest(
+                "/bin/sh",
+                &["-c".to_string(), "sync".to_string()],
+                Duration::from_secs(10),
+            )
+            .await;
+    }
     if let Err(e) = old_vm.stop().await {
         tracing::debug!("stopping {sandbox_id}'s old guest: {e}");
     }

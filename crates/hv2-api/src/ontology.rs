@@ -5427,13 +5427,18 @@ impl HyperMachineOntology {
                     resident and wakes it with `SIGCONT` on incoming traffic or saves. \
                     Resuming, restoring checkpoints, and starting from named \
                     snapshots or built templates stay local to this node (wasm images are \
-                    never published to a VM `--snapshot-store`), at the saved size, with \
-                    clock set and RNG reseeded; open connections end, listeners survive. \
+                    never published to a VM `--snapshot-store`), with clock set and RNG \
+                    reseeded; open connections end, listeners survive. Resuming or forking a \
+                    template-backed sandbox at another `memoryMB` (`cpuCount == 1`) boots at \
+                    the new size carrying its `diskMount` (or disk copy), `volumeMounts`, \
+                    `network`, and `envVars` (sandboxes started from a memory-only named \
+                    snapshot resume/fork only at their saved `memoryMB`). \
                     Reading checkpoint files restores the checkpoint into a temporary wasm \
                     machine with zero network egress and a scratch copy of any checkpointed \
                     disk. On a `--network` node (or a machine with `network`) its `eth0` is \
                     behind its own egress gateway, with the same policy, DNS and decision log \
-                    as a VM; it reaches this node's private networks but not the cluster's. \
+                    as a VM; sandboxes reach both this node's `/networks` and authenticated \
+                    mTLS cluster private networks. \
                     That policy holds only while the wasm boundary does: each `iu` process \
                     runs with scrubbed environment, `no_new_privs`, `dumpable=0`, `core=0`, \
                     read-only precompiled `.cwasm` cache, per-sandbox snapshot staging, and \
@@ -5441,9 +5446,8 @@ impl HyperMachineOntology {
                     `--require-wasm-confinement`) Landlock filesystem, TCP-deny (ABI >= 4), \
                     and signal/abstract-Unix scope (ABI >= 6) confinement — but UDP/non-TCP \
                     sockets remain outside Landlock and Wasmtime/Cranelift is software \
-                    isolation, weaker than hardware virtualization. Resuming or forking at \
-                    another size, `--disk-slot`, multi-vCPU requests, and firmware disk \
-                    `image` machines are refused."
+                    isolation, weaker than hardware virtualization. `--disk-slot`, \
+                    multi-vCPU requests, and firmware disk `image` machines are refused."
                     .to_string(),
                 applies_to: [
                     "node_create_sandbox",

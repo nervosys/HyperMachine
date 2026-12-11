@@ -2440,6 +2440,7 @@ async fn bring_up(
                         state,
                         spare_net,
                         sandbox_id,
+                        &vm,
                         spec,
                         team,
                         vm.wasm_waker(),
@@ -2484,7 +2485,7 @@ async fn bring_up(
                         .as_deref()
                         .ok_or_else(|| internal("network requires --backend wasm".to_string()))?;
                     Some(
-                        start_wasm_network(state, run_dir, sandbox_id, spec, team)
+                        start_wasm_network(state, run_dir, sandbox_id, spec, true, team)
                             .map_err(internal)?,
                     )
                 }
@@ -2500,7 +2501,9 @@ async fn bring_up(
                 sizes.cpus,
                 sizes.memory_mb,
                 state.opts.ready_timeout,
-                wasm_network.as_ref().map(|(socket, _, _)| socket.as_path()),
+                wasm_network
+                    .as_ref()
+                    .map(|(socket, _, _, _)| socket.as_path()),
                 snapshot.filter(|_| is_wasm(state)),
                 disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
                 wasm_run_dir.as_deref(),
@@ -2510,7 +2513,7 @@ async fn bring_up(
             let vm = match started {
                 Ok(vm) => vm,
                 Err(e) => {
-                    if let Some((_, network, _)) = &wasm_network {
+                    if let Some((_, network, _, _)) = &wasm_network {
                         network.bridge.abort();
                     }
                     if let Some(dir) = &wasm_run_dir {
@@ -2521,10 +2524,13 @@ async fn bring_up(
             };
             let vm = Arc::new(vm);
             let mut startup_cleanup = StartupVmCleanup::new(Arc::clone(&vm));
-            let (network, wake_slot) = match wasm_network {
-                Some((_, network, wake_slot)) => (Some(network), Some(wake_slot)),
-                None => (None, None),
+            let (network, wake_slot, vm_slot) = match wasm_network {
+                Some((_, network, wake_slot, vm_slot)) => (Some(network), Some(wake_slot), vm_slot),
+                None => (None, None, None),
             };
+            if let Some(slot) = vm_slot {
+                let _ = slot.set(Arc::downgrade(&vm));
+            }
             if let (Some(slot), Some(waker)) = (wake_slot, vm.wasm_waker()) {
                 let _ = slot.set(waker);
             }
@@ -4241,6 +4247,18 @@ async fn pause_sandbox(
     forwards::stop(state, sandbox_id);
     state.routes.remove_sandbox(sandbox_id);
     let snapshot = if let Some(proc_cfg) = state.process.as_ref().filter(|_| is_wasm(state)) {
+        // Flush any mounted block disk before saving so a later resized resume
+        // (which cold-boots against the disk) sees writes made right before pause.
+        if disks::holds_one(sandbox_id) {
+            let _ = live
+                .vm
+                .exec_in_guest(
+                    "/bin/sh",
+                    &["-c".to_string(), "sync".to_string()],
+                    Duration::from_secs(10),
+                )
+                .await;
+        }
         // A wasm machine's files are in its memory: saved, or it is not
         // paused.
         match process_backend::save_wasm_machine(proc_cfg, sandbox_id, &live.vm).await {
@@ -4552,14 +4570,27 @@ async fn resume_sandbox(
     // At another size it boots, with what a reboot gives a guest; at its own,
     // its memory is restored and has all of that already.
     let fresh = size != own;
-    if fresh && is_wasm(state) {
-        give_back(paused);
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "a wasm machine resumes at its own size: its files are in its memory, which \
-             cannot be carried to another size, and booting it fresh would lose them"
-                .into(),
-        ));
+    if is_wasm(state) {
+        if size.cpus != 1 {
+            give_back(paused);
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "a wasm machine has one vCPU; omit cpuCount or set it to 1".into(),
+            ));
+        }
+        if fresh
+            && !state
+                .initrds
+                .read()
+                .contains_key(&paused.descriptor.template_id)
+        {
+            give_back(paused);
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "a sandbox created from a wasm snapshot can only resume at its saved memoryMB"
+                    .into(),
+            ));
+        }
     }
     let (env, files) = if fresh {
         (env_vars::kept(sandbox_id), env_vars::kept_files(sandbox_id))
@@ -5085,6 +5116,7 @@ async fn fork_route(
     ));
     let (
         template_id,
+        descriptor_template_id,
         metadata,
         network,
         source_request,
@@ -5111,6 +5143,7 @@ async fn fork_route(
                 (
                     Arc::clone(&live.vm),
                     live.record.template_id.clone(),
+                    live.descriptor.template_id.clone(),
                     live.record.metadata.clone(),
                     live.network.as_ref().map(|n| NetworkSpec {
                         policy: n.gateway.policy(),
@@ -5134,6 +5167,7 @@ async fn fork_route(
         let Some((
             vm,
             template_id,
+            descriptor_template_id,
             metadata,
             network,
             source_request,
@@ -5174,12 +5208,19 @@ async fn fork_route(
             },
         };
         let fresh = fork_size != size;
-        if fresh && wasm {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "a wasm machine forks at its own size: its files are in its memory, which \
-                 cannot be carried to another size",
-            );
+        if wasm {
+            if fork_size.cpus != 1 {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "a wasm machine has one vCPU; omit cpuCount or set it to 1",
+                );
+            }
+            if fresh && !state.initrds.read().contains_key(&descriptor_template_id) {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "a sandbox created from a wasm snapshot can only fork at its saved memoryMB",
+                );
+            }
         }
         let started = std::time::Instant::now();
         // A sandbox with a disk booted, so its memory is written whole; and
@@ -5208,62 +5249,92 @@ async fn fork_route(
             Ok(claims)
         };
         let checkpointed = if let Some(proc_cfg) = state.process.as_ref().filter(|_| wasm) {
-            // Saved while it runs on; every fork maps the one image. Its disk
-            // is copied as the image is taken, and each fork's own copy made
-            // from that, while the source writes on to its own.
-            match process_backend::checkpoint_wasm_machine(proc_cfg, &sandbox_id, &vm, with_disk)
+            if fresh && !with_disk {
+                // Forks of another memoryMB without a disk boot fresh at the
+                // requested size: the live source does not need to be saved.
+                Ok((0..count).map(|_| None).collect())
+            } else {
+                // Resized forks boot a fresh kernel against the copied disk;
+                // flush dirty page-cache writes before `iu` copies `/dev/wda`.
+                if fresh && with_disk {
+                    let _ = vm
+                        .exec_in_guest(
+                            "/bin/sh",
+                            &["-c".to_string(), "sync".to_string()],
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                }
+                // Saved while it runs on; every same-size fork maps the one
+                // image. With a disk, `iu` parks the guest and copies `/dev/wda`
+                // crash-consistently so each fork (same-size or resized) gets
+                // its own copy while the source writes on to its own.
+                match process_backend::checkpoint_wasm_machine(
+                    proc_cfg,
+                    &sandbox_id,
+                    &vm,
+                    with_disk,
+                )
                 .await
-            {
-                Ok((image, written)) => {
-                    tracing::info!("forking wasm machine {sandbox_id}: {written}");
-                    // `iu` closes open vsock streams on save, including active
-                    // 9P `trans=fd` volume mounts: re-attach them on the live
-                    // source before returning.
-                    if !volume_mounts.is_empty() {
-                        if let Err(e) =
-                            volumes::mount(&state, creator.1.as_ref(), &vm, &volume_mounts).await
-                        {
-                            tracing::warn!(
-                                "re-mounting {sandbox_id}'s volumes after wasm fork: {e}"
-                            );
+                {
+                    Ok((image, written)) => {
+                        tracing::info!("forking wasm machine {sandbox_id}: {written}");
+                        // `iu` closes open vsock streams on save, including active
+                        // 9P `trans=fd` volume mounts: re-attach them on the live
+                        // source before returning.
+                        if !volume_mounts.is_empty() {
+                            if let Err(e) =
+                                volumes::mount(&state, creator.1.as_ref(), &vm, &volume_mounts)
+                                    .await
+                            {
+                                tracing::warn!(
+                                    "re-mounting {sandbox_id}'s volumes after wasm fork: {e}"
+                                );
+                            }
                         }
-                    }
-                    checkpoint = image;
-                    if with_disk {
-                        let taken = process_backend::checkpoint_disk(&checkpoint);
-                        let from = taken.clone();
-                        let (state, source, ids) =
-                            (Arc::clone(&state), sandbox_id.clone(), fork_ids.clone());
-                        let claims = tokio::task::spawn_blocking(move || {
-                            let mut claims = Vec::with_capacity(ids.len());
-                            for id in &ids {
-                                match disks::fork_for_from(&state, &source, id, Some(&from)) {
-                                    Ok(claim) => claims.push(Some(claim)),
-                                    Err(e) => {
-                                        for claim in claims.drain(..).flatten() {
-                                            let serial = claim.serial.clone();
-                                            drop(claim);
-                                            disks::discard(&state, &serial);
+                        if fresh {
+                            // Resized forks boot fresh at `fork_size` and do
+                            // not restore the source's memory image.
+                            let _ = std::fs::remove_file(&image);
+                        } else {
+                            checkpoint = image.clone();
+                        }
+                        if with_disk {
+                            let taken = process_backend::checkpoint_disk(&image);
+                            let from = taken.clone();
+                            let (state, source, ids) =
+                                (Arc::clone(&state), sandbox_id.clone(), fork_ids.clone());
+                            let claims = tokio::task::spawn_blocking(move || {
+                                let mut claims = Vec::with_capacity(ids.len());
+                                for id in &ids {
+                                    match disks::fork_for_from(&state, &source, id, Some(&from)) {
+                                        Ok(claim) => claims.push(Some(claim)),
+                                        Err(e) => {
+                                            for claim in claims.drain(..).flatten() {
+                                                let serial = claim.serial.clone();
+                                                drop(claim);
+                                                disks::discard(&state, &serial);
+                                            }
+                                            return Err(hv2_agent::AgentError::Script(e));
                                         }
-                                        return Err(hv2_agent::AgentError::Script(e));
                                     }
                                 }
-                            }
-                            Ok(claims)
-                        })
-                        .await
-                        .unwrap_or_else(|e| {
-                            Err(hv2_agent::AgentError::Script(format!(
-                                "copying the disk for the forks: {e}"
-                            )))
-                        });
-                        let _ = std::fs::remove_file(&taken);
-                        claims
-                    } else {
-                        Ok((0..count).map(|_| None).collect())
+                                Ok(claims)
+                            })
+                            .await
+                            .unwrap_or_else(|e| {
+                                Err(hv2_agent::AgentError::Script(format!(
+                                    "copying the disk for the forks: {e}"
+                                )))
+                            });
+                            let _ = std::fs::remove_file(&taken);
+                            claims
+                        } else {
+                            Ok((0..count).map(|_| None).collect())
+                        }
                     }
+                    Err(e) => Err(hv2_agent::AgentError::Script(e)),
                 }
-                Err(e) => Err(hv2_agent::AgentError::Script(e)),
             }
         } else if fresh && with_disk {
             // Forks of another size take none of its memory: the source is
@@ -5299,6 +5370,7 @@ async fn fork_route(
         }
         (
             template_id,
+            descriptor_template_id,
             metadata,
             network,
             source_request,
@@ -5325,6 +5397,7 @@ async fn fork_route(
             let state = Arc::clone(&state);
             let checkpoint = checkpoint.clone();
             let template_id = template_id.clone();
+            let descriptor_template_id = descriptor_template_id.clone();
             let metadata = metadata.clone();
             let network = network.clone();
             let network_request = source_request.clone();
@@ -5380,7 +5453,7 @@ async fn fork_route(
                 };
                 let started_at_ms = now_ms();
                 let descriptor = SandboxResponse {
-                    template_id: template_id.clone(),
+                    template_id: descriptor_template_id,
                     sandbox_id: fork_id.clone(),
                     client_id: fork_id.clone(),
                     envd_version: ENVD_VERSION.to_string(),
@@ -5715,12 +5788,12 @@ impl HostGit {
 enum PrivateNetworks<'a> {
     /// None: a machine is not a sandbox the networks know.
     Neither,
-    /// This node's own (`/networks`), which need nothing of the guest's.
-    /// Only wasm machines, which are Linux only, have just these.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    Local,
     /// This node's, then the cluster's, which reach back into this VM.
     LocalAndCluster(&'a Arc<AgentVM>),
+    /// Same as [`Self::LocalAndCluster`] when the gateway starts before its
+    /// [`AgentVM`] exists (`--backend wasm` binding `net.sock` before launch).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    LocalAndClusterDeferred(&'a WasmVmSlot),
 }
 
 /// A sandbox's gateway, configured from its network spec and this node:
@@ -5751,7 +5824,11 @@ fn build_gateway(
                 private_source::for_gateway(state, sandbox_id, vm)
                     .map_err(|_| "configuring private gateway failed".to_string())?
             }
-            _ => None,
+            PrivateNetworks::LocalAndClusterDeferred(slot) => {
+                private_source::for_gateway_deferred(state, sandbox_id, Arc::clone(slot))
+                    .map_err(|_| "configuring private gateway failed".to_string())?
+            }
+            PrivateNetworks::Neither => None,
         };
         builder = builder.private_network(match cluster {
             // Cross-node (cluster) membership layers on top of same-node
@@ -5865,11 +5942,12 @@ async fn start_network(
 /// Put a gateway at the far end of a wasm machine's network link: a Unix
 /// socket in the launch's `run_dir`, bound now so that `iu --net` (started
 /// next) connects at once, and the guest's DHCP at boot is answered. Returns
-/// the socket to give `iu`.
-///
-/// It reaches this node's private networks (`/networks`), as a VM sandbox
-/// does, but not the cluster's: their router reaches back into a VM.
+/// the socket to give `iu`, its gateway handle, its wake slot, and (when
+/// `private` is `true`, for sandboxes) the deferred VM slot that `bring_up`
+/// populates once `WasmGuest::start` returns the [`AgentVM`] so both
+/// node-local `/networks` and mTLS cluster private networks work.
 type WasmWakeSlot = Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>;
+type WasmVmSlot = Arc<std::sync::OnceLock<std::sync::Weak<AgentVM>>>;
 
 #[cfg(target_os = "linux")]
 struct WasmNetSocketCleanup {
@@ -5891,8 +5969,17 @@ fn start_wasm_network(
     run_dir: &std::path::Path,
     sandbox_id: &str,
     spec: NetworkSpec,
+    private: bool,
     team: Option<&hv2_cluster::ownership::TeamId>,
-) -> Result<(std::path::PathBuf, LiveNetwork, WasmWakeSlot), String> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        LiveNetwork,
+        WasmWakeSlot,
+        Option<WasmVmSlot>,
+    ),
+    String,
+> {
     process_backend::make_owner_only_dir(run_dir)?;
     let socket = run_dir.join("net.sock");
     let _ = std::fs::remove_file(&socket);
@@ -5903,7 +5990,12 @@ fn start_wasm_network(
             socket.display()
         )
     })?;
-    let gateway = match build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team) {
+    let vm_slot = private.then(|| Arc::new(std::sync::OnceLock::new()));
+    let private_nets = match &vm_slot {
+        Some(slot) => PrivateNetworks::LocalAndClusterDeferred(slot),
+        None => PrivateNetworks::Neither,
+    };
+    let gateway = match build_gateway(state, sandbox_id, private_nets, spec, team) {
         Ok(gateway) => gateway,
         Err(e) => {
             drop(listener);
@@ -5949,6 +6041,7 @@ fn start_wasm_network(
             bridge: carrier,
         },
         wake_slot,
+        vm_slot,
     ))
 }
 
@@ -5958,8 +6051,17 @@ fn start_wasm_network(
     _run_dir: &std::path::Path,
     _sandbox_id: &str,
     _spec: NetworkSpec,
+    _private: bool,
     _team: Option<&hv2_cluster::ownership::TeamId>,
-) -> Result<(std::path::PathBuf, LiveNetwork, WasmWakeSlot), String> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        LiveNetwork,
+        WasmWakeSlot,
+        Option<WasmVmSlot>,
+    ),
+    String,
+> {
     Err("--backend wasm requires Linux".to_string())
 }
 
@@ -5970,11 +6072,18 @@ fn attach_wasm_spare_network(
     state: &Arc<AppState>,
     spare_net: pool::WasmSpareNet,
     sandbox_id: &str,
+    vm: &Arc<AgentVM>,
     spec: NetworkSpec,
     team: Option<&hv2_cluster::ownership::TeamId>,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<LiveNetwork, String> {
-    let gateway = build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team)?;
+    let gateway = build_gateway(
+        state,
+        sandbox_id,
+        PrivateNetworks::LocalAndCluster(vm),
+        spec,
+        team,
+    )?;
     let (stream, socket, run_dir) = spare_net
         .into_parts()
         .ok_or_else(|| "wasm spare network stream already taken".to_string())?;
@@ -6005,6 +6114,7 @@ fn attach_wasm_spare_network(
     _state: &Arc<AppState>,
     _spare_net: pool::WasmSpareNet,
     _sandbox_id: &str,
+    _vm: &Arc<AgentVM>,
     _spec: NetworkSpec,
     _team: Option<&hv2_cluster::ownership::TeamId>,
     _waker: Option<Arc<dyn Fn() + Send + Sync>>,

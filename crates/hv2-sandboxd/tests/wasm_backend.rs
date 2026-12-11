@@ -4774,6 +4774,314 @@ async fn wasm_confinement_hardens_iu_processes_and_resize_enforces_one_vcpu() {
     let _ = child.wait();
 }
 
+/// Resizing on resume and fork (`memoryMB`) on `--backend wasm`:
+/// - `POST /sandboxes/{id}/fork` with a new `memoryMB` (with and without a
+///   `diskMount`) boots forks at the requested size carrying copied disks,
+///   9P `volumeMounts`, `envVars`, and gateway `network`, while refusing
+///   `cpuCount != 1` (400)
+/// - `POST /sandboxes/{id}/resume` with a new `memoryMB` boots at the new size
+///   carrying the sandbox's `diskMount`, 9P `volumeMounts`, `envVars`, and
+///   gateway `network`, while refusing `cpuCount != 1` (400)
+/// - A sandbox created from a memory-only named wasm snapshot refuses resized
+///   fork/resume cleanly (400)
+#[tokio::test]
+async fn wasm_resizes_on_resume_and_fork_keeping_disks_volumes_env_and_network() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("resize-rf");
+    let disk_dir = scratch.base.join("disks");
+    let vol_dir = scratch.base.join("volumes");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--memory-mb",
+            "256",
+            "--disk-dir",
+            disk_dir.to_str().expect("disk_dir"),
+            "--volume-dir",
+            vol_dir.to_str().expect("vol_dir"),
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({exited}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let post = |path: String, body: Value| {
+        let req = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = req.send().await.expect("POST");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let cmd_owned = cmd.to_string();
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 30 }));
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    // Provision a disk and a 9P volume.
+    let (status, disk) = post(
+        "/disks".to_string(),
+        json!({ "name": "rf-disk", "sizeMiB": 64 }),
+    )
+    .await;
+    assert_eq!(status, 201, "create disk: {disk}\n{}", log());
+    let (status, vol) = post("/volumes".to_string(), json!({ "name": "rf-vol" })).await;
+    assert_eq!(status, 201, "create volume: {vol}\n{}", log());
+
+    // 1. Source sandbox at 256 MiB with diskMount, volumeMounts, envVars, and network.
+    let (status, src) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 180,
+            "allowInternetAccess": false,
+            "diskMount": { "name": "rf-disk", "path": "/data" },
+            "volumeMounts": [{ "name": "rf-vol", "path": "/shared" }],
+            "envVars": { "KEEP_ME": "across-resize" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create source: {src}\n{}", log());
+    let src_id = src["sandboxID"].as_str().expect("src_id").to_string();
+    assert_eq!(
+        exec(
+            src_id.clone(),
+            "echo disk-v1 > /data/disk.txt && echo vol-v1 > /shared/vol.txt && echo $KEEP_ME"
+        )
+        .await,
+        "across-resize"
+    );
+
+    // Multi-vCPU resized fork is refused (400).
+    let (status, bad_fork) = post(
+        format!("/sandboxes/{src_id}/fork"),
+        json!({ "count": 1, "cpuCount": 2, "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(status, 400, "multi-vCPU fork refused: {bad_fork}");
+
+    // 2. Resized fork WITH disk at 384 MiB keeps copied disk, shared volume,
+    //    envVars, and eth0 gateway, while source stays alive and diverges cleanly.
+    let (status, forks) = post(
+        format!("/sandboxes/{src_id}/fork"),
+        json!({ "count": 1, "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(status, 201, "resized fork with disk: {forks}\n{}", log());
+    let fork_id = forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .expect("fork_id")
+        .to_string();
+    let fork_mem: u64 = exec(fork_id.clone(), "awk '/MemTotal/{print $2}' /proc/meminfo")
+        .await
+        .parse()
+        .expect("fork mem");
+    assert!(
+        fork_mem > 300_000,
+        "expected ~384 MiB MemTotal in resized fork, got {fork_mem} KiB"
+    );
+    assert_eq!(
+        exec(
+            fork_id.clone(),
+            "cat /data/disk.txt && cat /shared/vol.txt && echo $KEEP_ME"
+        )
+        .await,
+        "disk-v1\nvol-v1\nacross-resize"
+    );
+    let fork_net = exec(fork_id.clone(), "ip -4 addr show eth0").await;
+    assert!(fork_net.contains("10.0.2.15/24"), "{fork_net}");
+    // Divergent disk write on fork does not touch source's disk.
+    let _ = exec(fork_id.clone(), "echo fork-only > /data/disk.txt").await;
+    assert_eq!(exec(src_id.clone(), "cat /data/disk.txt").await, "disk-v1");
+    assert_eq!(exec(src_id.clone(), "cat /shared/vol.txt").await, "vol-v1");
+
+    // 3. Pause source and test resized resume (with disk, volume, envVars, network).
+    //    Write an unsynced marker before pause to verify disk durability.
+    let _ = exec(src_id.clone(), "echo before-pause > /data/pause.txt").await;
+    let pause = client
+        .post(format!("{base}/sandboxes/{src_id}/pause"))
+        .send()
+        .await
+        .expect("pause");
+    assert_eq!(pause.status().as_u16(), 204, "{}", log());
+
+    // Multi-vCPU resized resume is refused (400) and leaves sandbox paused.
+    let (status, bad_resume) = post(
+        format!("/sandboxes/{src_id}/resume"),
+        json!({ "cpuCount": 2, "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(status, 400, "multi-vCPU resume refused: {bad_resume}");
+
+    let (status, resumed) = post(
+        format!("/sandboxes/{src_id}/resume"),
+        json!({ "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(status, 201, "resized resume: {resumed}\n{}", log());
+    let resumed_mem: u64 = exec(src_id.clone(), "awk '/MemTotal/{print $2}' /proc/meminfo")
+        .await
+        .parse()
+        .expect("resumed mem");
+    assert!(
+        resumed_mem > 300_000,
+        "expected ~384 MiB MemTotal after resized resume, got {resumed_mem} KiB"
+    );
+    assert_eq!(
+        exec(
+            src_id.clone(),
+            "cat /data/disk.txt && cat /data/pause.txt && cat /shared/vol.txt && echo $KEEP_ME"
+        )
+        .await,
+        "disk-v1\nbefore-pause\nvol-v1\nacross-resize"
+    );
+    let resumed_net = exec(src_id.clone(), "ip -4 addr show eth0").await;
+    assert!(resumed_net.contains("10.0.2.15/24"), "{resumed_net}");
+
+    // 4. Resized fork WITHOUT disk (zero source pause) + named snapshot refusal.
+    let (status, plain) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 180,
+            "allowInternetAccess": false,
+            "volumeMounts": [{ "name": "rf-vol", "path": "/shared" }],
+            "envVars": { "PLAIN_ENV": "kept-no-disk" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "create plain: {plain}\n{}", log());
+    let plain_id = plain["sandboxID"].as_str().expect("plain_id").to_string();
+    let (status, plain_forks) = post(
+        format!("/sandboxes/{plain_id}/fork"),
+        json!({ "count": 1, "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "resized fork without disk: {plain_forks}\n{}",
+        log()
+    );
+    let plain_fork_id = plain_forks[0]["sandbox"]["sandboxID"]
+        .as_str()
+        .expect("plain_fork_id")
+        .to_string();
+    assert_eq!(
+        exec(
+            plain_fork_id.clone(),
+            "cat /shared/vol.txt && echo $PLAIN_ENV"
+        )
+        .await,
+        "vol-v1\nkept-no-disk"
+    );
+    let pf_mem: u64 = exec(
+        plain_fork_id.clone(),
+        "awk '/MemTotal/{print $2}' /proc/meminfo",
+    )
+    .await
+    .parse()
+    .expect("pf mem");
+    assert!(pf_mem > 300_000, "got {pf_mem} KiB");
+
+    // A sandbox started from a memory-only named wasm snapshot refuses resized
+    // fork/resume cleanly (400) because no bootable rootfs exists for it.
+    let (status, snap) = post(
+        format!("/sandboxes/{plain_id}/snapshots"),
+        json!({ "name": "mem-only-snap" }),
+    )
+    .await;
+    assert_eq!(status, 201, "create snapshot: {snap}\n{}", log());
+    let (status, from_snap) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "mem-only-snap",
+            "timeout": 120,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "from snapshot: {from_snap}\n{}", log());
+    let snap_sbx = from_snap["sandboxID"]
+        .as_str()
+        .expect("snap_sbx")
+        .to_string();
+    let (status, refused_resize) = post(
+        format!("/sandboxes/{snap_sbx}/resize"),
+        json!({ "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "snapshot live resize refused: {refused_resize}"
+    );
+    let (status, refused_fork) = post(
+        format!("/sandboxes/{snap_sbx}/fork"),
+        json!({ "count": 1, "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(status, 400, "snapshot resized fork refused: {refused_fork}");
+    let pause_snap = client
+        .post(format!("{base}/sandboxes/{snap_sbx}/pause"))
+        .send()
+        .await
+        .expect("pause snap sbx");
+    assert_eq!(pause_snap.status().as_u16(), 204);
+    let (status, refused_resume) = post(
+        format!("/sandboxes/{snap_sbx}/resume"),
+        json!({ "memoryMB": 384 }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "snapshot resized resume refused: {refused_resume}"
+    );
+
+    for id in [&snap_sbx, &plain_fork_id, &plain_id, &fork_id, &src_id] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

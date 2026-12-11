@@ -78,7 +78,13 @@ listening on ports keep listening.
 The image is the sandbox's whole memory: whatever its programs held,
 environment variables, tokens and keys included, sits unencrypted in an
 owner-only directory until the sandbox is resumed or deleted. A paused wasm
-sandbox resumes only on the node that paused it, and only at its own size.
+sandbox resumes only on the node that paused it. Resuming at the saved size
+restores its memory copy-on-write; resuming with a different `memoryMB` (for a
+template-backed sandbox, keeping `cpuCount: 1`) boots fresh (or restores a
+sized template) at the new size while carrying its `diskMount`, `volumeMounts`,
+`network`, and `envVars` — the same semantics as `--backend vm`. Sandboxes
+started from a memory-only named wasm snapshot can only resume at their saved
+`memoryMB`.
 
 ## Forking
 
@@ -109,7 +115,11 @@ them. The source is the node's first machine, which compiled the kernel; a
 compiler's leftover heap is the rest of its size.
 
 Everything in the source's memory is in every fork: files, processes,
-environment, and any keys or tokens a program held.
+environment, and any keys or tokens a program held. Forking with a different
+`memoryMB` (keeping `cpuCount: 1`, for template-backed sandboxes) boots each
+fork at the requested size (restoring a sized template when cached) with its
+own copy of any `diskMount`, plus the source's `volumeMounts`, `network`, and
+`envVars`.
 
 ## Checkpoints
 
@@ -201,8 +211,9 @@ and `PATCH` resizing) work on `--backend wasm` under `--machine-dir`:
 
 ## What is refused
 
-Resuming or forking at another size, `--disk-slot`, multi-vCPU requests, and
-firmware disk `image` machines.
+`--disk-slot` (IronUnkernel's `iu --restore` requires matching disk sizes),
+multi-vCPU requests (`cpuCount != 1`), firmware disk `image` machines, and
+resizing a sandbox created from a memory-only named wasm snapshot.
 
 ## Volumes
 
@@ -270,11 +281,11 @@ no network device at all.
   once `eth0` has its address, and fails if it has none within 10 seconds.
   When the gateway intercepts HTTPS, its CA is appended to the guest's
   bundle, as in a VM.
-- **Private networks.** Its gateway routes to this node's `/networks`, as a
-  VM sandbox's does (a peer is reached through its agent, over vsock), but
-  not to the cluster's, whose router reaches back into a VM. End-to-end tests
-  verify wasm sandboxes and their forks reaching each other by alias while
-  non-members are blocked.
+- **Private networks.** Its gateway routes to both this node's `/networks` and
+  authenticated mTLS cluster private networks (`PrivateNetworks::LocalAndCluster`),
+  as a VM sandbox's does (a peer is reached through its agent, over vsock).
+  End-to-end tests verify wasm sandboxes and their forks reaching each other by
+  alias while non-members are blocked.
 
 `tools/check-wasm-gateway.py` exercises the same link with `hv2-net`'s
 `stream_gateway` example, outside sandboxd: an allowed name over TCP both
