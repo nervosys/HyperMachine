@@ -44,6 +44,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -153,9 +154,125 @@ impl WasmGuestConfig {
     }
 }
 
+/// Shared handle to a wasm machine's `iu` child process and its standby state.
+///
+/// Kept behind an `Arc` so host-side channels (vsock connections, inbound
+/// network frames) can wake a `SIGSTOP`ped machine before sending traffic
+/// without locking [`WasmGuest`] and without racing child reaping (PID reuse).
+pub(crate) struct WasmStandby {
+    child: Mutex<Child>,
+    stopped: AtomicBool,
+    standby: AtomicBool,
+    wakes: AtomicU64,
+    last_wake_ns: AtomicU64,
+}
+
+impl WasmStandby {
+    fn new(child: Child) -> Self {
+        Self {
+            child: Mutex::new(child),
+            stopped: AtomicBool::new(false),
+            standby: AtomicBool::new(false),
+            wakes: AtomicU64::new(0),
+            last_wake_ns: AtomicU64::new(0),
+        }
+    }
+
+    fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.try_wait().ok().flatten()
+    }
+
+    /// Stop `iu` with `SIGSTOP` while keeping its memory resident and sockets
+    /// open; the next traffic wakes it with [`Self::wake`].
+    pub(crate) fn standby(&self) -> Result<()> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::SeqCst) || child.try_wait().ok().flatten().is_some() {
+            return Err(AgentError::Script(
+                "the wasm machine is not running".to_string(),
+            ));
+        }
+        if self.standby.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let pid = i32::try_from(child.id())
+            .map_err(|_| AgentError::Script("iu pid out of range".to_string()))?;
+        // SAFETY: `pid` is our direct child, verified not yet reaped while we
+        // hold `self.child`, so the kernel cannot have recycled this PID.
+        let rc = unsafe { libc::kill(pid, libc::SIGSTOP) };
+        if rc != 0 {
+            return Err(AgentError::Script(format!(
+                "stopping wasm machine (pid {pid}): {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        self.standby.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether the machine is stopped in standby.
+    pub(crate) fn in_standby(&self) -> bool {
+        self.standby.load(Ordering::SeqCst)
+    }
+
+    /// Resume a `SIGSTOP`ped `iu` process with `SIGCONT`. Returns whether it
+    /// was in standby. Costs one atomic load when already running.
+    pub(crate) fn wake(&self) -> Result<bool> {
+        if !self.standby.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.standby.swap(false, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if self.stopped.load(Ordering::SeqCst) || child.try_wait().ok().flatten().is_some() {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        let pid = i32::try_from(child.id())
+            .map_err(|_| AgentError::Script("iu pid out of range".to_string()))?;
+        // SAFETY: `pid` is our direct child, verified not yet reaped while we
+        // hold `self.child`, so the kernel cannot have recycled this PID.
+        let rc = unsafe { libc::kill(pid, libc::SIGCONT) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(false);
+            }
+            self.standby.store(true, Ordering::SeqCst);
+            return Err(AgentError::Script(format!(
+                "waking wasm machine (pid {pid}): {err}"
+            )));
+        }
+        let took = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.last_wake_ns.store(took, Ordering::Relaxed);
+        self.wakes.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    /// How many times traffic has woken this machine from standby, and how long
+    /// the last wake took.
+    pub(crate) fn standby_wakes(&self) -> (u64, Duration) {
+        (
+            self.wakes.load(Ordering::Relaxed),
+            Duration::from_nanos(self.last_wake_ns.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn end(&self) -> std::result::Result<std::process::ExitStatus, String> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        self.stopped.store(true, Ordering::SeqCst);
+        self.standby.store(false, Ordering::SeqCst);
+        // Our own child, by its handle: never anything found by name. SIGKILL
+        // ends even a SIGSTOPped process immediately.
+        let _ = child.kill();
+        child.wait().map_err(|e| format!("waiting for iu: {e}"))
+    }
+}
+
 /// A running wasm machine. Stopped when dropped.
 pub struct WasmGuest {
-    child: Mutex<Child>,
+    process: Arc<WasmStandby>,
     /// Held open and never written: the console's input. At end of input
     /// the guest's console shell would exit, and init start it again, over
     /// and over.
@@ -165,7 +282,6 @@ pub struct WasmGuest {
     control: PathBuf,
     archive: PathBuf,
     log: Arc<Mutex<VecDeque<u8>>>,
-    stopped: bool,
 }
 
 impl std::fmt::Debug for WasmGuest {
@@ -276,14 +392,13 @@ impl WasmGuest {
             keep_tail(err, Arc::clone(&log));
         }
         Ok(Self {
-            child: Mutex::new(child),
+            process: Arc::new(WasmStandby::new(child)),
             _console: console,
             run_dir: config.run_dir.clone(),
             socket,
             control,
             archive,
             log,
-            stopped: false,
         })
     }
 
@@ -292,14 +407,50 @@ impl WasmGuest {
         &self.socket
     }
 
+    /// Shared handle for waking this machine from standby on incoming traffic.
+    pub(crate) fn standby_handle(&self) -> Arc<WasmStandby> {
+        Arc::clone(&self.process)
+    }
+
+    /// Stop `iu` in standby (`SIGSTOP`) while keeping its memory resident and
+    /// sockets open; the next traffic wakes it with [`Self::wake`].
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] if the machine has already ended or cannot be
+    /// stopped.
+    pub fn standby(&self) -> Result<()> {
+        self.process.standby()
+    }
+
+    /// Whether the machine is stopped in standby, waiting for traffic.
+    pub fn in_standby(&self) -> bool {
+        self.process.in_standby()
+    }
+
+    /// Wake the machine from standby (`SIGCONT`). Returns whether it was in
+    /// standby.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Script`] if `iu` cannot be resumed.
+    pub fn wake(&self) -> Result<bool> {
+        self.process.wake()
+    }
+
+    /// How many times traffic has woken this machine from standby, and how long
+    /// the last wake took.
+    pub fn standby_wakes(&self) -> (u64, Duration) {
+        self.process.standby_wakes()
+    }
+
     /// Whether the machine is still running.
     pub fn running(&self) -> bool {
         self.exit_status().is_none()
     }
 
     fn exit_status(&self) -> Option<std::process::ExitStatus> {
-        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        child.try_wait().ok().flatten()
+        self.process.exit_status()
     }
 
     /// Wait until the agent answers, at most `timeout`. Returns its version.
@@ -340,6 +491,7 @@ impl WasmGuest {
     ///
     /// The machine or its agent is not listening.
     pub fn agent(&self) -> Result<GuestAgent> {
+        let _ = self.wake()?;
         GuestAgent::over_unix_vsock_retrying(
             &self.socket,
             hv2_guest_agent::GUEST_AGENT_PORT,
@@ -361,13 +513,7 @@ impl WasmGuest {
     }
 
     fn end(&mut self) -> std::result::Result<std::process::ExitStatus, String> {
-        self.stopped = true;
-        let status = {
-            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-            // Our own child, by its handle: never anything found by name.
-            let _ = child.kill();
-            child.wait().map_err(|e| format!("waiting for iu: {e}"))
-        };
+        let status = self.process.end();
         self.remove_files();
         status
     }
@@ -394,6 +540,7 @@ impl WasmGuest {
     /// be UTF-8 with no whitespace), `iu` cannot be reached, or it refused:
     /// the guest did not park within its time, or a device cannot be saved.
     pub fn save_and_stop(&mut self, image: &Path) -> Result<String> {
+        let _ = self.wake()?;
         let written = ask_to_save(&self.control, image, true, false).map_err(|e| match e {
             AgentError::Script(why) => {
                 AgentError::Script(format!("{why}; the machine printed: {}", self.log_text()))
@@ -430,7 +577,7 @@ impl WasmGuest {
 
 impl Drop for WasmGuest {
     fn drop(&mut self) {
-        if !self.stopped {
+        if !self.process.stopped.load(Ordering::SeqCst) {
             let _ = self.end();
         }
     }
@@ -770,6 +917,49 @@ mod tests {
         assert!(error.to_string().contains("NO 1"), "{error}");
         device.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wasm_standby_stops_wakes_and_ends_a_child_cleanly() {
+        let child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let standby = WasmStandby::new(child);
+        assert!(!standby.in_standby());
+        assert_eq!(standby.standby_wakes().0, 0);
+        assert!(
+            !standby.wake().unwrap(),
+            "waking a running child is a no-op"
+        );
+
+        standby.standby().expect("SIGSTOP");
+        assert!(standby.in_standby());
+        // Idempotent while already in standby.
+        standby.standby().expect("second standby");
+        assert!(standby.in_standby());
+        assert!(
+            standby.exit_status().is_none(),
+            "a SIGSTOPped child is still alive"
+        );
+
+        assert!(standby.wake().expect("SIGCONT"));
+        assert!(!standby.in_standby());
+        assert_eq!(standby.standby_wakes().0, 1);
+
+        // Ending a SIGSTOPped child terminates cleanly without hanging.
+        standby.standby().expect("standby before kill");
+        assert!(standby.in_standby());
+        let _ = standby.end().expect("reap stopped child");
+        assert!(!standby.in_standby());
+        assert!(
+            standby.standby().is_err(),
+            "standby after exit must be refused"
+        );
+        assert!(!standby.wake().unwrap(), "wake after exit is a no-op");
     }
 
     #[test]

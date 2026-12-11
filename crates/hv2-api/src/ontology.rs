@@ -5410,11 +5410,15 @@ impl HyperMachineOntology {
                     (by request, autoPause at its timeout, or \
                     idleTimeout), taking a named or automatic checkpoint, taking a named \
                     snapshot, running template step builds (`fromTemplate` / Daytona \
-                    `FROM base`), pre-warming base templates at startup, or forking writes \
+                    `FROM base`), pre-warming base and sized templates (`--template-size`), \
+                    keeping pre-restored spares (`--warm-pool`), or forking writes \
                     that whole memory to an owner-only, unencrypted `.iusnap` image under \
                     `--process-dir`: its files, its processes and whatever they held \
                     (environment variables, tokens, keys) until resumed, deleted, or the \
-                    sandbox ends. Resuming, restoring checkpoints, and starting from named \
+                    sandbox ends. Standby (`POST /sandboxes/{id}/standby`, \
+                    `--idle-standby-after`) stops `iu` with `SIGSTOP` while keeping memory \
+                    resident and wakes it with `SIGCONT` on incoming traffic or saves. \
+                    Resuming, restoring checkpoints, and starting from named \
                     snapshots or built templates stay local to this node (wasm images are \
                     never published to a VM `--snapshot-store`), at the saved size, with \
                     clock set and RNG reseeded; open connections end, listeners survive. \
@@ -5424,8 +5428,8 @@ impl HyperMachineOntology {
                     gateway, with the same policy, DNS and decision log as a VM sandbox; it \
                     reaches this node's private networks but not the cluster's. That policy \
                     holds only while the wasm boundary does: a guest that escaped into `iu` \
-                    has the daemon's uid and can open host sockets directly. Standby, \
-                    resuming or forking at another size, templates from OCI images, and \
+                    has the daemon's uid and can open host sockets directly. Resuming or \
+                    forking at another size, `--disk-slot`, templates from OCI images, and \
                     machines are refused."
                     .to_string(),
                 applies_to: [

@@ -837,17 +837,29 @@ fn parse_options() -> Result<Options, String> {
                         .to_string(),
                 );
             }
-            if opts.warm_pool > 0 {
-                return Err("--warm-pool requires --backend vm".to_string());
+            if opts.warm_pool > 0 && opts.backend == Backend::Process {
+                return Err("--warm-pool requires --backend vm or --backend wasm".to_string());
             }
             if opts.disk_slot {
                 return Err("--disk-slot requires --backend vm".to_string());
             }
-            if !opts.template_sizes.is_empty() {
-                return Err("--template-size requires --backend vm".to_string());
+            if !opts.template_sizes.is_empty() && opts.backend == Backend::Process {
+                return Err("--template-size requires --backend vm or --backend wasm".to_string());
             }
-            if opts.idle_standby_after.is_some() {
-                return Err("--idle-standby-after requires --backend vm".to_string());
+            if opts.backend == Backend::Wasm {
+                for size in &opts.template_sizes {
+                    if size.cpus != 1 {
+                        return Err(format!(
+                            "--template-size {}x{}: a wasm machine has one vCPU",
+                            size.cpus, size.memory_mb
+                        ));
+                    }
+                }
+            }
+            if opts.idle_standby_after.is_some() && opts.backend == Backend::Process {
+                return Err(
+                    "--idle-standby-after requires --backend vm or --backend wasm".to_string(),
+                );
             }
             if opts.auto_checkpoint_every.is_some() && opts.backend == Backend::Process {
                 return Err(
@@ -2340,8 +2352,7 @@ async fn bring_up(
     let swap = plain_create && disk.is_some() && state.opts.disk_slot;
     // Of another size, restored from the template built at that size when
     // there is one, and otherwise booted while one is built (see sized.rs).
-    // Wasm machines at another size simply cold-boot at that memory size.
-    let sized = if resized_create && disk.is_none() && state.process.is_none() {
+    let sized = if resized_create && disk.is_none() && (state.process.is_none() || is_wasm(state)) {
         let sized = sized::get(state, template_id, sizes);
         if sized.is_none() {
             sized::want(state, template_id, sizes);
@@ -2396,72 +2407,136 @@ async fn bring_up(
                     format!("template {template_id:?} not found"),
                 )
             })?;
-        // Each wasm launch gets its own short run directory so an in-place
-        // checkpoint restore or temporary reader never collides with a running
-        // machine's `vsock.sock`, `control.sock`, or `net.sock`.
-        let wasm_run_dir = is_wasm(state).then(|| process_backend::next_wasm_run_dir(proc_cfg));
-        // A wasm machine's network: its gateway listens before the machine
-        // starts, so the guest's DHCP at boot is answered.
-        let wasm_network = match network {
-            Some(spec) => {
-                let run_dir = wasm_run_dir
-                    .as_deref()
-                    .ok_or_else(|| internal("network requires --backend wasm".to_string()))?;
-                Some(start_wasm_network(state, run_dir, sandbox_id, spec, team).map_err(internal)?)
-            }
-            None => None,
+        // A plain create of the base template on `--backend wasm` takes a
+        // pre-restored, already-reseeded spare from `--warm-pool` when ready.
+        let wasm_spare = if is_wasm(state)
+            && plain_create
+            && !resized_create
+            && disk.is_none()
+            && snapshot.is_some()
+        {
+            pool::take(state, template_id, network.is_some()).await
+        } else {
+            None
         };
-        let started = process_backend::start_sandbox(
-            proc_cfg,
-            sandbox_id,
-            std::path::Path::new(&image_dir),
-            sizes.cpus,
-            sizes.memory_mb,
-            state.opts.ready_timeout,
-            wasm_network.as_ref().map(|(socket, _)| socket.as_path()),
-            snapshot.filter(|_| is_wasm(state)),
-            disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
-            wasm_run_dir.as_deref(),
-        )
-        .await;
-        let vm = match started {
-            Ok(vm) => vm,
-            Err(e) => {
-                if let Some((_, network)) = &wasm_network {
-                    network.bridge.abort();
+        let (vm, mut startup_cleanup, network) = if let Some(spare) = wasm_spare {
+            let vm = spare.vm;
+            let mut startup_cleanup = spare.cleanup;
+            let network = match (network, spare.wasm_net) {
+                (Some(spec), Some(spare_net)) => {
+                    let net = match attach_wasm_spare_network(
+                        state,
+                        spare_net,
+                        sandbox_id,
+                        spec,
+                        team,
+                        vm.wasm_waker(),
+                    ) {
+                        Ok(net) => net,
+                        Err(e) => {
+                            startup_cleanup.stop().await;
+                            return Err(internal(e));
+                        }
+                    };
+                    startup_cleanup.network_abort = Some(net.bridge.abort_handle());
+                    // `template.iusnap` already has `eth0` configured from its
+                    // DHCP lease at template build time; only run guest setup
+                    // if this sandbox's gateway requires an intercepting CA.
+                    if let Some(ca) = net.gateway.ca_pem() {
+                        if let Err(e) = configure_wasm_guest_network(&vm, Some(&ca)).await {
+                            startup_cleanup.stop().await;
+                            return Err(internal(e));
+                        }
+                    }
+                    Some(net)
                 }
-                if let Some(dir) = &wasm_run_dir {
-                    let _ = std::fs::remove_dir(dir);
+                (Some(_), None) => {
+                    startup_cleanup.stop().await;
+                    return Err(internal(
+                        "wasm spare was missing its pre-accepted network socket".to_string(),
+                    ));
                 }
-                return Err((StatusCode::SERVICE_UNAVAILABLE, e));
+                (None, _) => None,
+            };
+            (vm, startup_cleanup, network)
+        } else {
+            // Each wasm launch gets its own short run directory so an in-place
+            // checkpoint restore or temporary reader never collides with a
+            // running machine's `vsock.sock`, `control.sock`, or `net.sock`.
+            let wasm_run_dir = is_wasm(state).then(|| process_backend::next_wasm_run_dir(proc_cfg));
+            // A wasm machine's network: its gateway listens before the machine
+            // starts, so the guest's DHCP at boot is answered.
+            let wasm_network = match network {
+                Some(spec) => {
+                    let run_dir = wasm_run_dir
+                        .as_deref()
+                        .ok_or_else(|| internal("network requires --backend wasm".to_string()))?;
+                    Some(
+                        start_wasm_network(state, run_dir, sandbox_id, spec, team)
+                            .map_err(internal)?,
+                    )
+                }
+                None => None,
+            };
+            let started = process_backend::start_sandbox(
+                proc_cfg,
+                sandbox_id,
+                std::path::Path::new(&image_dir),
+                sizes.cpus,
+                sizes.memory_mb,
+                state.opts.ready_timeout,
+                wasm_network.as_ref().map(|(socket, _, _)| socket.as_path()),
+                snapshot.filter(|_| is_wasm(state)),
+                disk.filter(|_| is_wasm(state)).map(|d| d.image.as_path()),
+                wasm_run_dir.as_deref(),
+            )
+            .await;
+            let vm = match started {
+                Ok(vm) => vm,
+                Err(e) => {
+                    if let Some((_, network, _)) = &wasm_network {
+                        network.bridge.abort();
+                    }
+                    if let Some(dir) = &wasm_run_dir {
+                        let _ = std::fs::remove_dir(dir);
+                    }
+                    return Err((StatusCode::SERVICE_UNAVAILABLE, e));
+                }
+            };
+            let vm = Arc::new(vm);
+            let mut startup_cleanup = StartupVmCleanup::new(Arc::clone(&vm));
+            let (network, wake_slot) = match wasm_network {
+                Some((_, network, wake_slot)) => (Some(network), Some(wake_slot)),
+                None => (None, None),
+            };
+            if let (Some(slot), Some(waker)) = (wake_slot, vm.wasm_waker()) {
+                let _ = slot.set(waker);
             }
+            startup_cleanup.network_abort = network
+                .as_ref()
+                .map(|network| network.bridge.abort_handle());
+            // A restored wasm machine has its image's clock and RNG, as a
+            // restored VM has its snapshot's: both reset here, and a machine
+            // that would share random state with its source or its siblings is
+            // not handed out.
+            if snapshot.is_some() && is_wasm(state) {
+                if let Err(e) = vm.after_restore(state.opts.ready_timeout).await {
+                    startup_cleanup.stop().await;
+                    return Err(internal(format!(
+                        "resetting the restored wasm machine: {e}"
+                    )));
+                }
+            }
+            if let Some(network) = &network {
+                if let Err(e) =
+                    configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
+                {
+                    startup_cleanup.stop().await;
+                    return Err(internal(e));
+                }
+            }
+            (vm, startup_cleanup, network)
         };
-        let vm = Arc::new(vm);
-        let mut startup_cleanup = StartupVmCleanup::new(Arc::clone(&vm));
-        let network = wasm_network.map(|(_, network)| network);
-        startup_cleanup.network_abort = network
-            .as_ref()
-            .map(|network| network.bridge.abort_handle());
-        // A restored wasm machine has its image's clock and RNG, as a
-        // restored VM has its snapshot's: both reset here, and a machine
-        // that would share random state with its source or its siblings is
-        // not handed out.
-        if snapshot.is_some() && is_wasm(state) {
-            if let Err(e) = vm.after_restore(state.opts.ready_timeout).await {
-                startup_cleanup.stop().await;
-                return Err(internal(format!(
-                    "resetting the restored wasm machine: {e}"
-                )));
-            }
-        }
-        if let Some(network) = &network {
-            if let Err(e) =
-                configure_wasm_guest_network(&vm, network.gateway.ca_pem().as_deref()).await
-            {
-                startup_cleanup.stop().await;
-                return Err(internal(e));
-            }
-        }
         // Its volumes, mounted before anyone can run a command that expects
         // them. After a restore, a mount the snapshot held is detached and
         // mounted anew over a fresh vsock 9P server.
@@ -4773,8 +4848,11 @@ async fn standby_route(
     State(state): State<Arc<AppState>>,
     Path(sandbox_id): Path<String>,
 ) -> Response {
-    if state.process.is_some() {
-        return api_error(StatusCode::NOT_IMPLEMENTED, "standby requires --backend vm");
+    if state.process.is_some() && !is_wasm(&state) {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "standby requires --backend vm or --backend wasm",
+        );
     }
     // Under the sandbox's lock, as a pause is: not halfway through a
     // snapshot or a fork.
@@ -4821,22 +4899,18 @@ async fn standby_status_route(
 }
 
 fn standby_status(vm: &AgentVM) -> serde_json::Value {
-    let Some(machine) = vm.try_vm() else {
-        return json!({
-            "standby": false,
-            "wakes": 0,
-            "vcpuExits": 0,
-            "lastWakeMicros": 0.0,
-        });
-    };
-    let (wakes, last) = machine.standby_wakes();
-    let exits: u64 = machine.all_vcpu_stats().iter().map(|s| s.exits()).sum();
+    let (wakes, last) = vm.standby_wakes();
+    let exits: u64 = vm.try_vm().map_or(0, |machine| {
+        machine.all_vcpu_stats().iter().map(|s| s.exits()).sum()
+    });
     json!({
         "standby": vm.in_standby(),
         "wakes": wakes,
-        // Every exit its vCPUs have taken. A guest in standby takes none.
+        // Every exit its vCPUs have taken. A guest in standby takes none
+        // (0 on --backend wasm, which has no hardware vCPUs).
         "vcpuExits": exits,
-        // The vCPUs being told to run again, not the guest answering.
+        // The vCPUs (or wasm process) being told to run again, not the guest
+        // answering.
         "lastWakeMicros": last.as_secs_f64() * 1e6,
     })
 }
@@ -5779,6 +5853,22 @@ async fn start_network(
 ///
 /// It reaches this node's private networks (`/networks`), as a VM sandbox
 /// does, but not the cluster's: their router reaches back into a VM.
+type WasmWakeSlot = Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>;
+
+#[cfg(target_os = "linux")]
+struct WasmNetSocketCleanup {
+    socket: std::path::PathBuf,
+    run_dir: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for WasmNetSocketCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_dir(&self.run_dir);
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn start_wasm_network(
     state: &Arc<AppState>,
@@ -5786,18 +5876,7 @@ fn start_wasm_network(
     sandbox_id: &str,
     spec: NetworkSpec,
     team: Option<&hv2_cluster::ownership::TeamId>,
-) -> Result<(std::path::PathBuf, LiveNetwork), String> {
-    struct NetSocketCleanup {
-        socket: std::path::PathBuf,
-        run_dir: std::path::PathBuf,
-    }
-    impl Drop for NetSocketCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.socket);
-            let _ = std::fs::remove_dir(&self.run_dir);
-        }
-    }
-
+) -> Result<(std::path::PathBuf, LiveNetwork, WasmWakeSlot), String> {
     process_backend::make_owner_only_dir(run_dir)?;
     let socket = run_dir.join("net.sock");
     let _ = std::fs::remove_file(&socket);
@@ -5819,10 +5898,12 @@ fn start_wasm_network(
     };
     let handle = gateway.handle();
     let id = sandbox_id.to_string();
-    let cleanup = NetSocketCleanup {
+    let cleanup = WasmNetSocketCleanup {
         socket: socket.clone(),
         run_dir: run_dir.to_path_buf(),
     };
+    let wake_slot: WasmWakeSlot = Arc::new(std::sync::OnceLock::new());
+    let wake_for_carrier = Arc::clone(&wake_slot);
     let carrier = tokio::spawn(async move {
         let _cleanup = cleanup;
         // One link: the machine's. Nothing else is accepted on it.
@@ -5834,7 +5915,13 @@ fn start_wasm_network(
             }
         };
         drop(listener);
-        match hv2_net::stream_link::carry(stream, &gateway).await {
+        match hv2_net::stream_link::carry_with_wake(stream, &gateway, move || {
+            if let Some(wake) = wake_for_carrier.get() {
+                wake();
+            }
+        })
+        .await
+        {
             Ok(stats) => tracing::debug!("{id}: network link closed: {stats:?}"),
             Err(e) => tracing::warn!("{id}: network link stopped: {e}"),
         }
@@ -5845,6 +5932,7 @@ fn start_wasm_network(
             gateway: handle,
             bridge: carrier,
         },
+        wake_slot,
     ))
 }
 
@@ -5855,7 +5943,56 @@ fn start_wasm_network(
     _sandbox_id: &str,
     _spec: NetworkSpec,
     _team: Option<&hv2_cluster::ownership::TeamId>,
-) -> Result<(std::path::PathBuf, LiveNetwork), String> {
+) -> Result<(std::path::PathBuf, LiveNetwork, WasmWakeSlot), String> {
+    Err("--backend wasm requires Linux".to_string())
+}
+
+/// Attach a sandbox's real [`Gateway`] to a warm wasm spare's pre-accepted
+/// `net.sock` stream.
+#[cfg(target_os = "linux")]
+fn attach_wasm_spare_network(
+    state: &Arc<AppState>,
+    spare_net: pool::WasmSpareNet,
+    sandbox_id: &str,
+    spec: NetworkSpec,
+    team: Option<&hv2_cluster::ownership::TeamId>,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<LiveNetwork, String> {
+    let gateway = build_gateway(state, sandbox_id, PrivateNetworks::Local, spec, team)?;
+    let (stream, socket, run_dir) = spare_net
+        .into_parts()
+        .ok_or_else(|| "wasm spare network stream already taken".to_string())?;
+    let handle = gateway.handle();
+    let id = sandbox_id.to_string();
+    let cleanup = WasmNetSocketCleanup { socket, run_dir };
+    let carrier = tokio::spawn(async move {
+        let _cleanup = cleanup;
+        match hv2_net::stream_link::carry_with_wake(stream, &gateway, move || {
+            if let Some(wake) = &waker {
+                wake();
+            }
+        })
+        .await
+        {
+            Ok(stats) => tracing::debug!("{id}: network link closed: {stats:?}"),
+            Err(e) => tracing::warn!("{id}: network link stopped: {e}"),
+        }
+    });
+    Ok(LiveNetwork {
+        gateway: handle,
+        bridge: carrier,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn attach_wasm_spare_network(
+    _state: &Arc<AppState>,
+    _spare_net: pool::WasmSpareNet,
+    _sandbox_id: &str,
+    _spec: NetworkSpec,
+    _team: Option<&hv2_cluster::ownership::TeamId>,
+    _waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<LiveNetwork, String> {
     Err("--backend wasm requires Linux".to_string())
 }
 
@@ -8114,6 +8251,11 @@ async fn main() -> std::process::ExitCode {
         }
         tokio::spawn(snapshots::follow_store(Arc::clone(&state)));
         tokio::spawn(machines::supervise(Arc::clone(&state)));
+        tokio::spawn(pool::keep_full(Arc::clone(&state)));
+    } else if is_wasm(&state) {
+        for size in state.opts.template_sizes.clone() {
+            sized::want(&state, "base", size);
+        }
         tokio::spawn(pool::keep_full(Arc::clone(&state)));
     }
     if let Some(config) = state.opts.otlp.clone() {

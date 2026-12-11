@@ -2580,6 +2580,408 @@ async fn wasm_machines_share_9p_volumes_live_across_pause_fork_and_checkpoints()
     let _ = child.wait();
 }
 
+/// A wasm machine is uniprocessor, so `--template-size` with more than one
+/// vCPU is refused at startup before anything boots.
+#[test]
+fn a_wasm_node_refuses_multi_vcpu_template_size_at_startup() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+        .env_remove("HV2_IU")
+        .env_remove("HV2_WASM_KERNEL")
+        .env_remove("HV2_WASM_AGENTD")
+        .args([
+            "--backend",
+            "wasm",
+            "--wasm-iu",
+            "/bin/true",
+            "--wasm-kernel",
+            "/dev/null",
+            "--guest-agent",
+            "/bin/true",
+            "--template-size",
+            "2x512",
+        ])
+        .output()
+        .expect("run hv2-sandboxd");
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("one vCPU"), "{err}");
+}
+
+/// `--warm-pool`, standby/wake (`POST`/`GET /sandboxes/{id}/standby`), and
+/// sized templates (`--template-size 1x512`) all work end-to-end on a
+/// `--backend wasm --network` node:
+/// - Warm spares are pre-restored, reseeded, and held in `SIGSTOP` standby
+///   with pre-accepted `net.sock` streams, served via `GET /pool` with
+///   independent RNG seeds and live networking, and refilled in the background.
+/// - Standby stops `iu` (`standby: true`) and wakes transparently on `/exec`,
+///   on an inbound TCP frame from a peer sandbox on a private network, and
+///   before `pause`.
+/// - A sized wasm template (`1x512`) restores custom-memory sandboxes cleanly
+///   at 512 MiB instead of cold-booting.
+#[tokio::test]
+async fn wasm_standby_warm_pool_and_sized_templates() {
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("standby-pool");
+    let (mut child, api_port, log_path) = daemon(
+        &scratch,
+        &iu,
+        &kernel,
+        &agent,
+        &[
+            "--network",
+            "--memory-mb",
+            "256",
+            "--warm-pool",
+            "2",
+            "--template-size",
+            "1x512",
+        ],
+    );
+    let base = format!("http://127.0.0.1:{api_port}");
+    let client = reqwest::Client::new();
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("hv2-sandboxd exited early ({status}):\n{}", log());
+        }
+        let ready = client
+            .get(format!("{base}/sandboxes"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hv2-sandboxd did not become ready:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let resp = request.send().await.expect("request");
+            let status = resp.status().as_u16();
+            (status, resp.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let exec = |id: String, cmd: &str| {
+        let request = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 30 }));
+        async move {
+            let out = request
+                .send()
+                .await
+                .expect("exec")
+                .json::<Value>()
+                .await
+                .expect("exec json");
+            out["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+    };
+
+    // 1. Wait for `--warm-pool 2` to pre-restore and park 2 wasm spares.
+    let pool_deadline = Instant::now() + Duration::from_secs(20);
+    let pool = loop {
+        let body: Value = client
+            .get(format!("{base}/pool"))
+            .send()
+            .await
+            .expect("get pool")
+            .json()
+            .await
+            .expect("pool json");
+        if body["ready"].as_u64() == Some(2) {
+            break body;
+        }
+        assert!(
+            Instant::now() < pool_deadline,
+            "warm pool never filled: {body}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(pool["target"].as_u64(), Some(2), "{pool}");
+
+    // 2. Claim both warm spares on a `--network` node: fast create, fresh RNG,
+    //    live networking, and automatic background pool refill.
+    let create_req = json!({
+        "templateID": "base",
+        "timeout": 300,
+        "allowInternetAccess": false,
+    });
+    let t0 = Instant::now();
+    let (status, sa) = post("/sandboxes".to_string(), create_req.clone()).await;
+    let t_a = t0.elapsed();
+    assert_eq!(status, 201, "create a: {sa}\n{}", log());
+    let a = sa["sandboxID"].as_str().expect("a").to_string();
+
+    let t1 = Instant::now();
+    let (status, sb) = post("/sandboxes".to_string(), create_req).await;
+    let t_b = t1.elapsed();
+    assert_eq!(status, 201, "create b: {sb}\n{}", log());
+    let b = sb["sandboxID"].as_str().expect("b").to_string();
+    eprintln!("warm-pool wasm network sandboxes created in {t_a:?} and {t_b:?}");
+
+    let pool_after: Value = client
+        .get(format!("{base}/pool"))
+        .send()
+        .await
+        .expect("pool after")
+        .json()
+        .await
+        .expect("pool after json");
+    assert!(
+        pool_after["handedOut"].as_u64().unwrap_or(0) >= 2,
+        "warm pool should have served both creates: {pool_after}\n{}",
+        log()
+    );
+
+    let rng_a = exec(a.clone(), "od -An -tx1 -N16 /dev/urandom | tr -d ' \\n'").await;
+    let rng_b = exec(b.clone(), "od -An -tx1 -N16 /dev/urandom | tr -d ' \\n'").await;
+    assert_eq!(rng_a.len(), 32, "rng_a={rng_a:?}");
+    assert_eq!(rng_b.len(), 32, "rng_b={rng_b:?}");
+    assert_ne!(
+        rng_a, rng_b,
+        "warm-pool spares must carry independent RNG seeds"
+    );
+
+    // 3. Connect both warm-pool sandboxes to a private network and start a TCP
+    //    responder inside `a`.
+    let (status, net) = post("/networks".to_string(), json!({ "name": "standby-net" })).await;
+    assert_eq!(status, 201, "create network: {net}\n{}", log());
+    for (id, alias) in [(&a, "srv"), (&b, "cli")] {
+        let (status, joined) = post(
+            "/networks/standby-net/connect".to_string(),
+            json!({ "sandboxID": id, "alias": alias }),
+        )
+        .await;
+        assert!(
+            status == 200 || status == 201,
+            "connect {alias}: {status} {joined}\n{}",
+            log()
+        );
+    }
+    assert_eq!(
+        exec(
+            a.clone(),
+            "setsid sh -c 'while :; do echo awake-from-net | nc -l -p 9000; done' \
+             </dev/null >/dev/null 2>&1 & echo serving"
+        )
+        .await,
+        "serving"
+    );
+    // Warm up once so the listener is bound and DNS/ARP are settled.
+    let probe = "i=0; while [ $i -lt 20 ]; do i=$((i+1)); \
+                 out=$(nc -w 3 srv 9000 </dev/null 2>/dev/null); \
+                 [ -n \"$out\" ] && { echo \"$out\"; exit 0; }; sleep 0.2; done; echo none";
+    assert_eq!(
+        exec(b.clone(), probe).await,
+        "awake-from-net",
+        "warm-pool sandboxes must reach each other over private network\n{}",
+        log()
+    );
+
+    // 4. Standby -> wake on `/exec`.
+    //    Note: `a` came from the warm pool, so `wakes` starts at 1 (from pool::take).
+    let standby_resp = client
+        .post(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("standby 1");
+    assert_eq!(standby_resp.status(), 200, "standby 1\n{}", log());
+    let st1: Value = standby_resp.json().await.expect("standby json");
+    assert_eq!(st1["standby"].as_bool(), Some(true), "{st1}");
+    let wakes_before_exec = st1["wakes"].as_u64().unwrap_or(0);
+
+    let st_get: Value = client
+        .get(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("get standby")
+        .json()
+        .await
+        .expect("get standby json");
+    assert_eq!(st_get["standby"].as_bool(), Some(true), "{st_get}");
+
+    assert_eq!(exec(a.clone(), "echo woken-by-exec").await, "woken-by-exec");
+    let st_after_exec: Value = client
+        .get(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("get standby after exec")
+        .json()
+        .await
+        .expect("standby after exec json");
+    assert_eq!(
+        st_after_exec["standby"].as_bool(),
+        Some(false),
+        "{st_after_exec}"
+    );
+    assert_eq!(
+        st_after_exec["wakes"].as_u64(),
+        Some(wakes_before_exec + 1),
+        "{st_after_exec}"
+    );
+    assert!(
+        st_after_exec["lastWakeMicros"].as_f64().unwrap_or(0.0) > 0.0,
+        "{st_after_exec}"
+    );
+
+    // 5. Standby -> wake transparently on an inbound network frame from peer `b`.
+    let standby_resp2 = client
+        .post(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("standby 2");
+    assert_eq!(standby_resp2.status(), 200, "standby 2\n{}", log());
+    let st2: Value = standby_resp2.json().await.expect("standby 2 json");
+    assert_eq!(st2["standby"].as_bool(), Some(true), "{st2}");
+    let wakes_before_net = st2["wakes"].as_u64().unwrap_or(0);
+
+    assert_eq!(
+        exec(b.clone(), probe).await,
+        "awake-from-net",
+        "inbound peer TCP frame must wake standby wasm sandbox\n{}",
+        log()
+    );
+    let st_after_net: Value = client
+        .get(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("get standby after net")
+        .json()
+        .await
+        .expect("standby after net json");
+    assert_eq!(
+        st_after_net["standby"].as_bool(),
+        Some(false),
+        "{st_after_net}"
+    );
+    assert_eq!(
+        st_after_net["wakes"].as_u64(),
+        Some(wakes_before_net + 1),
+        "{st_after_net}"
+    );
+
+    // 6. Standby -> pause -> resume: saving wakes `iu` automatically before
+    //    sending the snapshot command to control.sock.
+    let standby_resp3 = client
+        .post(format!("{base}/sandboxes/{a}/standby"))
+        .send()
+        .await
+        .expect("standby 3");
+    assert_eq!(standby_resp3.status(), 200, "standby 3\n{}", log());
+    let pause = client
+        .post(format!("{base}/sandboxes/{a}/pause"))
+        .send()
+        .await
+        .expect("pause from standby");
+    let pause_status = pause.status();
+    let pause_body = pause.text().await.unwrap_or_default();
+    assert_eq!(
+        pause_status,
+        204,
+        "pause while in standby: {pause_body}\n{}",
+        log()
+    );
+    let resume = client
+        .post(format!("{base}/sandboxes/{a}/resume"))
+        .json(&json!({ "timeout": 300 }))
+        .send()
+        .await
+        .expect("resume");
+    assert_eq!(resume.status(), 201, "resume\n{}", log());
+    assert_eq!(exec(a.clone(), "echo after-pause").await, "after-pause");
+
+    // 7. Verify warm pool refilled in the background.
+    let refill_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let body: Value = client
+            .get(format!("{base}/pool"))
+            .send()
+            .await
+            .expect("get pool refill")
+            .json()
+            .await
+            .expect("pool refill json");
+        if body["ready"].as_u64() == Some(2) {
+            break;
+        }
+        assert!(
+            Instant::now() < refill_deadline,
+            "warm pool did not refill: {body}\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 8. Sized wasm template (`--template-size 1x512`): wait for its image to
+    //    finish building and register, then create a 512 MiB sandbox and verify
+    //    it restores quickly with ~512 MiB reported by `/proc/meminfo`.
+    let sized_deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        if log().contains("base@1x512: restored from now on") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            break;
+        }
+        assert!(
+            Instant::now() < sized_deadline,
+            "sized wasm template base@1x512 did not build:\n{}",
+            log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let t_big_start = Instant::now();
+    let (status, big) = post(
+        "/sandboxes".to_string(),
+        json!({
+            "templateID": "base",
+            "timeout": 300,
+            "memoryMB": 512,
+            "allowInternetAccess": false,
+        }),
+    )
+    .await;
+    let t_big = t_big_start.elapsed();
+    assert_eq!(status, 201, "create 512MiB: {big}\n{}", log());
+    let big_id = big["sandboxID"].as_str().expect("big").to_string();
+    eprintln!("sized 512MiB wasm sandbox restored in {t_big:?}");
+    let mem_a_kb: u64 = exec(a.clone(), "awk '/^MemTotal:/ {print $2}' /proc/meminfo")
+        .await
+        .parse()
+        .expect("mem_a_kb");
+    let mem_big_kb: u64 = exec(
+        big_id.clone(),
+        "awk '/^MemTotal:/ {print $2}' /proc/meminfo",
+    )
+    .await
+    .parse()
+    .expect("mem_big_kb");
+    assert!(
+        mem_a_kb < 300_000 && mem_big_kb > 400_000,
+        "expected 256MiB vs 512MiB guest memory, got a={mem_a_kb}kB big={mem_big_kb}kB"
+    );
+
+    for id in [&big_id, &b, &a] {
+        let _ = client.delete(format!("{base}/sandboxes/{id}")).send().await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
