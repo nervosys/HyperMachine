@@ -6856,6 +6856,625 @@ async fn wasm_shared_snapshot_store_cross_node_resume_drain_and_named_snapshots(
     let _ = node_b.wait();
 }
 
+/// Real two-node `--backend wasm` E2E test covering:
+/// 1. Cross-node OCI-built template adoption via `--snapshot-store`
+///    (`<store>/wasm-images/` + `<store>/wasm-built/`, leaving VM `built/`
+///    untouched), including immediate on-demand create AND cross-node pause +
+///    resume of an OCI-template sandbox.
+/// 2. Forward TCP port tunnel (`GET /sandboxes/{id}/ports/{port}/tcp`,
+///    `Upgrade: hv2-tcp/1`) and reverse TCP tunnel (`.../reverse`,
+///    `Upgrade: hv2-reverse/1`).
+/// 3. Sandbox process inspection (`GET /sandboxes/{id}/processes`) and command
+///    history (`GET /sandboxes/{id}/commands` & `/commands/{n}`).
+/// 4. Daytona v0 API lifecycle (`/api/sandbox` create/get/list/stop/start/delete)
+///    and toolbox (`/api/toolbox/{id}/process/execute`, `/files/download`).
+#[tokio::test]
+async fn wasm_shared_oci_templates_tunnels_processes_and_daytona_api() {
+    use axum::extract::{Path as AxumPath, State as AxumState};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Some((iu, kernel, agent)) = files() else {
+        return;
+    };
+    let scratch = Scratch::new("shared-oci-tunnels");
+    let shared_store = scratch.base.join("shared-store");
+    let store_arg = shared_store.to_str().expect("utf-8 store");
+
+    let spawn_node = |label: &str| {
+        let api_port = free_port();
+        let proxy_port = free_port();
+        let proc_dir = scratch.base.join(format!("wasm-{label}"));
+        let log_path = scratch.base.join(format!("daemon-{label}.log"));
+        let log_file = std::fs::File::create(&log_path).expect("log file");
+        let log_err = log_file.try_clone().expect("clone log");
+        let child = Command::new(env!("CARGO_BIN_EXE_hv2-sandboxd"))
+            .env_remove("HV2_KERNEL")
+            .env_remove("HV2_INITRD")
+            .env_remove("HV2_CLUSTER_TOKEN")
+            .env_remove("HV2_IU")
+            .env_remove("HV2_WASM_KERNEL")
+            .env_remove("HV2_WASM_AGENTD")
+            .arg("--backend")
+            .arg("wasm")
+            .arg("--wasm-iu")
+            .arg(&iu)
+            .arg("--wasm-kernel")
+            .arg(&kernel)
+            .arg("--guest-agent")
+            .arg(&agent)
+            .arg("--process-dir")
+            .arg(&proc_dir)
+            .args([
+                "--port",
+                &api_port.to_string(),
+                "--proxy-port",
+                &proxy_port.to_string(),
+                "--network",
+                "--memory-mb",
+                "256",
+                "--require-wasm-confinement",
+                "--allow-private-registries",
+                "--snapshot-store",
+                store_arg,
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn hv2-sandboxd");
+        (child, api_port, log_path)
+    };
+
+    let (mut node_a, port_a, log_a) = spawn_node("a");
+    let (mut node_b, port_b, log_b) = spawn_node("b");
+    let base_a = format!("http://127.0.0.1:{port_a}");
+    let base_b = format!("http://127.0.0.1:{port_b}");
+    let client = reqwest::Client::new();
+    let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+
+    for (child, base, log_p, name) in [
+        (&mut node_a, &base_a, &log_a, "node-a"),
+        (&mut node_b, &base_b, &log_b, "node-b"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                panic!("{name} exited early ({status}):\n{}", read_log(log_p));
+            }
+            if client
+                .get(format!("{base}/sandboxes"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} did not become ready:\n{}",
+                read_log(log_p)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let exec = |base: &str, id: &str, cmd: &str| {
+        let req = client
+            .post(format!("{base}/sandboxes/{id}/exec"))
+            .json(&json!({ "cmd": cmd, "timeout_secs": 20 }));
+        let cmd_owned = cmd.to_string();
+        async move {
+            let resp = req.send().await.expect("exec");
+            let status = resp.status().as_u16();
+            let v: Value = resp.json().await.expect("exec json");
+            assert_eq!(status, 200, "exec `{cmd_owned}` ({status}): {v}");
+            assert_eq!(v["exit_code"].as_i64(), Some(0), "exec `{cmd_owned}`: {v}");
+            v["stdout"].as_str().unwrap_or_default().trim().to_string()
+        }
+    };
+
+    // 1. Daytona v0 lifecycle + toolbox API on Node A (also extracts guest busybox
+    //    for building our arm64 OCI image!).
+    let dt_created: Value = client
+        .post(format!("{base_a}/api/sandbox"))
+        .json(&json!({ "snapshot": "base" }))
+        .send()
+        .await
+        .expect("daytona create")
+        .json()
+        .await
+        .expect("daytona create json");
+    let dt_id = dt_created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("daytona create: {dt_created}\n{}", read_log(&log_a)))
+        .to_string();
+
+    let dt_exec: Value = client
+        .post(format!("{base_a}/api/toolbox/{dt_id}/process/execute"))
+        .json(&json!({ "command": "echo daytona-wasm-ok > /tmp/dt.txt && cat /tmp/dt.txt" }))
+        .send()
+        .await
+        .expect("daytona exec")
+        .json()
+        .await
+        .expect("daytona exec json");
+    assert_eq!(dt_exec["exitCode"].as_i64(), Some(0), "{dt_exec}");
+    assert_eq!(
+        dt_exec["result"].as_str().unwrap_or_default().trim(),
+        "daytona-wasm-ok"
+    );
+
+    let dt_dl = client
+        .get(format!(
+            "{base_a}/api/toolbox/{dt_id}/files/download?path=/tmp/dt.txt"
+        ))
+        .send()
+        .await
+        .expect("daytona download")
+        .text()
+        .await
+        .expect("daytona download text");
+    assert_eq!(dt_dl.trim(), "daytona-wasm-ok");
+
+    let busybox = client
+        .get(format!(
+            "{base_a}/api/toolbox/{dt_id}/files/download?path=/bin/busybox"
+        ))
+        .send()
+        .await
+        .expect("download busybox")
+        .bytes()
+        .await
+        .expect("busybox bytes")
+        .to_vec();
+    assert!(busybox.starts_with(b"\x7fELF"), "expected ELF busybox");
+
+    // Daytona stop (pause) -> get (stopped) -> start (resume) -> verify state preserved.
+    let dt_stop = client
+        .post(format!("{base_a}/api/sandbox/{dt_id}/stop"))
+        .send()
+        .await
+        .expect("daytona stop");
+    assert!(
+        dt_stop.status().is_success(),
+        "daytona stop: {}",
+        dt_stop.status()
+    );
+    let dt_info: Value = client
+        .get(format!("{base_a}/api/sandbox/{dt_id}"))
+        .send()
+        .await
+        .expect("daytona get")
+        .json()
+        .await
+        .expect("daytona get json");
+    assert_eq!(dt_info["state"].as_str(), Some("stopped"), "{dt_info}");
+    let dt_start = client
+        .post(format!("{base_a}/api/sandbox/{dt_id}/start"))
+        .send()
+        .await
+        .expect("daytona start");
+    assert!(
+        dt_start.status().is_success(),
+        "daytona start: {}",
+        dt_start.status()
+    );
+    let dt_after = client
+        .get(format!(
+            "{base_a}/api/toolbox/{dt_id}/files/download?path=/tmp/dt.txt"
+        ))
+        .send()
+        .await
+        .expect("daytona download after start")
+        .text()
+        .await
+        .expect("text");
+    assert_eq!(dt_after.trim(), "daytona-wasm-ok");
+
+    // 2. Sandbox process listing + command history (`/processes`, `/commands`, `/commands/{n}`)
+    //    plus forward TCP (`hv2-tcp/1`) and reverse TCP (`hv2-reverse/1`) tunnels on `dt_id`.
+    let procs: Value = client
+        .get(format!("{base_a}/sandboxes/{dt_id}/processes"))
+        .send()
+        .await
+        .expect("processes")
+        .json()
+        .await
+        .expect("processes json");
+    let proc_list = procs["processes"]
+        .as_array()
+        .or_else(|| procs.as_array())
+        .expect("processes array");
+    assert!(
+        proc_list
+            .iter()
+            .any(|p| p.to_string().contains("agentd") || p.to_string().contains("init")),
+        "expected live guest processes: {procs}"
+    );
+
+    assert_eq!(
+        exec(&base_a, &dt_id, "echo cmd-history-probe").await,
+        "cmd-history-probe"
+    );
+    let cmds: Value = client
+        .get(format!("{base_a}/sandboxes/{dt_id}/commands"))
+        .send()
+        .await
+        .expect("commands")
+        .json()
+        .await
+        .expect("commands json");
+    let cmd_arr = cmds["commands"]
+        .as_array()
+        .or_else(|| cmds.as_array())
+        .expect("commands array");
+    assert!(!cmd_arr.is_empty(), "expected command history: {cmds}");
+    let cmd1: Value = client
+        .get(format!("{base_a}/sandboxes/{dt_id}/commands/1"))
+        .send()
+        .await
+        .expect("command 1")
+        .json()
+        .await
+        .expect("command 1 json");
+    assert_eq!(
+        cmd1["exit_code"]
+            .as_i64()
+            .or_else(|| cmd1["exitCode"].as_i64()),
+        Some(0),
+        "{cmd1}"
+    );
+
+    // Forward TCP tunnel (`hv2-tcp/1`): guest listens on 127.0.0.1:9100.
+    assert_eq!(
+        exec(
+            &base_a,
+            &dt_id,
+            "setsid sh -c 'echo hello-via-tcp-tunnel | nc -l -p 9100' </dev/null >/dev/null 2>&1 & echo ok"
+        )
+        .await,
+        "ok"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut fwd = tokio::net::TcpStream::connect(("127.0.0.1", port_a))
+        .await
+        .expect("connect tcp tunnel");
+    let fwd_req = format!(
+        "GET /sandboxes/{dt_id}/ports/9100/tcp HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port_a}\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: hv2-tcp/1\r\n\r\n"
+    );
+    fwd.write_all(fwd_req.as_bytes()).await.expect("write fwd");
+    let mut fwd_buf = Vec::new();
+    fwd.read_to_end(&mut fwd_buf).await.expect("read fwd");
+    let fwd_text = String::from_utf8_lossy(&fwd_buf);
+    assert!(
+        fwd_text.starts_with("HTTP/1.1 101") && fwd_text.contains("hello-via-tcp-tunnel"),
+        "unexpected forward TCP tunnel output: {fwd_text}"
+    );
+
+    // Reverse TCP tunnel (`hv2-reverse/1`): host opens tunnel for guest port 9200,
+    // guest connects to its own 127.0.0.1:9200, sends ping, receives host pong.
+    let mut rev = tokio::net::TcpStream::connect(("127.0.0.1", port_a))
+        .await
+        .expect("connect reverse tunnel");
+    let rev_req = format!(
+        "GET /sandboxes/{dt_id}/ports/9200/reverse HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port_a}\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: hv2-reverse/1\r\n\r\n"
+    );
+    rev.write_all(rev_req.as_bytes()).await.expect("write rev");
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let n = rev.read(&mut b).await.expect("read rev header");
+        assert!(n > 0, "EOF before 101 headers");
+        head.push(b[0]);
+    }
+    let head_str = String::from_utf8_lossy(&head);
+    assert!(head_str.starts_with("HTTP/1.1 101"), "{head_str}");
+
+    let guest_task = tokio::spawn({
+        let client = client.clone();
+        let base_a = base_a.clone();
+        let dt_id = dt_id.clone();
+        async move {
+            client
+                .post(format!("{base_a}/sandboxes/{dt_id}/exec"))
+                .json(&json!({
+                    "cmd": "printf 'guest-ping\\n' | nc -w 5 127.0.0.1 9200",
+                    "timeout_secs": 15,
+                }))
+                .send()
+                .await
+                .expect("guest reverse exec")
+                .json::<Value>()
+                .await
+                .expect("json")
+        }
+    });
+    // First byte after 101 is `REVERSE_ACCEPTED` (`b'+'`), followed by guest bytes.
+    let mut accepted = [0u8; 1];
+    if let Err(err) = rev.read_exact(&mut accepted).await {
+        let guest_out = guest_task.await.expect("guest task");
+        panic!(
+            "reverse tunnel accepted byte failed: {err}; guest={guest_out}; log_a:\n{}",
+            read_log(&log_a)
+        );
+    }
+    assert_eq!(accepted[0], hv2_guest_agent::REVERSE_ACCEPTED);
+    let mut ping = vec![0u8; b"guest-ping\n".len()];
+    rev.read_exact(&mut ping).await.expect("guest ping");
+    assert_eq!(ping, b"guest-ping\n");
+    rev.write_all(b"host-pong\n").await.expect("write pong");
+    rev.shutdown().await.expect("shutdown rev");
+    let guest_out = guest_task.await.expect("guest task");
+    assert_eq!(
+        guest_out["stdout"].as_str().unwrap_or_default().trim(),
+        "host-pong",
+        "guest reverse exec: {guest_out}"
+    );
+
+    let dt_del = client
+        .delete(format!("{base_a}/api/sandbox/{dt_id}"))
+        .send()
+        .await
+        .expect("daytona delete");
+    assert!(dt_del.status().is_success());
+
+    // 3. Cross-node shared OCI template (`<store>/wasm-images/` + `<store>/wasm-built/`):
+    //    Node A builds `shared-oci` from an in-process OCI registry; Node B adopts
+    //    it on demand (create AND cross-node pause/resume of a `shared-oci` sandbox!).
+    let sha = |bytes: &[u8]| -> String {
+        let h: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{h}")
+    };
+    let gz = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for dir in ["bin", "etc", "app"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_data(&mut h, dir, std::io::empty()).unwrap();
+    }
+    let mut add_file = |path: &str, mode: u32, data: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(mode);
+        h.set_size(data.len() as u64);
+        h.set_cksum();
+        tar.append_data(&mut h, path, data).unwrap();
+    };
+    add_file("bin/busybox", 0o755, &busybox);
+    add_file("app/banner.txt", 0o644, b"shared-oci-across-nodes\n");
+    for applet in ["sh", "echo", "cat", "env"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_mode(0o777);
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_link(&mut h, format!("bin/{applet}"), "busybox")
+            .unwrap();
+    }
+    let layer = tar.into_inner().unwrap().finish().unwrap();
+    let layer_digest = sha(&layer);
+    let cfg = serde_json::to_vec(&json!({
+        "architecture": "arm64",
+        "os": "linux",
+        "config": {
+            "Env": ["APP_MODE=shared-oci-arm64", "PATH=/bin:/usr/bin"],
+            "WorkingDir": "/app",
+        }
+    }))
+    .unwrap();
+    let cfg_digest = sha(&cfg);
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": { "digest": cfg_digest, "size": cfg.len() },
+        "layers": [{ "digest": layer_digest, "size": layer.len() }],
+    }))
+    .unwrap();
+    let mut blobs = HashMap::new();
+    blobs.insert(layer_digest, layer);
+    blobs.insert(cfg_digest, cfg);
+    #[derive(Clone)]
+    struct Reg {
+        manifest: Vec<u8>,
+        blobs: Arc<HashMap<String, Vec<u8>>>,
+    }
+    let reg = Reg {
+        manifest,
+        blobs: Arc::new(blobs),
+    };
+    let reg_app = axum::Router::new()
+        .route(
+            "/v2/{org}/{repo}/manifests/{reference}",
+            get(|AxumState(r): AxumState<Reg>| async move {
+                (
+                    StatusCode::OK,
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/vnd.oci.image.manifest.v1+json",
+                    )],
+                    r.manifest,
+                )
+            }),
+        )
+        .route(
+            "/v2/{org}/{repo}/blobs/{digest}",
+            get(
+                |AxumState(r): AxumState<Reg>,
+                 AxumPath((_, _, digest)): AxumPath<(String, String, String)>| async move {
+                    match r.blobs.get(&digest) {
+                        Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(reg);
+    let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind registry");
+    let reg_addr = reg_listener.local_addr().unwrap();
+    let reg_task = tokio::spawn(async move {
+        let _ = axum::serve(reg_listener, reg_app).await;
+    });
+
+    // Build `shared-oci` on Node A.
+    let build_resp = client
+        .post(format!("{base_a}/templates"))
+        .json(&json!({
+            "templateID": "shared-oci",
+            "image": format!("{reg_addr}/org/shared:v1"),
+        }))
+        .send()
+        .await
+        .expect("build template on node-a");
+    assert_eq!(
+        build_resp.status().as_u16(),
+        202,
+        "build template: {} {}\n{}",
+        build_resp.status(),
+        build_resp.text().await.unwrap_or_default(),
+        read_log(&log_a)
+    );
+    let build_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list: Value = client
+            .get(format!("{base_a}/templates"))
+            .send()
+            .await
+            .expect("list templates on node-a")
+            .json()
+            .await
+            .expect("templates json");
+        if let Some(entry) = list.as_array().and_then(|arr| {
+            arr.iter()
+                .find(|t| t["templateID"].as_str() == Some("shared-oci"))
+        }) {
+            let st = entry["buildStatus"].as_str().unwrap_or_default();
+            if st == "ready" {
+                break;
+            }
+            assert_ne!(
+                st,
+                "error",
+                "shared-oci build failed: {entry}\n{}",
+                read_log(&log_a)
+            );
+        }
+        assert!(
+            Instant::now() < build_deadline,
+            "shared-oci build timed out: {list}\n{}",
+            read_log(&log_a)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        shared_store
+            .join("wasm-built")
+            .join("shared-oci.json")
+            .is_file(),
+        "expected shared-oci.json in wasm-built/"
+    );
+    assert!(
+        walk(&shared_store.join("built")).is_empty(),
+        "VM built/ directory must remain untouched"
+    );
+
+    // Node B immediately creates a sandbox from `shared-oci` (on-demand adoption!).
+    let sbx_b: Value = client
+        .post(format!("{base_b}/sandboxes"))
+        .json(&json!({ "templateID": "shared-oci", "timeout": 180 }))
+        .send()
+        .await
+        .expect("create shared-oci on node-b")
+        .json()
+        .await
+        .expect("sbx_b json");
+    let sbx_b_id = sbx_b["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("sbx_b: {sbx_b}\n{}", read_log(&log_b)))
+        .to_string();
+    assert_eq!(
+        exec(&base_b, &sbx_b_id, "cat /app/banner.txt && echo $APP_MODE").await,
+        "shared-oci-across-nodes\nshared-oci-arm64"
+    );
+
+    // Create a `shared-oci` sandbox on Node A, pause into shared store, resume on Node B!
+    let sbx_a: Value = client
+        .post(format!("{base_a}/sandboxes"))
+        .json(&json!({ "templateID": "shared-oci", "timeout": 180 }))
+        .send()
+        .await
+        .expect("create shared-oci on node-a")
+        .json()
+        .await
+        .expect("sbx_a json");
+    let sbx_a_id = sbx_a["sandboxID"].as_str().expect("sbx_a_id").to_string();
+    assert_eq!(
+        exec(
+            &base_a,
+            &sbx_a_id,
+            "echo migrated-oci > /tmp/oci.txt && echo ok"
+        )
+        .await,
+        "ok"
+    );
+    let pause_oci = client
+        .post(format!("{base_a}/sandboxes/{sbx_a_id}/pause"))
+        .send()
+        .await
+        .expect("pause shared-oci on node-a");
+    assert_eq!(pause_oci.status().as_u16(), 204, "{}", read_log(&log_a));
+    let resume_oci = client
+        .post(format!("{base_b}/sandboxes/{sbx_a_id}/resume"))
+        .send()
+        .await
+        .expect("resume shared-oci on node-b");
+    assert_eq!(resume_oci.status().as_u16(), 201, "{}", read_log(&log_b));
+    assert_eq!(
+        exec(
+            &base_b,
+            &sbx_a_id,
+            "cat /tmp/oci.txt && cat /app/banner.txt"
+        )
+        .await,
+        "migrated-oci\nshared-oci-across-nodes"
+    );
+
+    let _ = client
+        .delete(format!("{base_b}/sandboxes/{sbx_b_id}"))
+        .send()
+        .await;
+    let _ = client
+        .delete(format!("{base_b}/sandboxes/{sbx_a_id}"))
+        .send()
+        .await;
+    reg_task.abort();
+    let _ = node_a.kill();
+    let _ = node_a.wait();
+    let _ = node_b.kill();
+    let _ = node_b.wait();
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

@@ -494,7 +494,8 @@ impl GuestChannel for UnixChannel {
         Some(VsockStream {
             inner: StreamBackend::Unix(Arc::new(UnixStreamInner {
                 stream: self.stream,
-                open: std::sync::atomic::AtomicBool::new(self.open),
+                read_open: std::sync::atomic::AtomicBool::new(self.open),
+                write_open: std::sync::atomic::AtomicBool::new(self.open),
             })),
         })
     }
@@ -564,7 +565,10 @@ impl Drop for StreamInner {
 #[cfg(unix)]
 struct UnixStreamInner {
     stream: std::os::unix::net::UnixStream,
-    open: std::sync::atomic::AtomicBool,
+    /// Whether the guest->host read half has not yet observed EOF or error.
+    read_open: std::sync::atomic::AtomicBool,
+    /// Whether the host->guest write half has not yet been shut down or errored.
+    write_open: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(unix)]
@@ -603,8 +607,11 @@ impl VsockStream {
                 loop {
                     match (&inner.stream).read(&mut buf) {
                         Ok(0) => {
+                            // Peer half-close ends only the receive direction:
+                            // keep `write_open` intact so half-open relays can
+                            // still send a reply before closing.
                             inner
-                                .open
+                                .read_open
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
                             return Ok(Vec::new());
                         }
@@ -615,7 +622,10 @@ impl VsockStream {
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(e) => {
                             inner
-                                .open
+                                .read_open
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            inner
+                                .write_open
                                 .store(false, std::sync::atomic::Ordering::Relaxed);
                             return Err(AgentError::Script(format!("agent stream: {e}")));
                         }
@@ -659,7 +669,7 @@ impl VsockStream {
                 use std::io::Write;
                 (&inner.stream).write_all(data).map_err(|e| {
                     inner
-                        .open
+                        .write_open
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     AgentError::Script(format!("the guest closed the connection: {e}"))
                 })
@@ -676,7 +686,10 @@ impl VsockStream {
                 Some(VsockConnectionState::Established)
             ),
             #[cfg(unix)]
-            StreamBackend::Unix(inner) => inner.open.load(std::sync::atomic::Ordering::Relaxed),
+            StreamBackend::Unix(inner) => {
+                inner.read_open.load(std::sync::atomic::Ordering::Relaxed)
+                    || inner.write_open.load(std::sync::atomic::Ordering::Relaxed)
+            }
         }
     }
 
@@ -689,7 +702,10 @@ impl VsockStream {
             #[cfg(unix)]
             StreamBackend::Unix(inner) => {
                 inner
-                    .open
+                    .read_open
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                inner
+                    .write_open
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = inner.stream.shutdown(std::net::Shutdown::Both);
             }
@@ -704,10 +720,15 @@ impl VsockStream {
                 Ok(())
             }
             #[cfg(unix)]
-            StreamBackend::Unix(inner) => inner
-                .stream
-                .shutdown(std::net::Shutdown::Write)
-                .map_err(|e| AgentError::Script(format!("shutdown write: {e}"))),
+            StreamBackend::Unix(inner) => {
+                inner
+                    .write_open
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                inner
+                    .stream
+                    .shutdown(std::net::Shutdown::Write)
+                    .map_err(|e| AgentError::Script(format!("shutdown write: {e}")))
+            }
         }
     }
 }
@@ -2776,5 +2797,46 @@ mod tests {
             out.truncated,
             "a caller reading this must know the tail is missing"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_vsock_stream_preserves_write_half_across_peer_half_close() {
+        use std::io::{Read, Write};
+        let (host_sock, mut guest_sock) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stream = Box::new(UnixChannel {
+            stream: host_sock,
+            open: true,
+        })
+        .into_stream()
+        .expect("unix channel into_stream");
+
+        assert!(stream.is_open());
+        guest_sock.write_all(b"guest-ping\n").unwrap();
+        guest_sock.shutdown(std::net::Shutdown::Write).unwrap();
+
+        assert_eq!(stream.read().unwrap(), b"guest-ping\n");
+        assert!(stream.read().unwrap().is_empty(), "peer half-close EOF");
+        // Write direction is still open so host can send its reply.
+        assert!(stream.is_open());
+        stream.write_all(b"host-pong\n").unwrap();
+        stream.shutdown_write().unwrap();
+        assert!(!stream.is_open());
+
+        let mut reply = Vec::new();
+        guest_sock.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, b"host-pong\n");
+
+        // Forced close clears both halves immediately.
+        let (host_sock2, _guest_sock2) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stream2 = Box::new(UnixChannel {
+            stream: host_sock2,
+            open: true,
+        })
+        .into_stream()
+        .expect("unix channel into_stream");
+        assert!(stream2.is_open());
+        stream2.close();
+        assert!(!stream2.is_open());
     }
 }

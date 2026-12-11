@@ -129,6 +129,12 @@ own copy of any `diskMount`, plus the source's `volumeMounts`, `network`, and
   to `.iusnap` at timeout (or on capacity eviction under `--evict-idle-after`)
   and wakes transparently on incoming proxy traffic with its live listeners and
   memory intact.
+- **Port tunnels, inspection, and Daytona API.** Forward TCP/UDP tunnels
+  (`/sandboxes/{id}/ports/{port}/tcp`, `/udp`), reverse TCP tunnels
+  (`/sandboxes/{id}/ports/{port}/reverse`), live process listing
+  (`GET /sandboxes/{id}/processes`), command history (`/commands`), and
+  Daytona v0/v2 sandbox + toolbox endpoints (`/api/sandbox`, `/api/toolbox/...`)
+  work identically to `--backend vm`.
 - **Telemetry & logs.** Periodic guest sampling (`GET /sandboxes/{id}/metrics`,
   `GET /sandboxes/metrics`), lifecycle logs (`GET /sandboxes/{id}/logs`), and
   Prometheus node counters (`GET /metrics`) work identically to `--backend vm`.
@@ -164,12 +170,16 @@ Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/
   The node pulls `linux/arm64` OCI images directly from the registry (no Docker
   daemon and no `--guest-kit` required), packs the OCI filesystem with the
   aarch64 `hv2-guest-agentd` and `/etc/hv2/defaults.json` (`ENV`, `WORKDIR`,
-  `USER`) into an owner-only `.cpio` under `--process-dir/images/`, boots it
-  inside `unkernel.wasm` with `rdinit=/hv2/oci-init` (bringing up loopback and
-  `eth0` DHCP via unkernel's busybox before `pivot_root`ing cleanly into the
-  OCI root and execing `/hv2/agentd` as PID 1), and pre-warms `template.iusnap`
-  for fast copy-on-write restores. Works for both standard and shell-free /
-  distroless `linux/arm64` images; `amd64`-only images are refused.
+  `USER`) into an owner-only `.cpio` under `--process-dir/images/` (or under
+  `<store>/wasm-images/` with `<store>/wasm-built/<name>.json` when
+  `--snapshot-store` is configured, so sibling `--backend wasm` nodes adopt
+  shared OCI templates automatically and on demand for creates and cross-node
+  resumes), boots it inside `unkernel.wasm` with `rdinit=/hv2/oci-init`
+  (bringing up loopback and `eth0` DHCP via unkernel's busybox before
+  `pivot_root`ing cleanly into the OCI root and execing `/hv2/agentd` as PID 1),
+  and pre-warms `template.iusnap` for fast copy-on-write restores. Works for
+  both standard and shell-free / distroless `linux/arm64` images; `amd64`-only
+  images are refused.
 - **Step builds (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files/{hash}`,
   `POST /v2/templates/{id}/builds/{buildID}`, `GET /templates/{id}/builds/{buildID}/status`)
   and Daytona `Dockerfile` builds.** Work from both wasm templates/snapshots
@@ -303,8 +313,12 @@ no network device at all.
   the MITM acceptor emits uncoalesced TLS 1.2 handshake records for
   compatibility with lightweight BusyBox guests while verifying upstream TLS
   against Web PKI and `--egress-upstream-ca`, and host-scoped secret
-  substitution, `SIGHUP` rotation/revocation, fork exclusion, and
-  pause/resume persistence work identically to `--backend vm`.
+  substitution, `SIGHUP` rotation/revocation, fork exclusion, pause/resume
+  persistence, workload OIDC JWT-SVID minting (`--identity-issuer`,
+  `/.well-known/jwks.json`, `iam.tokens`), static header transforms
+  (`network.rules.*.transform.headers`), and node/team-scoped host Git
+  credentials (`--git-credential-in-sandbox`, `--team-git-credential`) work
+  identically to `--backend vm`.
 - **Shields.** Signed ML-DSA-87 shields (`--shield-dir` and `--shield-guests`)
   work live on `--backend wasm`: network rules enforce at each sandbox's
   egress gateway without restarting, and guest syscall rules enforce inside
