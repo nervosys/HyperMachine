@@ -8,7 +8,8 @@ the query and streaming body. All eligible nodes must share the intended volume
 root if node membership changes are to preserve access. Direct cluster-node
 access may also require the configured cluster credential.
 
-Linux sandbox nodes expose persistent directories to guests using 9P over vsock.
+Linux sandbox nodes expose persistent directories to guests using 9P over vsock
+(on both `--backend vm` and `--backend wasm`; see [the wasm backend guide](WASM_BACKEND.md#volumes)).
 Create a volume through `POST /volumes` with `{"name":"workspace"}`, then use
 `"volumeMounts":[{"name":"workspace","path":"/workspace"}]` when creating a
 sandbox. Volume names accept letters, digits, underscores and hyphens, up to 64

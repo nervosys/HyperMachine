@@ -340,7 +340,12 @@ impl WasmGuest {
     ///
     /// The machine or its agent is not listening.
     pub fn agent(&self) -> Result<GuestAgent> {
-        self.agent_within(Duration::from_secs(10))
+        GuestAgent::over_unix_vsock_retrying(
+            &self.socket,
+            hv2_guest_agent::GUEST_AGENT_PORT,
+            Duration::from_secs(10),
+            64,
+        )
     }
 
     fn agent_within(&self, timeout: Duration) -> Result<GuestAgent> {
@@ -704,6 +709,53 @@ mod tests {
             "{error}"
         );
         device.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retrying_vsock_connect_skips_colliding_ports_after_restore() {
+        use crate::guest_agent::{GuestChannel, UnixChannel};
+        let dir = scratch("retry");
+        let path = dir.join("v.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let device = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [b"".as_slice(), b"".as_slice(), b"OK 49154\n".as_slice()] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = Vec::new();
+                let mut byte = [0u8; 1];
+                while line.last() != Some(&b'\n') {
+                    stream.read_exact(&mut byte).unwrap();
+                    line.push(byte[0]);
+                }
+                seen.push(String::from_utf8(line).unwrap());
+                stream.write_all(reply).unwrap();
+                if reply.starts_with(b"OK ") {
+                    let mut rest = [0u8; 4];
+                    stream.read_exact(&mut rest).unwrap();
+                    stream.write_all(&rest).unwrap();
+                }
+            }
+            seen
+        });
+        let mut channel =
+            UnixChannel::connect_vsock_port_retrying(&path, 1024, Duration::from_secs(5), 8)
+                .unwrap();
+        let mut sent = 0;
+        while sent < 4 {
+            sent += channel.send(&b"ping"[sent..]).unwrap();
+        }
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got.len() < 4 && Instant::now() < deadline {
+            channel.wait(Duration::from_millis(100));
+            got.extend(channel.recv().unwrap());
+        }
+        assert_eq!(got, b"ping");
+        assert_eq!(
+            device.join().unwrap(),
+            ["CONNECT 1024\n", "CONNECT 1024\n", "CONNECT 1024\n"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

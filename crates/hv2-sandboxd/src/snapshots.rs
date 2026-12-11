@@ -161,6 +161,7 @@ pub(crate) async fn create(
                 Arc::clone(&live.vm),
                 live.record.template_id.clone(),
                 live.record.team_id.clone(),
+                live.record.volume_mounts.clone(),
                 // A size of its own is kept with the snapshot, and its
                 // memory is written whole: what it changed is not against
                 // its template's image.
@@ -170,7 +171,7 @@ pub(crate) async fn create(
                 }),
             )
         });
-        let Some((vm, base, team, sizes)) = source else {
+        let Some((vm, base, team, volume_mounts, sizes)) = source else {
             return if state.paused.lock().contains_key(&sandbox_id) {
                 api_error(
                     StatusCode::CONFLICT,
@@ -197,9 +198,19 @@ pub(crate) async fn create(
         }
         let started = std::time::Instant::now();
         let written: Result<(), String> = if wasm {
-            crate::process_backend::save_wasm_image(&vm, &file, false)
+            let saved = crate::process_backend::save_wasm_image(&vm, &file, false)
                 .await
-                .map(|_| ())
+                .map(|_| ());
+            // `iu` closes open vsock streams on save, including 9P `trans=fd`
+            // volume mounts: re-attach them on the live source sandbox.
+            if saved.is_ok() && !volume_mounts.is_empty() {
+                if let Err(e) =
+                    crate::volumes::mount(&state, team.as_ref(), &vm, &volume_mounts).await
+                {
+                    tracing::warn!("re-mounting {sandbox_id}'s volumes after wasm snapshot: {e}");
+                }
+            }
+            saved
         } else if sizes.is_some() {
             vm.checkpoint_with(&file, true, || Ok::<(), String>(()))
                 .await

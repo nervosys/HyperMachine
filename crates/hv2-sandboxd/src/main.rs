@@ -2462,6 +2462,15 @@ async fn bring_up(
                 return Err(internal(e));
             }
         }
+        // Its volumes, mounted before anyone can run a command that expects
+        // them. After a restore, a mount the snapshot held is detached and
+        // mounted anew over a fresh vsock 9P server.
+        if !mounts.is_empty() && is_wasm(state) {
+            if let Err(e) = volumes::mount(state, team, &vm, mounts).await {
+                startup_cleanup.stop().await;
+                return Err(internal(e));
+            }
+        }
         // A wasm machine's disk is its `/dev/wda`, mounted in a machine that
         // just booted. One restored from an image still has it mounted: that
         // is in its memory.
@@ -3527,10 +3536,10 @@ async fn create_sandbox(
                 "starting from a snapshot requires --backend vm or --backend wasm",
             );
         }
-        if !req.volume_mounts.is_empty() {
+        if !req.volume_mounts.is_empty() && !is_wasm(&state) {
             return api_error(
                 StatusCode::BAD_REQUEST,
-                "9P volumeMounts require --backend vm",
+                "9P volumeMounts require --backend vm or --backend wasm",
             );
         }
         if req.disk_mount.is_some() && !is_wasm(&state) {
@@ -5117,6 +5126,18 @@ async fn fork_route(
             {
                 Ok((image, written)) => {
                     tracing::info!("forking wasm machine {sandbox_id}: {written}");
+                    // `iu` closes open vsock streams on save, including active
+                    // 9P `trans=fd` volume mounts: re-attach them on the live
+                    // source before returning.
+                    if !volume_mounts.is_empty() {
+                        if let Err(e) =
+                            volumes::mount(&state, creator.1.as_ref(), &vm, &volume_mounts).await
+                        {
+                            tracing::warn!(
+                                "re-mounting {sandbox_id}'s volumes after wasm fork: {e}"
+                            );
+                        }
+                    }
                     checkpoint = image;
                     if with_disk {
                         let taken = process_backend::checkpoint_disk(&checkpoint);

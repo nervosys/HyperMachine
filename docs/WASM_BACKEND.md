@@ -136,7 +136,25 @@ E2B's template build API (`POST /v3/templates`, `GET`/`PUT /templates/{id}/files
 
 ## What is refused
 
-Standby, resuming or forking at another size, templates from OCI images, machines and 9P volumes.
+Standby, resuming or forking at another size, templates from OCI images and
+machines.
+
+## Volumes
+
+Shared persistent 9P volumes (`POST /volumes`, `/volumecontent/...`, and
+`"volumeMounts"` on `POST /sandboxes`) work on `--backend wasm` the same way
+they do on `--backend vm`: `unkernel.wasm` mounts each volume as `9p`
+(`9p2000.L`, `trans=fd`) over its host-initiated vsock channel to the daemon's
+in-process 9P server (`crate::ninep`).
+
+- Multiple wasm sandboxes can mount the same volume simultaneously and see each
+  other's writes live, alongside the `/volumecontent/{id}/...` HTTP API.
+- Because `iu` closes open vsock streams when saving memory, active 9P mounts
+  are automatically detached and re-mounted over fresh vsock connections on
+  resume, fork (both source and child), checkpoint save and restore, and
+  snapshot save. As on `--backend vm`, checkpoints and forks do not roll back
+  or copy shared volume data, and outside checkpoint file readers mount no
+  volumes.
 
 ## Disks
 
