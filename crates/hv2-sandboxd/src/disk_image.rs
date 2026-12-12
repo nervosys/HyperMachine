@@ -5,7 +5,8 @@
 //! loop-mounted at `sandboxes/<id>/disk`. A write past the cap fails with
 //! `ENOSPC` inside the sandbox, at once, as on a full disk; nothing is
 //! paused. ext4's own metadata (inode tables, a journal) comes out of the
-//! cap, so a sandbox can store a little less than the number given.
+//! cap, so a sandbox can store less than the number given: measured, 6.6
+//! MiB of an 8 MiB cap, 230 MiB of 256 MiB, 957 MiB of 1 GiB.
 //!
 //! Making a loop device and mounting need root in the host's namespaces, so
 //! an unprivileged daemon falls back to the measured cap in
@@ -24,6 +25,8 @@ use std::process::{Command, Stdio};
 const IMAGE: &str = "disk.ext4";
 /// Where the image is mounted, in the sandbox's directory.
 const MOUNT: &str = "disk";
+/// Below this, an image gets 1 KiB blocks, so its journal is small too.
+const SMALL_IMAGE: u64 = 256 << 20;
 
 /// Whether this process is root, the only one that can loop-mount.
 pub(crate) fn is_root() -> bool {
@@ -77,9 +80,25 @@ fn make_image(image: &Path, bytes: u64) -> Result<(), String> {
     file.set_len(bytes)
         .map_err(|e| format!("sizing {}: {e}", image.display()))?;
     drop(file);
-    // -m 0: no blocks held back for root; the sandbox's root is the user.
+    // The layout is spelled out, not left to the distribution's
+    // mke2fs.conf: Ubuntu's picks 4 KiB blocks for a small image, and the
+    // journal's minimum of 1024 blocks then takes half of an 8 MiB cap.
+    // Small images get 1 KiB blocks (a 1 MiB journal); one inode per
+    // 16 KiB either way. -m 0: no blocks held back for root.
+    let block = if bytes < SMALL_IMAGE { "1024" } else { "4096" };
     run(Command::new("mkfs.ext4")
-        .args(["-q", "-F", "-m", "0", "-E", "nodiscard"])
+        .args([
+            "-q",
+            "-F",
+            "-m",
+            "0",
+            "-b",
+            block,
+            "-i",
+            "16384",
+            "-E",
+            "nodiscard",
+        ])
         .arg(image))
     .inspect_err(|_| {
         let _ = std::fs::remove_file(image);
@@ -163,6 +182,9 @@ mod tests {
         let dir = mount(&base, 8 << 20).expect("mount");
         // Mounting again is a no-op, not a second mount.
         assert_eq!(mount(&base, 8 << 20).expect("again"), dir);
+        // Most of it is usable, whatever the distribution's mkfs defaults.
+        std::fs::write(dir.join("most"), vec![1u8; 6 << 20]).expect("6 MiB of 8");
+        std::fs::remove_file(dir.join("most")).expect("rm");
         let err = std::fs::write(dir.join("big"), vec![0u8; 12 << 20]).expect_err("12 MiB fit");
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC), "{err}");
         unmount(&base);

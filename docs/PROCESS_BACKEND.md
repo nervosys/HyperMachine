@@ -130,8 +130,10 @@ directory. How depends on whether the daemon runs as root.
 MiB (`sandboxes/<id>/disk.ext4`), made on its first start and loop-mounted
 `nosuid,nodev` at `sandboxes/<id>/disk`. A write past it fails with
 `ENOSPC` inside the sandbox at once, as on a full disk, and nothing is
-paused. ext4's own metadata comes out of the N MiB, so a little less is
-usable. A paused sandbox stays mounted; a deleted one is unmounted, then
+paused. ext4's own metadata (journal, inode tables) comes out of the N MiB:
+measured, 6.6 MiB of an 8 MiB cap is usable, 230 MiB of 256 MiB, 957 MiB of
+1 GiB. The layout is fixed (1 KiB blocks below 256 MiB, 4 KiB above, an
+inode per 16 KiB) rather than left to the distribution's `mke2fs.conf`. A paused sandbox stays mounted; a deleted one is unmounted, then
 removed. At startup the daemon makes, mounts and removes a 16 MiB image to
 check it can (it needs `mkfs.ext4`, `mount` and loop devices), and says in
 its log which way the cap is held.
