@@ -281,6 +281,7 @@ pub(crate) fn init(
         .map_err(|e| format!("{}: {e}", root_dir.join("sandboxes").display()))?;
     let root_dir =
         std::fs::canonicalize(&root_dir).map_err(|e| format!("{}: {e}", root_dir.display()))?;
+    let agent = install_agent(&agent, &root_dir)?;
 
     let run_root = run_root_for(&root_dir, hv2_agent::process_guest::SOCKET_NAME)
         .map_err(|e| format!("--backend process: {e}"))?;
@@ -316,6 +317,42 @@ pub(crate) fn init(
         disk_enforced,
         wasm: None,
     })
+}
+
+/// Copy the guest agent into `root_dir` and return the copy, which every
+/// sandbox runs.
+///
+/// The agent is started inside each sandbox's user namespace, where only
+/// the daemon's own uid is mapped. There even root cannot pass a directory
+/// another user owns and keeps closed (a `0750` home holding a build), so
+/// an agent left there fails with `EACCES`. A copy in the daemon's own
+/// directory is always reachable, and does not change under running
+/// sandboxes if the original is rebuilt.
+#[cfg(target_os = "linux")]
+fn install_agent(agent: &Path, root_dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = root_dir.join("agent");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let copy = dir.join("hv2-guest-agentd");
+    let staged = dir.join(format!(".hv2-guest-agentd.{}", std::process::id()));
+    std::fs::copy(agent, &staged).map_err(|e| {
+        format!(
+            "--backend process: copying the guest agent {} to {}: {e}",
+            agent.display(),
+            staged.display()
+        )
+    })?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+        .and_then(|()| std::fs::rename(&staged, &copy))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!(
+                "--backend process: installing the guest agent at {}: {e}",
+                copy.display()
+            )
+        })?;
+    Ok(copy)
 }
 
 /// Set on the daemon once it has re-executed itself in a systemd scope, so

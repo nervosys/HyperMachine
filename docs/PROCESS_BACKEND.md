@@ -19,7 +19,10 @@ hv2-sandboxd --backend process \
 
 Linux only. At startup it checks that the host enforces filesystem, process
 and network isolation and `no_new_privs` for an unprivileged user (user
-namespaces and overlayfs), and refuses to start otherwise.
+namespaces and overlayfs), and refuses to start otherwise. It copies the
+guest agent to `<process-dir>/agent/` and runs that copy: inside a sandbox's
+user namespace only the daemon's uid is mapped, so even a root daemon could
+not reach an agent behind another user's closed directory (a `0750` home).
 
 ## What a sandbox is
 
