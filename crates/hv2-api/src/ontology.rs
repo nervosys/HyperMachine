@@ -5370,12 +5370,19 @@ impl HyperMachineOntology {
             Guardrail {
                 id: "process-backend-shares-the-host-kernel".to_string(),
                 severity: GuardrailSeverity::Warning,
-                title: "Process-backend sandboxes share the host kernel, with no syscall filter"
+                title: "Process-backend sandboxes share the host kernel, behind a short \
+                    syscall deny list"
                     .to_string(),
                 description: "A node started with `--backend process` runs each sandbox \
                     as Linux namespaces on the host's kernel, not as a microVM. A kernel bug \
                     reachable from an unprivileged user namespace escapes every sandbox on \
-                    the node at once. The backend installs no seccomp filter, caps no CPU \
+                    the node at once. A seccomp filter fails the calls that reach the most \
+                    kernel code a host user does not (the mount API, `unshare`, `setns`, \
+                    io_uring, `bpf`, `perf_event_open`, key rings, `userfaultfd`, file \
+                    handles) with EPERM and kills 32-bit calls. Everything else reaches the \
+                    host kernel: the workload holds no capabilities, but `clone` can still \
+                    make a user and network namespace it administers (netlink, nftables). \
+                    The backend caps no CPU \
                     or disk, enforces memory only where the daemon's user has a delegated \
                     cgroup, and runs every sandbox as the daemon's own host uid. Network is \
                     loopback only. Memory snapshots, fork, standby, checkpoints, 9P volumes \

@@ -247,6 +247,17 @@ pub(crate) fn init(
             ));
         }
     }
+    // Every sandbox refuses hv2_agent::process_guest::DENIED_SYSCALLS with a
+    // seccomp filter; said here, not at the first create.
+    if !controls.enforces(Control::SyscallShield) {
+        return Err(format!(
+            "--backend process: this host cannot install a seccomp filter ({}); Linux 5.5 or \
+             later with seccomp is required",
+            controls
+                .reason(Control::SyscallShield)
+                .unwrap_or("no reason given")
+        ));
+    }
     let enforce_memory = controls.enforces(Control::Memory);
 
     std::fs::create_dir_all(root_dir.join("images"))

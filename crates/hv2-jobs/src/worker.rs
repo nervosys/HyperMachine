@@ -450,6 +450,7 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
         isolate_ui: false,
         best_effort: !s.strict,
         syscall_shield: None,
+        denied_syscalls: Vec::new(),
         run_as: None,
         cgroup_watch: None,
     })

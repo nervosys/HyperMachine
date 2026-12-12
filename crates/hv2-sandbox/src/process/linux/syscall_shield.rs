@@ -206,6 +206,94 @@ impl Filter {
     }
 }
 
+/// A filter that fails chosen calls with an errno in the kernel, without a
+/// supervisor: [`crate::SandboxSpec::denied_syscalls`]. Built before the fork,
+/// like [`Filter`].
+///
+/// It has no listener, so it stacks under a [`Filter`] and under a filter a
+/// program inside installs with one of its own (the kernel allows one
+/// listener in a chain, not one filter). Like a shield it kills a process
+/// that calls under another ABI than the native one.
+pub struct DenyFilter {
+    program: Vec<libc::sock_filter>,
+}
+
+impl DenyFilter {
+    /// A filter failing the calls `names` with `errno`.
+    ///
+    /// # Errors
+    ///
+    /// If a name is not one `TRAPPABLE` lists, none is given, or `errno` is
+    /// not 1 to 4095.
+    pub fn new(names: &[String], errno: i32) -> Result<Self, String> {
+        if names.is_empty() {
+            return Err("a syscall deny list names at least one call".into());
+        }
+        if !(1..=4095).contains(&errno) {
+            return Err(format!("errno {errno} is not 1 to 4095"));
+        }
+        let mut numbers = Vec::with_capacity(names.len());
+        for name in names {
+            let number = number(name)
+                .ok_or_else(|| format!("{name:?} is not a call a sandbox can deny on this host"))?;
+            if !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+        let count = u8::try_from(numbers.len())
+            .map_err(|_| "a syscall deny list names at most 255 calls".to_string())?;
+        let mut program = vec![
+            statement(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARCH),
+            jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 1, 0),
+            statement(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+            statement(BPF_LD | BPF_W | BPF_ABS, OFFSET_NR),
+        ];
+        #[cfg(target_arch = "x86_64")]
+        {
+            program.push(jump(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1));
+            program.push(statement(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
+        }
+        // Each test jumps over the tests after it and the ALLOW, to ERRNO.
+        for (index, number) in numbers.iter().enumerate() {
+            let index = index as u8;
+            program.push(jump(
+                BPF_JMP | BPF_JEQ | BPF_K,
+                *number as u32,
+                count - index,
+                0,
+            ));
+        }
+        program.push(statement(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        program.push(statement(
+            BPF_RET | BPF_K,
+            libc::SECCOMP_RET_ERRNO | (errno as u32 & libc::SECCOMP_RET_DATA),
+        ));
+        Ok(Self { program })
+    }
+}
+
+/// In the child, between fork and exec: install a [`DenyFilter`]. Allocates
+/// nothing. `PR_SET_NO_NEW_PRIVS` must already be set, as for [`install`].
+pub fn install_deny(filter: &DenyFilter) -> io::Result<()> {
+    let program = libc::sock_fprog {
+        len: filter.program.len() as libc::c_ushort,
+        filter: filter.program.as_ptr().cast_mut(),
+    };
+    // SAFETY: `program` points to a filter that lives as long as this call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0,
+            &raw const program,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// In the child, between fork and exec: install the filter and pass its
 /// listener to the parent over `socket`. Allocates nothing.
 ///
@@ -726,6 +814,60 @@ mod tests {
         }
         assert!(trappable().any(|n| n == "ptrace"));
         assert!(!trappable().any(|n| n == "read"));
+    }
+
+    /// A deny filter fails exactly the calls it lists, with its errno, in
+    /// the kernel: a child installs one and makes listed and unlisted calls.
+    /// EXDEV is what none of these calls returns on its own.
+    #[test]
+    fn a_deny_filter_fails_the_listed_calls_with_its_errno_and_no_others() {
+        assert!(DenyFilter::new(&[], libc::EPERM).is_err());
+        assert!(DenyFilter::new(&["read".to_string()], libc::EPERM).is_err());
+        assert!(DenyFilter::new(&["bpf".to_string()], 0).is_err());
+        let names: Vec<String> = ["unshare", "keyctl", "io_uring_setup"]
+            .map(String::from)
+            .to_vec();
+        let filter = DenyFilter::new(&names, libc::EXDEV).unwrap();
+        // SAFETY: the child only makes syscalls and exits.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork");
+        if pid == 0 {
+            let errno = || io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            // SAFETY: prctl takes no pointers here; each call below is made
+            // with arguments that are invalid or harmless, and only its errno
+            // is looked at.
+            let code = unsafe {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                    || install_deny(&filter).is_err()
+                {
+                    10
+                } else if libc::syscall(libc::SYS_unshare, 0) != -1 || errno() != libc::EXDEV {
+                    11
+                } else if libc::syscall(libc::SYS_keyctl, 0, 0, 0, 0, 0) != -1
+                    || errno() != libc::EXDEV
+                {
+                    12
+                } else if libc::syscall(libc::SYS_io_uring_setup, 0, 0) != -1
+                    || errno() != libc::EXDEV
+                {
+                    13
+                } else if libc::syscall(libc::SYS_dup, -1) != -1 || errno() != libc::EBADF {
+                    // Not listed: the kernel's own answer.
+                    14
+                } else if libc::syscall(libc::SYS_getpid) <= 0 {
+                    15
+                } else {
+                    0
+                }
+            };
+            // SAFETY: leave the child without running the parent's destructors.
+            unsafe { libc::_exit(code) }
+        }
+        let mut status = 0;
+        // SAFETY: `pid` is our child.
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert!(libc::WIFEXITED(status), "the child was killed: {status}");
+        assert_eq!(libc::WEXITSTATUS(status), 0, "step that failed");
     }
 
     /// A detached supervisor is not stopped by its handle going away: the

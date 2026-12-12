@@ -1800,6 +1800,17 @@ pub(super) fn run(
         _ => None,
     };
 
+    // Built here: the child must not allocate.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let deny_filter = if spec.denied_syscalls.is_empty() {
+        None
+    } else {
+        Some(
+            syscall_shield::DenyFilter::new(&spec.denied_syscalls, libc::EPERM)
+                .map_err(SandboxError::InvalidSpec)?,
+        )
+    };
+
     // The supervisor runs before the spawn: `exec` itself may be trapped,
     // and `spawn` does not return until it is done.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1998,6 +2009,8 @@ pub(super) fn run(
         doorway,
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         syscall_shield: shield_filter,
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        deny_filter,
     };
 
     let mut builder = Command::new(&command.program);
@@ -2098,6 +2111,10 @@ struct Confinement {
     /// sent to the parent on.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     syscall_shield: Option<(syscall_shield::Filter, std::os::fd::RawFd)>,
+    /// The calls the kernel fails with `EPERM`, installed just before the
+    /// shield.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    deny_filter: Option<syscall_shield::DenyFilter>,
 }
 
 /// Everything the child does between `fork` and `exec`.
@@ -2261,9 +2278,18 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
         }
     }
 
-    // 9. Last, so that nothing above is trapped: the filter, whose listener
-    //    goes to the parent. The kernel refuses a filter from a process that
-    //    could gain privileges, so no-new-privileges comes with it.
+    // 9. Last, so that nothing above is refused or trapped: the deny list,
+    //    then the shield's filter, whose listener goes to the parent. The
+    //    kernel refuses a filter from a process that could gain privileges,
+    //    so no-new-privileges comes with them.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if let Some(filter) = plan.deny_filter.as_ref() {
+        // SAFETY: prctl with this option takes no pointers.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        syscall_shield::install_deny(filter)?;
+    }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if let Some((filter, socket)) = plan.syscall_shield.as_ref() {
         // SAFETY: prctl with this option takes no pointers.

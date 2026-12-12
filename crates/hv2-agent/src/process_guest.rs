@@ -5,8 +5,9 @@
 //! What a microVM sandbox gets from a guest kernel this gets from the host's:
 //! a user namespace (no root needed), mount, PID and IPC namespaces, a
 //! network namespace unless the host's network was asked for, an overlayfs
-//! root ([`FilesystemPolicy::Layered`]), no capabilities, `no_new_privs`, and
-//! the cgroup limits and syscall shield of [`SandboxSpec`]. No KVM.
+//! root ([`FilesystemPolicy::Layered`]), no capabilities, `no_new_privs`, a
+//! seccomp filter refusing [`DENIED_SYSCALLS`], and the cgroup limits and
+//! syscall shield of [`SandboxSpec`]. No KVM.
 //!
 //! It is a weaker boundary than a VM's: the workload's system calls reach
 //! the host's kernel, filtered, rather than a guest kernel of its own. A
@@ -36,6 +37,68 @@ pub const RUN_DIR_INSIDE: &str = "/.hv2/run";
 /// The agent's socket's name in that directory, and in the host's.
 pub const SOCKET_NAME: &str = "agent.sock";
 
+/// The calls a process sandbox fails with `EPERM` unless its config says
+/// otherwise ([`ProcessGuestConfig::denied_syscalls`]).
+///
+/// Its workload holds no capabilities, but may make a user namespace of its
+/// own, which needs none, and hold every capability there. That reaches
+/// kernel code an unprivileged host process never does: filesystem drivers
+/// through the mount API, and more namespaces. As for anyone, it also reaches
+/// interfaces whose bugs have been a way out of containers. A workload should not need
+/// any of them; those it might (a sandbox nested inside, `bwrap`, a browser's
+/// own sandbox) fail as they would in a default Docker container.
+///
+/// - the mount API, old and new: `mount`, `umount2`, `pivot_root`,
+///   `fsopen`, `fsconfig`, `fsmount`, `move_mount`, `open_tree`;
+/// - new namespaces and entering others: `unshare`, `setns` (a `clone` with
+///   namespace flags is not refused, and a namespace made that way still
+///   cannot mount anything);
+/// - io_uring: `io_uring_setup`, `io_uring_enter`, `io_uring_register`;
+/// - BPF and perf: `bpf`, `perf_event_open`;
+/// - the key rings: `add_key`, `keyctl`, `request_key`;
+/// - exploit primitives: `userfaultfd`; file handles, which open files by
+///   number past the mount the workload sees: `name_to_handle_at`,
+///   `open_by_handle_at`; `fanotify_init`;
+/// - the host's own business, which the user namespace already refuses:
+///   `init_module`, `finit_module`, `delete_module`, `kexec_load`, `reboot`,
+///   `swapon`, `syslog`, `quotactl`, `clock_settime`.
+///
+/// Also killed by the filter: any call under another ABI than the native
+/// one, so 32-bit x86 programs do not run.
+pub const DENIED_SYSCALLS: &[&str] = &[
+    "mount",
+    "umount2",
+    "pivot_root",
+    "fsopen",
+    "fsconfig",
+    "fsmount",
+    "move_mount",
+    "open_tree",
+    "unshare",
+    "setns",
+    "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register",
+    "bpf",
+    "perf_event_open",
+    "add_key",
+    "keyctl",
+    "request_key",
+    "userfaultfd",
+    "name_to_handle_at",
+    "open_by_handle_at",
+    "fanotify_init",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "kexec_load",
+    "reboot",
+    "swapon",
+    "syslog",
+    "quotactl",
+    "clock_settime",
+];
+
 /// The most of the agent's own output kept, for when it fails to start.
 const LOG_BYTES: usize = 64 * 1024;
 
@@ -64,6 +127,9 @@ pub struct ProcessGuestConfig {
     pub max_processes: Option<u32>,
     /// System calls trapped and decided on the host.
     pub syscall_shield: Option<SyscallShield>,
+    /// System calls the kernel fails with `EPERM`: [`DENIED_SYSCALLS`]
+    /// unless changed. Empty turns the filter off.
+    pub denied_syscalls: Vec<String>,
     /// The agent's environment, which what it runs inherits, over a `PATH`
     /// and `HOME` for root.
     pub env: BTreeMap<String, String>,
@@ -72,7 +138,7 @@ pub struct ProcessGuestConfig {
 impl ProcessGuestConfig {
     /// A sandbox of `image` with its changes in `changes`, overlayfs's
     /// scratch in `work`, the agent at `agent` and its socket in `run_dir`;
-    /// no network, no limits, no shield.
+    /// no network, no limits, no shield, and [`DENIED_SYSCALLS`] refused.
     pub fn new(
         image: impl Into<PathBuf>,
         changes: impl Into<PathBuf>,
@@ -91,6 +157,7 @@ impl ProcessGuestConfig {
             memory_bytes: None,
             max_processes: None,
             syscall_shield: None,
+            denied_syscalls: DENIED_SYSCALLS.iter().map(|s| (*s).to_string()).collect(),
             env: BTreeMap::new(),
         }
     }
@@ -159,6 +226,7 @@ impl ProcessGuest {
             memory_bytes: config.memory_bytes,
             max_processes: config.max_processes,
             syscall_shield: config.syscall_shield.clone(),
+            denied_syscalls: config.denied_syscalls.clone(),
             ..SandboxSpec::default()
         };
         // Refused here, and not by a thread nobody is waiting on.

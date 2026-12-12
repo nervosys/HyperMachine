@@ -67,14 +67,38 @@ What stands in the way:
 - no capabilities in the host's user namespace, and `no_new_privs`;
 - no network: the network namespace has loopback only, always. There is no
   egress policy to configure because there is no egress;
+- a seccomp filter, on every process in the sandbox, that fails with `EPERM`
+  the calls by which a process holding capabilities in a user namespace (one
+  it makes needs no privilege) reaches kernel code a host user does not, and
+  interfaces with a record of container escapes:
+  - the mount API: `mount`, `umount2`, `pivot_root`, `fsopen`, `fsconfig`,
+    `fsmount`, `move_mount`, `open_tree`;
+  - namespaces: `unshare`, `setns`;
+  - `io_uring_setup`, `io_uring_enter`, `io_uring_register`;
+  - `bpf`, `perf_event_open`, `userfaultfd`, `fanotify_init`;
+  - key rings: `add_key`, `keyctl`, `request_key`;
+  - file handles: `name_to_handle_at`, `open_by_handle_at`;
+  - calls the user namespace refuses anyway: `init_module`, `finit_module`,
+    `delete_module`, `kexec_load`, `reboot`, `swapon`, `syslog`, `quotactl`,
+    `clock_settime`.
+
+  It also kills a process that calls under a 32-bit ABI, so 32-bit x86
+  programs do not run. Programs that nest a sandbox of their own (`bwrap`,
+  a browser's sandbox, a container runtime) fail as in a default Docker
+  container. The daemon refuses to start on a host that cannot install the
+  filter (Linux 5.5 or later). The list is `DENIED_SYSCALLS` in
+  `crates/hv2-agent/src/process_guest.rs`;
 - a cgroup v2 memory limit (`memory.max`, swap 0), only where this user has
   a delegated cgroup. Without one the size's memory is reported but **not
   enforced**.
 
 What it does not have, all of which a microVM sandbox does:
 
-- **No syscall filter.** The process backend installs no seccomp shield.
-  The kernel's whole unprivileged surface is reachable.
+- **Only a short syscall deny list.** Everything not listed above reaches
+  the host's kernel. The sandbox's root holds no capabilities, but a `clone`
+  with namespace flags is not refused: a process can make a user and network
+  namespace of its own and administer that network stack (netlink, nftables),
+  long a source of kernel bugs. It cannot mount anything there.
 - **No CPU cap**, and no memory cap without cgroup delegation.
 - **No disk cap.** `changes/` grows until the host's filesystem is full.
 - **One uid inside.** Every process in a sandbox is the same host uid as the
@@ -90,6 +114,10 @@ tenants, use the microVM backend.
   the E2B, envd and Daytona APIs (create, exec, files, pause and resume keeping
   files, Daytona sessions that persist, delete). It is run as root and as an
   unprivileged user.
+- `crates/hv2-agent/tests/process_guest.rs` checks that `mount` and
+  `unshare` fail inside a sandbox and that every process there has the
+  filter, and that the same calls succeed with the deny list cleared, so the
+  refusal is the filter's and not the namespace's.
 - `process_backend.rs` unit tests cover the unpacker: setuid stripping,
   entries that resolve onto one path, and an image that tries to write
   through a link it left on disk.
