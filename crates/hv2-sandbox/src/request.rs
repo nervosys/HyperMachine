@@ -259,6 +259,7 @@ impl Request {
             isolate_ui: self.isolate_ui,
             best_effort: self.best_effort,
             syscall_shield: None,
+            denied_syscalls: Vec::new(),
             run_as: None,
             cgroup_watch: None,
         };

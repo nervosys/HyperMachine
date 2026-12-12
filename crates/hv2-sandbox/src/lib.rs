@@ -150,6 +150,8 @@ pub enum Control {
     ///
     /// Linux only: a seccomp filter returning `SECCOMP_RET_USER_NOTIF` for the
     /// calls named, answered by a thread in the caller (Linux 5.5 or later).
+    /// The same control covers [`SandboxSpec::denied_syscalls`], a fixed
+    /// list the kernel fails by itself, which needs the same seccomp support.
     SyscallShield,
 }
 
@@ -433,6 +435,12 @@ pub struct SandboxSpec {
     /// System calls trapped to the caller while the workload runs. Requires
     /// [`Control::SyscallShield`].
     pub syscall_shield: Option<SyscallShield>,
+    /// System calls the kernel fails with `EPERM`, whatever their arguments,
+    /// for every process in the sandbox. Fixed for the run and answered in the
+    /// kernel, with no round trip: for calls a workload should never make, not
+    /// for rules that change (that is [`Self::syscall_shield`]). Names are
+    /// those [`trappable_syscalls`] lists. Requires [`Control::SyscallShield`].
+    pub denied_syscalls: Vec<String>,
     /// Run the workload as this user instead of the caller's. Linux only, and
     /// only for a caller that is root: see [`RunAs`].
     pub run_as: Option<RunAs>,
@@ -577,6 +585,7 @@ impl SandboxSpec {
             isolate_ui: false,
             best_effort: false,
             syscall_shield: None,
+            denied_syscalls: Vec::new(),
             run_as: None,
             cgroup_watch: None,
         }
@@ -626,7 +635,7 @@ impl SandboxSpec {
         if self.isolate_ui {
             wanted.push(Control::UiIsolation);
         }
-        if self.syscall_shield.is_some() {
+        if self.syscall_shield.is_some() || !self.denied_syscalls.is_empty() {
             wanted.push(Control::SyscallShield);
         }
         wanted.sort();
@@ -675,7 +684,10 @@ impl SandboxSpec {
                         spec.network = NetworkPolicy::Host;
                     }
                 }
-                Control::SyscallShield => spec.syscall_shield = None,
+                Control::SyscallShield => {
+                    spec.syscall_shield = None;
+                    spec.denied_syscalls.clear();
+                }
             }
         }
         spec

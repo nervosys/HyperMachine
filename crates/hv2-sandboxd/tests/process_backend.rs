@@ -168,6 +168,7 @@ fn agent_binary() -> Option<PathBuf> {
         Control::ProcessIsolation,
         Control::NetworkIsolation,
         Control::NoNewPrivileges,
+        Control::SyscallShield,
     ] {
         if !controls.enforces(control) {
             eprintln!("skipping: this host does not enforce {control}");

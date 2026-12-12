@@ -262,7 +262,7 @@ jobs:
                       echo "::error::the process-guest test skipped on a host that grants user namespaces"
                       exit 1
                   fi
-                  test "$(grep -c '^test .* ok$' guest.log)" -eq 2
+                  test "$(grep -c '^test .* ok$' guest.log)" -eq 4
 
             - name: hv2-sandboxd --backend process (E2B and Daytona, no VM and no root)
               shell: bash

@@ -93,6 +93,7 @@ fn agent_binary() -> Option<PathBuf> {
         Control::ProcessIsolation,
         Control::NetworkIsolation,
         Control::NoNewPrivileges,
+        Control::SyscallShield,
     ] {
         if !controls.enforces(control) {
             eprintln!("skipping: this host does not enforce {control}");
@@ -182,6 +183,69 @@ fn the_agent_serves_a_sandbox_of_namespaces_that_keeps_its_files_across_a_stop()
         "kept\nmade\n0\n"
     );
     guest.stop().expect("stopped again");
+}
+
+/// What a workload gets from a user namespace of its own, as `<unshare -U
+/// exit> <mount-in-it exit> <Seccomp line>`. The sandbox's root holds no
+/// capabilities, so a new user namespace, which needs none, is the way to
+/// mounts: `unshare -m` makes the new mount namespace's root private with
+/// `mount` before anything is executed, while the capabilities it gave are
+/// still held. Without `-r`: writing the new namespace's uid map is refused
+/// with or without the filter, and so is `--mount-proc` over the sandbox's
+/// masked `/proc`.
+fn try_denied_calls(guest: &ProcessGuest) -> String {
+    sh(
+        guest,
+        "unshare -U true 2>/dev/null; u=$?; \
+         unshare -Um true 2>/dev/null; m=$?; \
+         echo \"$u $m $(grep '^Seccomp:' /proc/self/status | tr -d '\\t')\"",
+    )
+}
+
+#[test]
+fn the_kernel_refuses_mounts_and_new_namespaces_unless_the_deny_list_is_cleared() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    if !Path::new("/usr/bin/unshare").exists() || !Path::new("/usr/bin/mount").exists() {
+        eprintln!("skipping: no /usr/bin/unshare or /usr/bin/mount to borrow");
+        return;
+    }
+    let dirs = Dirs::new("denied");
+
+    // By default: refused by the filter, which every process inside has.
+    let guest = ProcessGuest::start(&dirs.config(&agent)).expect("start");
+    guest.wait_ready(TIMEOUT).expect("the agent answers");
+    let seen = try_denied_calls(&guest);
+    let fields: Vec<&str> = seen.split_whitespace().collect();
+    assert_eq!(fields.len(), 3, "{seen}");
+    assert_ne!(fields[0], "0", "unshare succeeded: {seen}");
+    assert_ne!(
+        fields[1], "0",
+        "a mount in a new namespace succeeded: {seen}"
+    );
+    assert_eq!(fields[2], "Seccomp:2", "{seen}");
+    // The workload still runs and writes as before.
+    assert_eq!(sh(&guest, "echo ok > /tmp/ok && cat /tmp/ok"), "ok\n");
+    guest.stop().expect("stopped");
+
+    // With the list cleared, the same root of its user namespace may: the
+    // refusal above was the filter's, not the namespace's.
+    let mut config = dirs.config(&agent);
+    config.denied_syscalls.clear();
+    let guest = ProcessGuest::start(&config).expect("start without a deny list");
+    guest.wait_ready(TIMEOUT).expect("the agent answers");
+    let seen = try_denied_calls(&guest);
+    assert!(seen.starts_with("0 0 "), "{seen}");
+    guest.stop().expect("stopped");
+}
+
+#[test]
+fn every_default_denied_call_is_one_the_sandbox_can_deny() {
+    let known = hv2_sandbox::trappable_syscalls();
+    for name in hv2_agent::process_guest::DENIED_SYSCALLS {
+        assert!(known.contains(name), "{name} cannot be denied on this host");
+    }
 }
 
 #[test]
