@@ -59,6 +59,10 @@ pub(crate) struct ProcessConfig {
     /// `--process-disk-mb`, in bytes: each sandbox's `changes/` is measured
     /// against it, and no file in it may grow past it (`crate::disk_cap`).
     pub(crate) disk_bytes: Option<u64>,
+    /// Whether `disk_bytes` is enforced by the kernel instead: each sandbox's
+    /// writable layer on an ext4 image of that size (`crate::disk_image`,
+    /// root only).
+    pub(crate) disk_enforced: bool,
     /// Present for `--backend wasm`: sandboxes are wasm machines, and
     /// `agent` is built for their aarch64 guest.
     pub(crate) wasm: Option<WasmMachines>,
@@ -153,6 +157,7 @@ pub(crate) fn init_wasm(
         enforce_memory: false,
         enforce_cpu: false,
         disk_bytes: None,
+        disk_enforced: false,
         wasm: Some(WasmMachines {
             iu,
             cache_dir,
@@ -280,6 +285,26 @@ pub(crate) fn init(
     let run_root = run_root_for(&root_dir, hv2_agent::process_guest::SOCKET_NAME)
         .map_err(|e| format!("--backend process: {e}"))?;
 
+    let disk_enforced =
+        disk_bytes.is_some_and(|bytes| match crate::disk_image::rehearse(&root_dir) {
+            Ok(()) => {
+                eprintln!(
+                    "hv2-sandboxd: --process-disk-mb: each sandbox writes to an ext4 image of \
+                     {} MiB; a write past it fails with ENOSPC",
+                    bytes >> 20
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "hv2-sandboxd: --process-disk-mb: measured every {} s, not enforced by the \
+                     kernel ({e})",
+                    crate::disk_cap::SWEEP_EVERY.as_secs()
+                );
+                false
+            }
+        });
+
     Ok(ProcessConfig {
         agent,
         root_dir,
@@ -288,6 +313,7 @@ pub(crate) fn init(
         enforce_memory,
         enforce_cpu,
         disk_bytes,
+        disk_enforced,
         wasm: None,
     })
 }
@@ -453,8 +479,7 @@ pub(crate) async fn start_sandbox(
         return Err("a process sandbox has no memory image to restore".to_string());
     }
     let base = sandbox_dir(cfg, sandbox_id);
-    let changes = base.join("changes");
-    let work = base.join("work");
+    let disk_image = cfg.disk_bytes.filter(|_| cfg.disk_enforced);
     let run_dir = cfg.run_root.join(sandbox_id);
     let image = image_dir.to_path_buf();
     let agent = cfg.agent.clone();
@@ -465,6 +490,13 @@ pub(crate) async fn start_sandbox(
     let enforced_cpu = cfg.enforce_cpu.then_some(cpus.max(1).saturating_mul(1000));
 
     tokio::task::spawn_blocking(move || {
+        // The writable layer: the sandbox's own directory, or its own disk.
+        let layer = match disk_image {
+            Some(bytes) => crate::disk_image::mount(&base, bytes)?,
+            None => base,
+        };
+        let changes = layer.join("changes");
+        let work = layer.join("work");
         // Ensure directories exist without clearing existing `changes/` on resume.
         std::fs::create_dir_all(&changes)
             .map_err(|e| format!("creating {}: {e}", changes.display()))?;
@@ -989,6 +1021,11 @@ pub(crate) async fn save_wasm_machine(
 
 /// Remove a deleted or expired sandbox's `changes/`, `work/` and socket dir.
 pub(crate) fn cleanup_sandbox(cfg: &ProcessConfig, sandbox_id: &str) {
+    // Its own disk first, or the removal would empty a mounted filesystem.
+    #[cfg(target_os = "linux")]
+    if cfg.disk_enforced {
+        crate::disk_image::unmount(&sandbox_dir(cfg, sandbox_id));
+    }
     let _ = remove_tree_best_effort(&sandbox_dir(cfg, sandbox_id));
     let _ = remove_tree_best_effort(&cfg.run_root.join(sandbox_id));
 }
@@ -1327,6 +1364,7 @@ mod tests {
             enforce_memory: false,
             enforce_cpu: false,
             disk_bytes: None,
+            disk_enforced: false,
             wasm: None,
         };
         let mut entries = BTreeMap::new();
@@ -1405,6 +1443,7 @@ mod tests {
             enforce_memory: false,
             enforce_cpu: false,
             disk_bytes: None,
+            disk_enforced: false,
             wasm: None,
         };
         let mut entries = BTreeMap::new();

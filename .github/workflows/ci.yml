@@ -284,6 +284,22 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 4
 
+            - name: hv2-sandboxd --backend process as root (a disk cap the kernel holds)
+              shell: bash
+              run: |
+                  # As root the disk cap is an ext4 image per sandbox, loop-
+                  # mounted; the test asserts that mode from the daemon's log.
+                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
+                  bin=$(cargo test -p hv2-sandboxd --test process_backend --no-run --message-format=json \
+                      | jq -r 'select(.profile.test == true and .target.name == "process_backend") | .executable')
+                  sudo env HV2_GUEST_AGENTD="$HV2_GUEST_AGENTD" "$bin" --nocapture disk_cap 2>&1 | tee root.log
+                  test "${PIPESTATUS[0]}" -eq 0
+                  if grep -n 'skipping:' root.log; then
+                      echo "::error::the disk-cap test skipped as root"
+                      exit 1
+                  fi
+                  test "$(grep -c '^test .* ok$' root.log)" -eq 1
+
     fips:
         name: FIPS Build (AWS-LC validated module)
         runs-on: ubuntu-latest

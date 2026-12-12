@@ -3,7 +3,9 @@
 //! A process sandbox writes to its `changes/` directory on the host's
 //! filesystem, and an unprivileged daemon has no cheap way to make the kernel
 //! hold that directory to a size: a loop-mounted image and project quotas both
-//! need root. So the cap is measured, not enforced by the kernel:
+//! need root. A daemon running as root gives each sandbox an image
+//! (`crate::disk_image`); otherwise the cap is measured, not enforced by the
+//! kernel:
 //!
 //! - every [`SWEEP_EVERY`], the node adds up the space each running sandbox's
 //!   `changes/` takes on disk, and pauses a sandbox that is over its cap. A
