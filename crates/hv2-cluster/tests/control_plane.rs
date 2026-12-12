@@ -5033,3 +5033,217 @@ async fn mixed_vm_and_wasm_cluster_routes_creates_resumes_and_proxy_by_backend()
     resolver.forget("sbx-paused-wasm").await;
     assert_eq!(resolver.resolve("sbx-paused-wasm", 49983).await, None);
 }
+
+// ── Admission queue ─────────────────────────────────────────────────────────
+
+/// A control plane whose creates wait in its admission queue.
+async fn control_plane_with_admission(
+    store: Arc<dyn ClusterStore>,
+    admission: hv2_cluster::admission::AdmissionConfig,
+) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let control = ControlPlane::new(
+        store,
+        ControlConfig {
+            api_key: Some(KEY.into()),
+            api_keys: Vec::new(),
+            access_audit: None,
+            cluster_token: Some(TOKEN.into()),
+            proxy_port: 5981,
+            create_timeout: Duration::from_secs(10),
+            identity_issuer: None,
+        },
+    );
+    control.enable_admission_queue(admission).unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, control::router(control))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+fn admission(max_wait: Duration) -> hv2_cluster::admission::AdmissionConfig {
+    let mut config = hv2_cluster::admission::AdmissionConfig::waiting(max_wait);
+    config.poll = Duration::from_millis(20);
+    config
+}
+
+/// A create, with the queue ticket sent back when there is one: the status,
+/// the body and the ticket the answer carried.
+async fn create_queued(
+    base: &str,
+    ticket: Option<&str>,
+) -> (reqwest::StatusCode, Value, Option<String>) {
+    let mut request = client()
+        .post(format!("{base}/sandboxes"))
+        .header("x-api-key", KEY)
+        .json(&json!({"templateID": "base"}));
+    if let Some(ticket) = ticket {
+        request = request.header(hv2_cluster::admission::QUEUE_TICKET_HEADER, ticket);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let ticket = response
+        .headers()
+        .get(hv2_cluster::admission::QUEUE_TICKET_HEADER)
+        .map(|v| v.to_str().unwrap().to_string());
+    (status, response.json().await.unwrap_or(Value::Null), ticket)
+}
+
+async fn delete_sandbox(base: &str, id: &str) {
+    let response = client()
+        .delete(format!("{base}/sandboxes/{id}"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204, "delete {id}");
+}
+
+#[tokio::test]
+async fn creates_past_capacity_wait_in_line_and_land_oldest_first() {
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    let (_node, _heart) = fake_node(Arc::clone(&store), "a", 1, Duration::from_secs(30)).await;
+    let base = control_plane_with_admission(store, admission(Duration::from_secs(20))).await;
+
+    // The node's one slot is taken at once: nobody is in line.
+    let (status, first, ticket) = create_queued(&base, None).await;
+    assert_eq!(status, 201, "{first}");
+    assert!(ticket.is_none());
+
+    // Three more arrive in order and wait.
+    let mut waiting = Vec::new();
+    for _ in 0..3 {
+        let base = base.clone();
+        waiting.push(tokio::spawn(
+            async move { create_queued(&base, None).await },
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(waiting.iter().all(|w| !w.is_finished()));
+
+    // Each slot freed goes to the oldest create still waiting.
+    let mut occupant = first["sandboxID"].as_str().unwrap().to_string();
+    for i in 0..3 {
+        delete_sandbox(&base, &occupant).await;
+        let landed = tokio::time::timeout(Duration::from_secs(5), &mut waiting[i])
+            .await
+            .expect("the oldest waiting create lands")
+            .unwrap();
+        assert_eq!(landed.0, 201, "{}", landed.1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for later in &waiting[i + 1..] {
+            assert!(!later.is_finished(), "a younger create jumped the line");
+        }
+        occupant = landed.1["sandboxID"].as_str().unwrap().to_string();
+    }
+}
+
+#[tokio::test]
+async fn a_create_out_of_waiting_time_keeps_its_place_with_its_ticket() {
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    let (_node, _heart) = fake_node(Arc::clone(&store), "a", 1, Duration::from_secs(30)).await;
+    let base = control_plane_with_admission(store, admission(Duration::from_millis(600))).await;
+    let (status, first, _) = create_queued(&base, None).await;
+    assert_eq!(status, 201, "{first}");
+
+    // A waits its 600 ms and is answered 503 with its ticket.
+    let (status, body, ticket) = create_queued(&base, None).await;
+    assert_eq!(status, 503, "{body}");
+    let ticket = ticket.expect("a ticket header");
+    assert_eq!(body["queueTicket"], ticket.as_str());
+    assert_eq!(body["queuePosition"], 1);
+
+    // Six others arrive with no ticket; then A comes back with its own. Were
+    // the ticket ignored, A would win the next slot one time in seven.
+    let mut younger = Vec::new();
+    for _ in 0..6 {
+        let base = base.clone();
+        younger.push(tokio::spawn(
+            async move { create_queued(&base, None).await },
+        ));
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let a = {
+        let base = base.clone();
+        let ticket = ticket.clone();
+        tokio::spawn(async move { create_queued(&base, Some(&ticket)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The freed slot is A's, though the others asked first this time round.
+    delete_sandbox(&base, first["sandboxID"].as_str().unwrap()).await;
+    let (a_status, a_body, _) = a.await.unwrap();
+    assert_eq!(a_status, 201, "{a_body}");
+    for other in younger {
+        let (status, body, ticket) = other.await.unwrap();
+        assert_eq!(status, 503, "{body}");
+        assert!(ticket.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_full_admission_queue_refuses_at_once_with_no_ticket() {
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    let (_node, _heart) = fake_node(Arc::clone(&store), "a", 1, Duration::from_secs(30)).await;
+    let mut config = admission(Duration::from_secs(5));
+    config.max_queued = 1;
+    let base = control_plane_with_admission(store, config).await;
+    let (status, first, _) = create_queued(&base, None).await;
+    assert_eq!(status, 201, "{first}");
+
+    let waiting = {
+        let base = base.clone();
+        tokio::spawn(async move { create_queued(&base, None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let started = std::time::Instant::now();
+    let (status, body, ticket) = create_queued(&base, None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(ticket.is_none());
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("admission queue is full"),
+        "{body}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    waiting.abort();
+}
+
+#[tokio::test]
+async fn admission_metrics_count_queued_creates() {
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    let (_node, _heart) = fake_node(Arc::clone(&store), "a", 1, Duration::from_secs(30)).await;
+    let base = control_plane_with_admission(store, admission(Duration::from_millis(200))).await;
+    let (status, _, _) = create_queued(&base, None).await;
+    assert_eq!(status, 201);
+    let (status, _, _) = create_queued(&base, None).await;
+    assert_eq!(status, 503);
+    let metrics = client()
+        .get(format!("{base}/metrics"))
+        .header("x-api-key", KEY)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        metrics.contains("hv2_control_creates_queued_total{result=\"queued\"} 1"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("hv2_control_admission_tickets 1"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("hv2_control_admission_waiting 0"),
+        "{metrics}"
+    );
+}

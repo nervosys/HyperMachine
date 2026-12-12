@@ -7,6 +7,7 @@
 //! creations across nodes, forward per-sandbox calls to the owning node, and
 //! route envd traffic there.
 
+pub mod admission;
 pub mod allowlist;
 pub mod audit;
 pub mod control;

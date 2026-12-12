@@ -84,6 +84,9 @@ pub struct ControlPlane {
     sso: parking_lot::RwLock<Option<Arc<crate::sso_login::SsoLogin>>>,
     /// What teams' own telemetry may be sent to, and how it went.
     team_telemetry: Arc<crate::team_telemetry::Shared>,
+    /// The line creates wait in when no node has room; none, and such a
+    /// create is refused at once.
+    admission: parking_lot::RwLock<Option<Arc<crate::admission::AdmissionQueue>>>,
     metrics: ControlMetrics,
 }
 
@@ -96,6 +99,8 @@ struct ControlMetrics {
     /// The request was refused as the client's fault (4xx).
     creates_rejected: Counter,
     creates_error: Counter,
+    /// Creations that waited in the admission queue, whatever came of it.
+    creates_queued: Counter,
     create_latency: Histogram,
     reaped: Counter,
 }
@@ -112,6 +117,26 @@ impl ControlPlane {
             return Err("public port range already configured".into());
         }
         *active = Some(range);
+        Ok(())
+    }
+
+    /// Make creates that find no node with room wait in line, first in first
+    /// out, instead of being refused at once; see [`crate::admission`].
+    ///
+    /// # Errors
+    ///
+    /// Limits [`crate::admission::AdmissionConfig::validate`] refuses, or a
+    /// second installation.
+    pub fn enable_admission_queue(
+        &self,
+        config: crate::admission::AdmissionConfig,
+    ) -> Result<(), String> {
+        config.validate()?;
+        let mut active = self.admission.write();
+        if active.is_some() {
+            return Err("the admission queue is already enabled".into());
+        }
+        *active = Some(crate::admission::AdmissionQueue::new(config));
         Ok(())
     }
 
@@ -227,6 +252,7 @@ impl ControlPlane {
             native_port_range: parking_lot::RwLock::new(None),
             sso: parking_lot::RwLock::new(None),
             team_telemetry: Arc::default(),
+            admission: parking_lot::RwLock::new(None),
             metrics: ControlMetrics::default(),
         })
     }
@@ -1825,14 +1851,16 @@ async fn create_v1(
     State(control): State<Arc<ControlPlane>>,
     Extension(principal): Extension<CreatorPrincipal>,
     Extension(team): Extension<CreatorTeam>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    create(
+    create_with_ticket(
         &control,
         "/sandboxes",
         body,
         principal.0.as_ref(),
         team.0.as_ref(),
+        queue_ticket(&headers),
     )
     .await
 }
@@ -1841,16 +1869,37 @@ async fn create_v2(
     State(control): State<Arc<ControlPlane>>,
     Extension(principal): Extension<CreatorPrincipal>,
     Extension(team): Extension<CreatorTeam>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    create(
+    create_with_ticket(
         &control,
         "/v2/sandboxes",
         body,
         principal.0.as_ref(),
         team.0.as_ref(),
+        queue_ticket(&headers),
     )
     .await
+}
+
+/// The admission ticket a create sent back to resume its place in line.
+fn queue_ticket(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(crate::admission::QUEUE_TICKET_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|ticket| !ticket.is_empty() && ticket.len() <= 64)
+        .map(str::to_string)
+}
+
+/// Marks a create's answer that found no node with room before any node
+/// took it, so the admission queue may wait and try again.
+#[derive(Clone, Copy)]
+struct NoRoom;
+
+fn no_room(mut response: Response) -> Response {
+    response.extensions_mut().insert(NoRoom);
+    response
 }
 
 /// Point a node's descriptor at this control plane's proxy.
@@ -1868,8 +1917,34 @@ async fn create(
     principal: Option<&crate::ownership::OwnerId>,
     team: Option<&crate::ownership::TeamId>,
 ) -> Response {
+    create_with_ticket(control, path, body, principal, team, None).await
+}
+
+async fn create_with_ticket(
+    control: &ControlPlane,
+    path: &str,
+    body: Bytes,
+    principal: Option<&crate::ownership::OwnerId>,
+    team: Option<&crate::ownership::TeamId>,
+    ticket: Option<String>,
+) -> Response {
     let started = Instant::now();
-    let response = create_inner(control, path, body, principal, team).await;
+    let queue = control.admission.read().clone();
+    let response = match queue {
+        None => create_inner(control, path, body, principal, team).await,
+        Some(queue) => {
+            admitted(
+                control,
+                &queue,
+                path,
+                body,
+                principal,
+                team,
+                ticket.as_deref(),
+            )
+            .await
+        }
+    };
     let m = &control.metrics;
     match response.status() {
         StatusCode::CREATED => {
@@ -1880,6 +1955,86 @@ async fn create(
         s if s.is_client_error() => m.creates_rejected.inc(),
         _ => m.creates_error.inc(),
     }
+    response
+}
+
+/// A create through the admission queue: at once when nobody is in line,
+/// otherwise in turn, waiting up to the queue's limit for room.
+async fn admitted(
+    control: &ControlPlane,
+    queue: &Arc<crate::admission::AdmissionQueue>,
+    path: &str,
+    body: Bytes,
+    principal: Option<&crate::ownership::OwnerId>,
+    team: Option<&crate::ownership::TeamId>,
+    ticket: Option<&str>,
+) -> Response {
+    // Nobody in line and no place to resume: as without a queue, so a
+    // cluster with room pays nothing for having one.
+    if ticket.is_none() && queue.is_empty() {
+        let response = create_inner(control, path, body.clone(), principal, team).await;
+        if response.extensions().get::<NoRoom>().is_none() {
+            return response;
+        }
+    }
+    let holder = principal.map_or_else(
+        || {
+            team.map_or_else(
+                || "anonymous".to_string(),
+                |t| format!("team:{}", t.as_str()),
+            )
+        },
+        |p| format!("owner:{}", p.as_str()),
+    );
+    let Ok(place) = queue.join(ticket, &holder) else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no node has room and the admission queue is full",
+        );
+    };
+    control.metrics.creates_queued.inc();
+    let deadline = Instant::now() + queue.config().max_wait;
+    loop {
+        if !place.wait_for_front(deadline).await {
+            return still_queued(place);
+        }
+        let response = create_inner(control, path, body.clone(), principal, team).await;
+        if response.extensions().get::<NoRoom>().is_none() {
+            place.finish();
+            return response;
+        }
+        if !place.wait_for_room(deadline).await {
+            return still_queued(place);
+        }
+    }
+}
+
+/// A queued create that ran out of waiting time: 503, with the ticket that
+/// keeps its place for a retry.
+fn still_queued(place: crate::admission::Place) -> Response {
+    let ticket = place.ticket().to_string();
+    let position = place.position();
+    // Dropping the place keeps it, passed over, for the ticket's lifetime.
+    drop(place);
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "code": 503,
+            "message": format!(
+                "no node has room; this create is number {position} in line. Send \
+                 {} back to keep its place",
+                crate::admission::QUEUE_TICKET_HEADER
+            ),
+            "queueTicket": ticket,
+            "queuePosition": position,
+        })),
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&ticket) {
+        headers.insert(crate::admission::QUEUE_TICKET_HEADER, value);
+    }
+    headers.insert("retry-after", HeaderValue::from_static("1"));
     response
 }
 
@@ -1955,10 +2110,10 @@ async fn create_inner(
     }
     let order = candidates(&nodes);
     if order.is_empty() {
-        return api_error(
+        return no_room(api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             format!("no node has room ({} alive)", nodes.len()),
-        );
+        ));
     }
 
     // Ownership must exist before a named request can reach a node. A lost
@@ -2139,10 +2294,12 @@ async fn create_inner(
         rewrite_descriptor(control, &mut descriptor, &node.id);
         return (StatusCode::CREATED, Json(descriptor)).into_response();
     }
-    api_error(
+    // Named creates stopped at their first refusal, above: nothing here
+    // holds a reservation, so waiting and trying again is safe.
+    no_room(api_error(
         StatusCode::SERVICE_UNAVAILABLE,
         format!("every node refused: {}", refusals.join("; ")),
-    )
+    ))
 }
 
 // ── Listing and detail, from the store ──────────────────────────────────────
@@ -3068,6 +3225,24 @@ async fn metrics(State(control): State<Arc<ControlPlane>>) -> Response {
             ("error", m.creates_error.get()),
         ],
     );
+    if let Some(queue) = control.admission.read().clone() {
+        e.counters(
+            "hv2_control_creates_queued_total",
+            "Creations that waited in this instance's admission queue.",
+            "result",
+            &[("queued", m.creates_queued.get())],
+        );
+        e.gauge(
+            "hv2_control_admission_waiting",
+            "Creations waiting in this instance's admission queue now.",
+            queue.waiting() as f64,
+        );
+        e.gauge(
+            "hv2_control_admission_tickets",
+            "Tickets this instance's admission queue holds, waiting or kept for a retry.",
+            queue.len() as f64,
+        );
+    }
     e.histogram(
         "hv2_control_create_seconds",
         "Time to a created sandbox, through this control plane.",

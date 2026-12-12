@@ -22,6 +22,13 @@ struct Options {
     api_key: Option<String>,
     api_keys_file: Option<String>,
     native_port_range: Option<hv2_cluster::ports::PublicPortRange>,
+    /// `--admission-wait SECS`: creates that find no room wait in line up to
+    /// this long; see `hv2_cluster::admission`. Off without it.
+    admission_wait: Option<Duration>,
+    /// `--admission-queue-max N`: tickets the line holds at once.
+    admission_queue_max: Option<usize>,
+    /// `--admission-ticket-ttl SECS`: how long a ticket keeps its place.
+    admission_ticket_ttl: Option<Duration>,
     web_access_file: Option<String>,
     domain_verification_file: Option<String>,
     cluster_token: Option<String>,
@@ -79,6 +86,9 @@ fn parse() -> Result<Options, String> {
         api_key: std::env::var("HV2_API_KEY").ok().filter(|k| !k.is_empty()),
         api_keys_file: None,
         native_port_range: None,
+        admission_wait: None,
+        admission_queue_max: None,
+        admission_ticket_ttl: None,
         web_access_file: None,
         domain_verification_file: None,
         cluster_token: std::env::var("HV2_CLUSTER_TOKEN")
@@ -136,6 +146,27 @@ fn parse() -> Result<Options, String> {
                     hv2_cluster::ports::PublicPortRange::new(first, last)
                         .map_err(|_| "invalid native port range")?,
                 );
+            }
+            "--admission-wait" => {
+                opts.admission_wait = Some(Duration::from_secs(
+                    value()?
+                        .parse()
+                        .map_err(|e| format!("--admission-wait: {e}"))?,
+                ));
+            }
+            "--admission-queue-max" => {
+                opts.admission_queue_max = Some(
+                    value()?
+                        .parse()
+                        .map_err(|e| format!("--admission-queue-max: {e}"))?,
+                );
+            }
+            "--admission-ticket-ttl" => {
+                opts.admission_ticket_ttl = Some(Duration::from_secs(
+                    value()?
+                        .parse()
+                        .map_err(|e| format!("--admission-ticket-ttl: {e}"))?,
+                ));
             }
             "--web-access-file" => opts.web_access_file = Some(value()?),
             "--domain-verification-file" => opts.domain_verification_file = Some(value()?),
@@ -201,6 +232,7 @@ fn parse() -> Result<Options, String> {
                     "usage: hv2-control-plane [--store memory:|redis://host:port] [--namespace N] \
                      [--port N] [--proxy-port N] [--api-key K] [--cluster-token T] \
                      [--api-keys-file F] [--native-port-range FIRST-LAST] [--reap-interval SECS] [--tls-cert F --tls-key F] \
+                     [--admission-wait SECS [--admission-queue-max N] [--admission-ticket-ttl SECS]] \
                      [--tls-bundle-file F] [--api-tls-cert F --api-tls-key F] \
                      [--mtls-ca F --mtls-cert F --mtls-key F [--mtls-node-name N]] \
                      [--identity-issuer URL] [--managed-key-max-ttl-secs N] [--managed-key-secret-file F] [--web-access-file F] [--domain-verification-file F] \
@@ -640,6 +672,28 @@ async fn main() -> std::process::ExitCode {
             eprintln!("hv2-control-plane: {error}");
             return std::process::ExitCode::FAILURE;
         }
+    }
+    match opts.admission_wait {
+        Some(wait) => {
+            let mut admission = hv2_cluster::admission::AdmissionConfig::waiting(wait);
+            if let Some(max) = opts.admission_queue_max {
+                admission.max_queued = max;
+            }
+            if let Some(ttl) = opts.admission_ticket_ttl {
+                admission.ticket_ttl = ttl;
+            }
+            if let Err(error) = control.enable_admission_queue(admission) {
+                eprintln!("hv2-control-plane: --admission-wait: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        None if opts.admission_queue_max.is_some() || opts.admission_ticket_ttl.is_some() => {
+            eprintln!(
+                "hv2-control-plane: --admission-queue-max and --admission-ticket-ttl need --admission-wait"
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+        None => {}
     }
     if let Some(policy) = domain_verification {
         if let Err(e) = control.require_domain_verification(policy) {

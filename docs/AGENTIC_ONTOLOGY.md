@@ -243,7 +243,7 @@ and `create` answer with.
 
 | Operation (`id`, control plane / node) | Method and path | Notes |
 | -------------------------------------- | --------------- | ----- |
-| `create_sandbox`, `create_sandbox_v2` | `POST /sandboxes`, `/v2/sandboxes` | 201 descriptor; default lifetime 15 s (v1) or 300 s (v2), at most 24 h. Control plane: 404 no node offers the template, 409 name taken, 503 no node has room. Node: 503 when full |
+| `create_sandbox`, `create_sandbox_v2` | `POST /sandboxes`, `/v2/sandboxes` | 201 descriptor; default lifetime 15 s (v1) or 300 s (v2), at most 24 h. Control plane: 404 no node offers the template, 409 name taken, 503 no node has room (with `--admission-wait`, after waiting in a FIFO line, with a `queueTicket` that keeps its place; docs/ADMISSION_QUEUE.md). Node: 503 when full |
 | `list_sandboxes`, `list_sandboxes_v2` | `GET /sandboxes`, `/v2/sandboxes` | Control plane: from the store, filtered by caller, `state`, `metadata`, `order`; v2 pages with `limit` and `nextToken` (`x-next-token`). Node: its own sandboxes |
 | `get_sandbox` | `GET /sandboxes/{id}` | Includes `envdAccessToken`; observers are refused |
 | `delete_sandbox` | `DELETE /sandboxes/{id}` | 204; 404 the second time |

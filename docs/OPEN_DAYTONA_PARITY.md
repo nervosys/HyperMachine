@@ -81,7 +81,7 @@ Linux.
 | Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 10/10 cases of `tools/check-daytona-api-kvm.py` and 8/8 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; Dockerfiles of one stage built by their steps, once (multi-stage and local files are 501: `hm build` does those) | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on; in a cluster mixing microVM and wasm nodes, a multi-vCPU create goes to a microVM node and a paused sandbox resumes only on its own kind | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
-| Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | per node: an ordered semaphore, but a create past `--capacity` is refused at once unless idle eviction is on; the control plane has no queue | `main.rs` `slots`; `control.rs` |
+| Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | control plane, with `--admission-wait`: a FIFO line per replica, by sandbox count, not cores; a create waits up to that long, then gets a ticket (`x-hm-queue-ticket`) that keeps its place on retry. Pool-wide only with one replica. Per node: an ordered semaphore; a create past `--capacity` is refused at once unless idle eviction is on | `crates/hv2-cluster/src/admission.rs`, docs/ADMISSION_QUEUE.md; `main.rs` `slots` |
 | HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | **absent** | none |
 | Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
 | Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | **absent** (no `AGENTS.md`, no skills); an MCP server and a tool ontology exist | `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
@@ -163,6 +163,12 @@ Ranked by what an RL team choosing between the two would hit first:
    cache across nodes.
 4. **A pool-wide FIFO admission queue.** Creates past capacity wait in order
    at the control plane, with queue ids and retry-in-place, instead of a 503.
+   *Mostly closed:* `hv2-control-plane --admission-wait SECS`
+   (docs/ADMISSION_QUEUE.md) queues creates that find no room, oldest first,
+   for up to that long, then answers 503 with a ticket that keeps the
+   create's place on retry. Still open: the line is each replica's own, so
+   order is pool-wide only with one control plane, and it counts sandboxes,
+   not cores.
 5. **Measured at their scale.** Command round trip and create-to-ready with
    1,536 sandboxes, from recorded episodes; and the record, replay and compare
    tool that makes such a run repeatable.
