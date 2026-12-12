@@ -5382,8 +5382,9 @@ impl HyperMachineOntology {
                     handles) with EPERM and kills 32-bit calls. Everything else reaches the \
                     host kernel: the workload holds no capabilities, but `clone` can still \
                     make a user and network namespace it administers (netlink, nftables). \
-                    The backend caps CPU (at the sandbox's cores) and memory only where the \
-                    daemon's user has a delegated cgroup, caps disk only with \
+                    The backend caps CPU (at the sandbox's cores) and memory only in a \
+                    delegated cgroup, which it asks systemd for when it has none (no cap on a \
+                    host with neither, or with `--process-scope off`), caps disk only with \
                     `--process-disk-mb` (a \
                     sandbox's changes are measured every 5 seconds and one over the cap is \
                     paused, so a fast writer overshoots between checks; no file may grow \

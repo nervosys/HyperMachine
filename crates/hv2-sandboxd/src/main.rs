@@ -284,6 +284,10 @@ struct Options {
     /// The disk a `--backend process` sandbox may use, in bytes
     /// (`--process-disk-mb`); see `disk_cap`.
     process_disk_bytes: Option<u64>,
+    /// Whether `--backend process` moves into a delegated systemd scope when
+    /// it has no delegated cgroup (`--process-scope auto|off`); see
+    /// `process_backend::enter_delegated_scope`.
+    process_scope: bool,
     port: u16,
     proxy_port: u16,
     /// `--bind`: the address both listeners (API and proxy) bind. Unset, it is
@@ -466,6 +470,7 @@ fn parse_options() -> Result<Options, String> {
         process_dir: None,
         process_binds: Vec::new(),
         process_disk_bytes: None,
+        process_scope: true,
         wasm_iu: None,
         wasm_kernel: None,
         require_wasm_confinement: false,
@@ -569,6 +574,15 @@ fn parse_options() -> Result<Options, String> {
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
             "--process-disk-mb" => {
                 opts.process_disk_bytes = Some(disk_cap::parse_mb(&value(&mut i)?)?);
+            }
+            "--process-scope" => {
+                opts.process_scope = match value(&mut i)?.as_str() {
+                    "auto" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("--process-scope: {other:?} is not auto or off"));
+                    }
+                };
             }
             "--port" => opts.port = value(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--proxy-port" => {
@@ -799,7 +813,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--process-scope auto|off] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -8089,6 +8103,10 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    // Before anything is bound: this may re-execute the daemon.
+    if opts.backend == Backend::Process && opts.process_scope {
+        process_backend::enter_delegated_scope();
+    }
     // FIPS mode: refuse to run a build that only claims it.
     if opts.fips || std::env::var("HV2_FIPS").is_ok_and(|v| v == "1") {
         if let Err(e) = hv2_tls::require_fips() {
@@ -10433,6 +10451,7 @@ mod wasm_cluster_private_network_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_scope: true,
             wasm_iu: Some(iu.to_path_buf()),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -11215,6 +11234,7 @@ mod wasm_egress_secrets_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_scope: true,
             wasm_iu: Some(iu),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -12130,6 +12150,7 @@ mod wasm_identity_and_git_credentials_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_scope: true,
             wasm_iu: Some(iu),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -12627,6 +12648,7 @@ mod wasm_control_plane_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_scope: true,
             wasm_iu: Some(iu.to_path_buf()),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
