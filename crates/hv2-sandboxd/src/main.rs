@@ -137,6 +137,7 @@ mod checkpoint_files;
 mod checkpoints;
 mod cloud_login;
 mod daytona;
+mod disk_cap;
 mod disks;
 #[cfg(target_os = "linux")]
 mod e2fs_jail;
@@ -280,6 +281,9 @@ struct Options {
     process_dir: Option<std::path::PathBuf>,
     /// Extra read-only host binds for `--backend process` (`--process-bind`).
     process_binds: Vec<hv2_sandbox::Bind>,
+    /// The disk a `--backend process` sandbox may use, in bytes
+    /// (`--process-disk-mb`); see `disk_cap`.
+    process_disk_bytes: Option<u64>,
     port: u16,
     proxy_port: u16,
     /// `--bind`: the address both listeners (API and proxy) bind. Unset, it is
@@ -461,6 +465,7 @@ fn parse_options() -> Result<Options, String> {
         rootfs: std::env::var("HV2_ROOTFS").ok().filter(|v| !v.is_empty()),
         process_dir: None,
         process_binds: Vec::new(),
+        process_disk_bytes: None,
         wasm_iu: None,
         wasm_kernel: None,
         require_wasm_confinement: false,
@@ -562,6 +567,9 @@ fn parse_options() -> Result<Options, String> {
             "--process-bind" => opts
                 .process_binds
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
+            "--process-disk-mb" => {
+                opts.process_disk_bytes = Some(disk_cap::parse_mb(&value(&mut i)?)?);
+            }
             "--port" => opts.port = value(&mut i)?.parse().map_err(|e| format!("{e}"))?,
             "--proxy-port" => {
                 opts.proxy_port = value(&mut i)?.parse().map_err(|e| format!("{e}"))?;
@@ -791,7 +799,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -818,6 +826,9 @@ fn parse_options() -> Result<Options, String> {
     }
     if opts.require_wasm_confinement && opts.backend != Backend::Wasm {
         return Err("--require-wasm-confinement requires --backend wasm".to_string());
+    }
+    if opts.process_disk_bytes.is_some() && opts.backend != Backend::Process {
+        return Err("--process-disk-mb requires --backend process".to_string());
     }
     match opts.backend {
         Backend::Vm => {
@@ -8280,7 +8291,12 @@ async fn main() -> std::process::ExitCode {
                 |s| s.dir.join("process"),
             )
         });
-        match process_backend::init(agent, root_dir, opts.process_binds.clone()) {
+        match process_backend::init(
+            agent,
+            root_dir,
+            opts.process_binds.clone(),
+            opts.process_disk_bytes,
+        ) {
             Ok(cfg) => Some(cfg),
             Err(e) => {
                 eprintln!("hv2-sandboxd: {e}");
@@ -8710,6 +8726,23 @@ async fn main() -> std::process::ExitCode {
     } else {
         "HTTP/2"
     };
+
+    // A process sandbox's disk use, measured; one over its cap is paused.
+    if state
+        .process
+        .as_ref()
+        .is_some_and(|p| p.disk_bytes.is_some())
+    {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(disk_cap::SWEEP_EVERY);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                disk_cap::sweep(&state).await;
+            }
+        });
+    }
 
     // A shield is out of force the moment it expires; this measures that it
     // went, whether or not anything asked.
@@ -10399,6 +10432,7 @@ mod wasm_cluster_private_network_tests {
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
+            process_disk_bytes: None,
             wasm_iu: Some(iu.to_path_buf()),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -11180,6 +11214,7 @@ mod wasm_egress_secrets_tests {
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
+            process_disk_bytes: None,
             wasm_iu: Some(iu),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -12094,6 +12129,7 @@ mod wasm_identity_and_git_credentials_tests {
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
+            process_disk_bytes: None,
             wasm_iu: Some(iu),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,
@@ -12590,6 +12626,7 @@ mod wasm_control_plane_tests {
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
+            process_disk_bytes: None,
             wasm_iu: Some(iu.to_path_buf()),
             wasm_kernel: Some(kernel.to_string_lossy().into_owned()),
             require_wasm_confinement: true,

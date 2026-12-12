@@ -130,6 +130,10 @@ pub struct ProcessGuestConfig {
     /// System calls the kernel fails with `EPERM`: [`DENIED_SYSCALLS`]
     /// unless changed. Empty turns the filter off.
     pub denied_syscalls: Vec<String>,
+    /// The largest file, in bytes, the agent and what it runs may write
+    /// (`RLIMIT_FSIZE`, applied by the agent before it serves; a write past
+    /// it fails with `EFBIG`). It bounds one file, not the sandbox's total.
+    pub max_file_bytes: Option<u64>,
     /// The agent's environment, which what it runs inherits, over a `PATH`
     /// and `HOME` for root.
     pub env: BTreeMap<String, String>,
@@ -158,6 +162,7 @@ impl ProcessGuestConfig {
             max_processes: None,
             syscall_shield: None,
             denied_syscalls: DENIED_SYSCALLS.iter().map(|s| (*s).to_string()).collect(),
+            max_file_bytes: None,
             env: BTreeMap::new(),
         }
     }
@@ -267,6 +272,10 @@ impl ProcessGuest {
             .working_dir("/");
         for (key, value) in &config.env {
             command = command.env(key.clone(), value.clone());
+        }
+        // After the caller's, so it cannot be overridden by them.
+        if let Some(bytes) = config.max_file_bytes {
+            command = command.env(hv2_guest_agent::AGENT_MAX_FILE_BYTES_ENV, bytes.to_string());
         }
 
         let cancel = Arc::new(AtomicBool::new(false));

@@ -13,6 +13,7 @@ hv2-sandboxd --backend process \
     --rootfs /srv/rootfs/ubuntu            # or --template NAME=DIR, repeatable
     [--process-dir DIR]                    # images, sandboxes, sockets
     [--process-bind HOST:INSIDE ...]       # extra read-only binds
+    [--process-disk-mb N]                  # each sandbox's disk, measured
 ```
 
 Linux only. At startup it checks that the host enforces filesystem, process
@@ -100,13 +101,40 @@ What it does not have, all of which a microVM sandbox does:
   namespace of its own and administer that network stack (netlink, nftables),
   long a source of kernel bugs. It cannot mount anything there.
 - **No CPU cap**, and no memory cap without cgroup delegation.
-- **No disk cap.** `changes/` grows until the host's filesystem is full.
+- **A measured disk cap, not a kernel-enforced one.** Without
+  `--process-disk-mb`, `changes/` grows until the host's filesystem is full.
+  With it, see [Disk](#disk): a fast writer can go over between checks.
 - **One uid inside.** Every process in a sandbox is the same host uid as the
   daemon. The sandboxes are kept apart by namespaces, not by uids.
 
 Offer it where the tenants could already run code as that user on that host,
 for example one user's own jobs on an HPC allocation. For mutually untrusted
 tenants, use the microVM backend.
+
+## Disk
+
+`--process-disk-mb N` caps the disk each sandbox may use, its `changes/`
+directory. An unprivileged daemon has no cheap way to make the kernel hold a
+directory to a size (a loop-mounted image and project quotas both need
+root), so the cap is measured:
+
+- Every 5 seconds the daemon adds up the space each running sandbox's
+  `changes/` takes on disk: allocated blocks, so a sparse file counts what
+  it holds, and a file with several names counts once. A sandbox over its
+  cap is **paused**: its processes end and its files stay, as with a pause by
+  request, and the log says why.
+- It can be resumed (`connect`), so its owner can delete files. If it is
+  still over at the next check, it is paused again.
+- A directory the daemon cannot read counts as over: a workload cannot hide
+  what it wrote behind `chmod 000`.
+- No single file may grow past the cap: the agent and everything it runs
+  have `RLIMIT_FSIZE` set to it, and a write past it fails with `EFBIG`
+  (`SIGXFSZ` is ignored, so the writer is not killed).
+
+It is soft. Between two checks a fast writer can go over by about its write
+speed times 5 seconds, and the workload is paused rather than shown
+`ENOSPC`. Leave that much free under `--process-dir` beyond the sum of the
+caps.
 
 ## Checks
 
@@ -118,6 +146,12 @@ tenants, use the microVM backend.
   `unshare` fail inside a sandbox and that every process there has the
   filter, and that the same calls succeed with the deny list cleared, so the
   refusal is the filter's and not the namespace's.
+- `crates/hv2-sandboxd/tests/process_backend.rs` also runs a daemon with
+  `--process-disk-mb 8`: one file stops at 8 MiB, three 4 MiB files get the
+  sandbox paused, and after a resume and a delete it stays running.
+  `disk_cap.rs` unit tests cover the measurement: hard links once, links
+  not followed, sparse files by what they hold, an unreadable directory
+  failing it.
 - `process_backend.rs` unit tests cover the unpacker: setuid stripping,
   entries that resolve onto one path, and an image that tries to write
   through a link it left on disk.

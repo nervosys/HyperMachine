@@ -66,6 +66,10 @@ struct Daemon {
 
 impl Daemon {
     async fn start(scratch: &Scratch, agent: &Path) -> Self {
+        Self::start_with(scratch, agent, &[]).await
+    }
+
+    async fn start_with(scratch: &Scratch, agent: &Path, extra: &[&str]) -> Self {
         let api_port = free_port();
         let proxy_port = free_port();
         let log_path = scratch.base.join("daemon.log");
@@ -95,6 +99,7 @@ impl Daemon {
                 "--proxy-port",
                 &proxy_port.to_string(),
             ])
+            .args(extra)
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err))
             .spawn()
@@ -180,6 +185,141 @@ fn agent_binary() -> Option<PathBuf> {
         return None;
     }
     Some(path)
+}
+
+/// `cmd` through the node's `/exec`, as `(exit code, stdout)`; `None` when
+/// the sandbox is not running to answer.
+async fn exec(
+    client: &reqwest::Client,
+    daemon: &Daemon,
+    id: &str,
+    cmd: &str,
+) -> Option<(i64, String)> {
+    let resp = client
+        .post(format!("{}/sandboxes/{id}/exec", daemon.base_url))
+        .json(&json!({ "cmd": cmd }))
+        .send()
+        .await
+        .expect("exec");
+    if !resp.status().is_success() {
+        return None;
+    }
+    let out: Value = resp.json().await.expect("exec json");
+    Some((
+        out["exit_code"].as_i64().unwrap_or(-1),
+        out["stdout"].as_str().unwrap_or_default().to_string(),
+    ))
+}
+
+async fn state_of(client: &reqwest::Client, daemon: &Daemon, id: &str) -> String {
+    let detail: Value = client
+        .get(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    detail["state"].as_str().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn a_process_sandbox_over_its_disk_cap_is_paused_and_no_file_grows_past_it() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let scratch = Scratch::new("disk");
+    let daemon = Daemon::start_with(&scratch, &agent, &["--process-disk-mb", "8"]).await;
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({ "templateID": "base", "timeout": 120 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+
+    // One file stops at the cap: the write past it fails, and the writer
+    // lives to say so. Removed in the same exec: at the cap, with its
+    // directories, the sandbox is already over it.
+    let (code, out) = exec(
+        &client,
+        &daemon,
+        &id,
+        "dd if=/dev/zero of=/root/big bs=1M count=12 2>/dev/null; echo $?; stat -c %s /root/big; \
+         rm /root/big",
+    )
+    .await
+    .expect("running");
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_ne!(lines[0], "0", "dd wrote 12 MiB under an 8 MiB cap: {out}");
+    assert_eq!(lines[1], (8u64 * 1024 * 1024).to_string(), "{out}");
+
+    // Several files under it each, over it together: the next sweep pauses
+    // the sandbox.
+    let (code, out) = exec(
+        &client,
+        &daemon,
+        &id,
+        "for i in 1 2 3; do dd if=/dev/zero of=/root/f$i bs=1M count=4 \
+         2>/dev/null || exit 1; done; echo written",
+    )
+    .await
+    .expect("running");
+    assert_eq!((code, out.as_str()), (0, "written\n"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state_of(&client, &daemon, &id).await != "paused" {
+        assert!(
+            Instant::now() < deadline,
+            "not paused over its cap:\n{}",
+            std::fs::read_to_string(&daemon.log_path).unwrap_or_default()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        std::fs::read_to_string(&daemon.log_path)
+            .unwrap_or_default()
+            .contains("over its cap"),
+        "the pause was not for the cap"
+    );
+
+    // Resumed, its owner deletes files, and it stays running. A sweep that
+    // lands between the resume and the delete pauses it again: resume again.
+    let mut deleted = false;
+    for _ in 0..3 {
+        let connect = client
+            .post(format!("{}/sandboxes/{id}/connect", daemon.base_url))
+            .json(&json!({ "timeout": 120 }))
+            .send()
+            .await
+            .expect("connect");
+        assert_eq!(connect.status(), 201);
+        if let Some((0, _)) = exec(&client, &daemon, &id, "rm /root/f1 /root/f2").await {
+            deleted = true;
+            break;
+        }
+    }
+    assert!(deleted, "never got to delete the files");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(state_of(&client, &daemon, &id).await, "running");
+    let (_, out) = exec(&client, &daemon, &id, "ls /root")
+        .await
+        .expect("running");
+    assert_eq!(out, "f3\n");
+
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
 }
 
 #[tokio::test]

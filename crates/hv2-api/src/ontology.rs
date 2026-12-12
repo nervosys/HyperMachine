@@ -5382,8 +5382,10 @@ impl HyperMachineOntology {
                     handles) with EPERM and kills 32-bit calls. Everything else reaches the \
                     host kernel: the workload holds no capabilities, but `clone` can still \
                     make a user and network namespace it administers (netlink, nftables). \
-                    The backend caps no CPU \
-                    or disk, enforces memory only where the daemon's user has a delegated \
+                    The backend caps no CPU, caps disk only with `--process-disk-mb` (a \
+                    sandbox's changes are measured every 5 seconds and one over the cap is \
+                    paused, so a fast writer overshoots between checks; no file may grow \
+                    past the cap), enforces memory only where the daemon's user has a delegated \
                     cgroup, and runs every sandbox as the daemon's own host uid. Network is \
                     loopback only. Memory snapshots, fork, standby, checkpoints, 9P volumes \
                     and block disks are refused."
@@ -5404,8 +5406,9 @@ impl HyperMachineOntology {
                     .to_string(),
                 mitigation: "Use the microVM backend for mutually untrusted tenants. Offer \
                     the process backend where the tenants could already run code as that \
-                    user on that host, delegate a cgroup so memory limits hold, and watch \
-                    the free space under `--process-dir`."
+                    user on that host, delegate a cgroup so memory limits hold, set \
+                    `--process-disk-mb`, and keep free space under `--process-dir` for \
+                    each sandbox's cap plus what it can write in a few seconds."
                     .to_string(),
                 reference: "docs/PROCESS_BACKEND.md#the-boundary".to_string(),
             },
