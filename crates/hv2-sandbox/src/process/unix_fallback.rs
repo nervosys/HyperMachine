@@ -67,7 +67,8 @@ pub(super) fn probe() -> Controls {
         .without(
             Control::SyscallShield,
             "syscall shields are a Linux seccomp mechanism".to_string(),
-        );
+        )
+        .without(Control::CpuRate, unsupported("a CPU rate limit"));
 
     // The four a sandbox profile provides, where there is one to apply.
     let profiled = [

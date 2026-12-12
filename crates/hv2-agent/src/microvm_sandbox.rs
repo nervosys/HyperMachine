@@ -121,7 +121,14 @@ impl MicroVmSandbox {
             // of the host's answers them: the guest agent would have to.
             .without(
                 Control::SyscallShield,
-                "a guest's system calls are made to its own kernel; a syscall shield would be                  the guest agent's to apply, and it does not yet",
+                "a guest's system calls are made to its own kernel; a syscall shield would be \
+                 the guest agent's to apply, and it does not yet",
+            )
+            // A guest's CPU is its vCPUs; a fraction of one is not capped.
+            .without(
+                Control::CpuRate,
+                "a guest uses the vCPUs its VM was given; size the VM rather than cap a \
+                 rate inside it",
             )
             // Both are the guest agent's, which kills a program that overruns.
             .with(Control::CpuTime)
@@ -389,6 +396,13 @@ mod tests {
                 assert!(
                     !controls.enforces(control),
                     "the guest agent applies none yet"
+                );
+                continue;
+            }
+            if control == Control::CpuRate {
+                assert!(
+                    !controls.enforces(control),
+                    "a guest's CPU is its vCPUs, not a rate this backend caps"
                 );
                 continue;
             }

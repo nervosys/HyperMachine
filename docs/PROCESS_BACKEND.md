@@ -89,8 +89,9 @@ What stands in the way:
   container. The daemon refuses to start on a host that cannot install the
   filter (Linux 5.5 or later). The list is `DENIED_SYSCALLS` in
   `crates/hv2-agent/src/process_guest.rs`;
-- a cgroup v2 memory limit (`memory.max`, swap 0), only where this user has
-  a delegated cgroup. Without one the size's memory is reported but **not
+- a cgroup v2 memory limit (`memory.max`, swap 0) and CPU limit (`cpu.max`,
+  the sandbox's `cpuCount` cores), each only where this user has a delegated
+  cgroup with that controller. Without one the size is reported but **not
   enforced**.
 
 What it does not have, all of which a microVM sandbox does:
@@ -100,7 +101,7 @@ What it does not have, all of which a microVM sandbox does:
   with namespace flags is not refused: a process can make a user and network
   namespace of its own and administer that network stack (netlink, nftables),
   long a source of kernel bugs. It cannot mount anything there.
-- **No CPU cap**, and no memory cap without cgroup delegation.
+- **No CPU or memory cap without cgroup delegation.**
 - **A measured disk cap, not a kernel-enforced one.** Without
   `--process-disk-mb`, `changes/` grows until the host's filesystem is full.
   With it, see [Disk](#disk): a fast writer can go over between checks.

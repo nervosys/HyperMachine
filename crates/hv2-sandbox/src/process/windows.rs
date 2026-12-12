@@ -163,7 +163,12 @@ pub(super) fn probe() -> Controls {
         }
     }
 
-    controls
+    // A job object can carry a hard CPU rate cap
+    // (JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP); this backend does not set one yet.
+    controls.without(
+        Control::CpuRate,
+        "a CPU rate cap is not yet applied to Windows job objects",
+    )
 }
 
 /// Every `JOB_OBJECT_UILIMIT_*` bit: handles, reading and writing the

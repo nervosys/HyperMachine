@@ -21,6 +21,8 @@ export interface Request {
     memoryBytes?: number | null;
     maxProcesses?: number | null;
     cpuTimeMs?: number | null;
+    /** How fast CPU may be used, in thousandths of one CPU (1000 is one core). */
+    cpuMillicores?: number | null;
     /** Wall-clock time before it is killed. */
     timeoutMs?: number | null;
   };

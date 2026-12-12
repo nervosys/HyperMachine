@@ -53,6 +53,9 @@ pub(crate) struct ProcessConfig {
     pub(crate) binds: Vec<Bind>,
     /// Whether this host enforces cgroup v2 memory limits for this user.
     pub(crate) enforce_memory: bool,
+    /// Whether it enforces a CPU rate (`cpu.max`): each sandbox is then
+    /// capped at its `cpuCount` cores.
+    pub(crate) enforce_cpu: bool,
     /// `--process-disk-mb`, in bytes: each sandbox's `changes/` is measured
     /// against it, and no file in it may grow past it (`crate::disk_cap`).
     pub(crate) disk_bytes: Option<u64>,
@@ -148,6 +151,7 @@ pub(crate) fn init_wasm(
         run_root,
         binds: Vec::new(),
         enforce_memory: false,
+        enforce_cpu: false,
         disk_bytes: None,
         wasm: Some(WasmMachines {
             iu,
@@ -264,6 +268,7 @@ pub(crate) fn init(
         ));
     }
     let enforce_memory = controls.enforces(Control::Memory);
+    let enforce_cpu = controls.enforces(Control::CpuRate);
 
     std::fs::create_dir_all(root_dir.join("images"))
         .map_err(|e| format!("{}: {e}", root_dir.join("images").display()))?;
@@ -281,6 +286,7 @@ pub(crate) fn init(
         run_root,
         binds,
         enforce_memory,
+        enforce_cpu,
         disk_bytes,
         wasm: None,
     })
@@ -368,6 +374,7 @@ pub(crate) async fn start_sandbox(
     let max_file_bytes = cfg.disk_bytes;
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     let enforced_memory = cfg.enforce_memory.then_some(memory_bytes);
+    let enforced_cpu = cfg.enforce_cpu.then_some(cpus.max(1).saturating_mul(1000));
 
     tokio::task::spawn_blocking(move || {
         // Ensure directories exist without clearing existing `changes/` on resume.
@@ -384,6 +391,7 @@ pub(crate) async fn start_sandbox(
         config.network = NetworkPolicy::Denied;
         config.memory_bytes = enforced_memory;
         config.max_file_bytes = max_file_bytes;
+        config.cpu_millicores = enforced_cpu;
 
         let guest = ProcessGuest::start(&config).map_err(|e| format!("starting sandbox: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
@@ -1229,6 +1237,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            enforce_cpu: false,
             disk_bytes: None,
             wasm: None,
         };
@@ -1306,6 +1315,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            enforce_cpu: false,
             disk_bytes: None,
             wasm: None,
         };

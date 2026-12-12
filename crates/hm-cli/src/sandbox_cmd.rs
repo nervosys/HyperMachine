@@ -79,6 +79,9 @@ pub struct RunArgs {
     /// CPU-time ceiling, in seconds.
     #[arg(long)]
     pub cpu_time: Option<u64>,
+    /// CPU rate ceiling, in CPUs: `0.5` is half of one core, `2` two cores.
+    #[arg(long, value_parser = parse_cpus)]
+    pub cpus: Option<u32>,
     /// Wall-clock deadline, in seconds; the whole process tree is killed at it.
     #[arg(long)]
     pub wall_clock: Option<u64>,
@@ -151,6 +154,39 @@ pub struct RunArgs {
     pub command: Vec<String>,
 }
 
+/// `0.5`, `1`, `2.25`: CPUs as thousandths of one (`1.5` is 1500), with at
+/// most three decimals and at least `0.01`, the least the kernel can cap.
+pub fn parse_cpus(text: &str) -> Result<u32, String> {
+    let bad = || format!("{text:?} is not a number of CPUs like 0.5 or 2");
+    let t = text.trim();
+    let (whole, frac) = t.split_once('.').unwrap_or((t, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || frac.len() > 3
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(bad());
+    }
+    let whole: u32 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| bad())?
+    };
+    let frac: u32 = format!("{frac:0<3}").parse().map_err(|_| bad())?;
+    let millicores = whole
+        .checked_mul(1000)
+        .and_then(|w| w.checked_add(frac))
+        .ok_or_else(bad)?;
+    if millicores < 10 {
+        return Err(format!(
+            "{text:?} is below 0.01 CPU, the least that can be capped"
+        ));
+    }
+    Ok(millicores)
+}
+
 /// `512`, `64K`, `512M`, `4G` (binary units; a trailing `B` or `iB` is fine).
 pub fn parse_size(text: &str) -> Result<u64, String> {
     let t = text.trim();
@@ -195,6 +231,7 @@ pub fn spec_of(args: &RunArgs) -> Result<SandboxSpec> {
         memory_bytes: args.memory,
         max_processes: args.max_processes,
         cpu_time: args.cpu_time.map(Duration::from_secs),
+        cpu_millicores: args.cpus,
         wall_clock: args.wall_clock.map(Duration::from_secs),
         network: match args.net {
             Net::Deny => NetworkPolicy::Denied,
@@ -593,6 +630,22 @@ mod tests {
     }
 
     #[test]
+    fn cpus_parse_as_thousandths_of_one() {
+        assert_eq!(parse_cpus("1.5"), Ok(1500));
+        assert_eq!(parse_cpus("2"), Ok(2000));
+        assert_eq!(parse_cpus("0.25"), Ok(250));
+        assert_eq!(parse_cpus(".5"), Ok(500));
+        assert_eq!(parse_cpus("0.01"), Ok(10));
+        assert!(parse_cpus("0.001").is_err());
+        assert!(parse_cpus("0").is_err());
+        assert!(parse_cpus("1.2345").is_err());
+        assert!(parse_cpus("-1").is_err());
+        assert!(parse_cpus("two").is_err());
+        assert!(parse_cpus(".").is_err());
+        assert!(parse_cpus("99999999").is_err());
+    }
+
+    #[test]
     fn sizes_parse_in_binary_units() {
         assert_eq!(parse_size("512"), Ok(512));
         assert_eq!(parse_size("64K"), Ok(64 << 10));
@@ -611,6 +664,8 @@ mod tests {
             "4G",
             "--cpu-time",
             "60",
+            "--cpus",
+            "1.5",
             "--wall-clock",
             "90",
             "--max-processes",
@@ -625,6 +680,7 @@ mod tests {
         let s = spec_of(&a).unwrap();
         assert_eq!(s.memory_bytes, Some(4 << 30));
         assert_eq!(s.cpu_time, Some(Duration::from_secs(60)));
+        assert_eq!(s.cpu_millicores, Some(1500));
         assert_eq!(s.wall_clock, Some(Duration::from_secs(90)));
         assert_eq!(s.max_processes, Some(64));
         assert_eq!(s.network, NetworkPolicy::Host);

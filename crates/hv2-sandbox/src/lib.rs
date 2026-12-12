@@ -153,11 +153,19 @@ pub enum Control {
     /// The same control covers [`SandboxSpec::denied_syscalls`], a fixed
     /// list the kernel fails by itself, which needs the same seccomp support.
     SyscallShield,
+    /// A ceiling on how fast the workload uses CPU: at most
+    /// [`SandboxSpec::cpu_millicores`] thousandths of one CPU, over each
+    /// 100 ms, however many processes and threads share it. Distinct from
+    /// [`Control::CpuTime`], which is a total and kills.
+    ///
+    /// Linux only: `cpu.max` in the workload's cgroup v2, so it needs the
+    /// `cpu` controller delegated, as [`Control::Memory`] needs `memory`.
+    CpuRate,
 }
 
 impl Control {
     /// Every control, for a backend that wants to describe a full set.
-    pub const ALL: [Control; 13] = [
+    pub const ALL: [Control; 14] = [
         Control::Memory,
         Control::ProcessCount,
         Control::CpuTime,
@@ -171,6 +179,7 @@ impl Control {
         Control::UiIsolation,
         Control::NetworkProxy,
         Control::SyscallShield,
+        Control::CpuRate,
     ];
 }
 
@@ -190,6 +199,7 @@ impl fmt::Display for Control {
             Self::UiIsolation => "UI isolation",
             Self::NetworkProxy => "network through a proxy",
             Self::SyscallShield => "syscall shield",
+            Self::CpuRate => "CPU rate limit",
         };
         f.write_str(name)
     }
@@ -403,6 +413,9 @@ pub struct SandboxSpec {
     pub max_processes: Option<u32>,
     /// Ceiling on CPU time consumed.
     pub cpu_time: Option<Duration>,
+    /// Ceiling on how fast CPU is used, in thousandths of one CPU (1000 is
+    /// one whole core), at least 10. Requires [`Control::CpuRate`].
+    pub cpu_millicores: Option<u32>,
     /// Wall-clock deadline, after which the workload is killed.
     pub wall_clock: Option<Duration>,
     /// Network policy.
@@ -573,6 +586,7 @@ impl SandboxSpec {
             memory_bytes: Some(memory_bytes),
             max_processes: Some(64),
             cpu_time: Some(wall_clock),
+            cpu_millicores: None,
             wall_clock: Some(wall_clock),
             network: NetworkPolicy::Denied,
             filesystem: FilesystemPolicy::Host,
@@ -608,6 +622,9 @@ impl SandboxSpec {
         }
         if self.cpu_time.is_some() {
             wanted.push(Control::CpuTime);
+        }
+        if self.cpu_millicores.is_some() {
+            wanted.push(Control::CpuRate);
         }
         if self.wall_clock.is_some() {
             wanted.push(Control::WallClock);
@@ -665,6 +682,7 @@ impl SandboxSpec {
                 Control::Memory => spec.memory_bytes = None,
                 Control::ProcessCount => spec.max_processes = None,
                 Control::CpuTime => spec.cpu_time = None,
+                Control::CpuRate => spec.cpu_millicores = None,
                 Control::WallClock => spec.wall_clock = None,
                 Control::NetworkIsolation => {
                     if spec.network == NetworkPolicy::Denied {

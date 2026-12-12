@@ -125,6 +125,9 @@ pub struct ProcessGuestConfig {
     pub memory_bytes: Option<u64>,
     /// A process limit, which needs a delegated cgroup.
     pub max_processes: Option<u32>,
+    /// A CPU rate limit in thousandths of one CPU, which needs a delegated
+    /// cgroup with the `cpu` controller.
+    pub cpu_millicores: Option<u32>,
     /// System calls trapped and decided on the host.
     pub syscall_shield: Option<SyscallShield>,
     /// System calls the kernel fails with `EPERM`: [`DENIED_SYSCALLS`]
@@ -160,6 +163,7 @@ impl ProcessGuestConfig {
             network: NetworkPolicy::Denied,
             memory_bytes: None,
             max_processes: None,
+            cpu_millicores: None,
             syscall_shield: None,
             denied_syscalls: DENIED_SYSCALLS.iter().map(|s| (*s).to_string()).collect(),
             max_file_bytes: None,
@@ -230,6 +234,7 @@ impl ProcessGuest {
             network: config.network,
             memory_bytes: config.memory_bytes,
             max_processes: config.max_processes,
+            cpu_millicores: config.cpu_millicores,
             syscall_shield: config.syscall_shield.clone(),
             denied_syscalls: config.denied_syscalls.clone(),
             ..SandboxSpec::default()

@@ -55,6 +55,7 @@ caller asks for it.
 | Memory | cgroup v2 `memory.max`, in a cgroup namespace rooted at the workload's cgroup | job object `JobMemoryLimit` | ✗ (`RLIMIT_AS` bounds address space, not usage) | the VM's own memory size |
 | Process count | `pids.max`, in the same cgroup namespace | job `ActiveProcessLimit` | ✗ (`RLIMIT_NPROC` counts the user's processes, not the workload's) | the guest |
 | CPU time | `RLIMIT_CPU` | job `PerJobUserTimeLimit` | `RLIMIT_CPU` | guest agent |
+| CPU rate | `cpu.max`, in the same cgroup namespace | ✗ (a job object's hard CPU cap; not set yet) | ✗ | ✗ (the guest has the VM's vCPUs; size the VM) |
 | Wall clock | kill the process group | terminate the job | kill the process group | guest agent |
 | Network isolation | `CLONE_NEWNET` + its own sysfs | an AppContainer with no capabilities | a sandbox profile denying `network*` | no network device |
 | Filesystem isolation | `CLONE_NEWNS` + `pivot_root` | ✗ | ✗ | the guest's own |
@@ -601,8 +602,8 @@ environment, which is not a limit anyone asked to remove. A workload that needs
   carries `what_this_host_enforces`'s report for each runner.
 - **Linux with every control granted**: the *Sandbox Containment* CI job
   lifts Ubuntu's AppArmor user-namespace restriction and runs the tests in a
-  delegated cgroup, and fails if the probe reports fewer than the eleven
-  controls Linux has or if any test skips. Before it existed, every containment test on
+  delegated cgroup (memory, pids and cpu), and fails if the probe reports
+  fewer than the thirteen controls Linux has or if any test skips. Before it existed, every containment test on
   `ubuntu-latest` passed by skipping.
 
 Running it on a kernel found two defects that type-checking could not, both of

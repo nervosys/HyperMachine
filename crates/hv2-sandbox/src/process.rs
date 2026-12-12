@@ -1377,6 +1377,60 @@ mod tests {
         );
     }
 
+    /// A busy loop for one second, and the CPU its cgroup used, read from
+    /// the `cpu.stat` of the cgroup2 mount the workload is given:
+    /// `(usage_usec, nr_throttled)`.
+    #[cfg(target_os = "linux")]
+    fn spin_for_a_second(sandbox: &ProcessSandbox, millicores: u32) -> (u64, u64) {
+        let command = SandboxCommand::new("/bin/sh").args([
+            "-c",
+            "timeout 1 sh -c 'while :; do :; done'; cat /sys/fs/cgroup/cpu.stat",
+        ]);
+        let spec = SandboxSpec {
+            cpu_millicores: Some(millicores),
+            wall_clock: Some(Duration::from_secs(30)),
+            network: NetworkPolicy::Host,
+            ..SandboxSpec::default()
+        };
+        let out = sandbox.run(&command, &spec).expect("run");
+        let stat = String::from_utf8_lossy(&out.stdout).to_string();
+        let field = |name: &str| {
+            stat.lines()
+                .find_map(|l| l.strip_prefix(name)?.trim().parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("no {name} in cpu.stat: {out:?}"))
+        };
+        (field("usage_usec "), field("nr_throttled "))
+    }
+
+    /// The cpu controller: a busy loop under a tenth of a CPU gets about a
+    /// tenth of a second of it in a second, and is throttled; under four
+    /// CPUs the same loop gets most of a second. Both directions, so a host
+    /// that could not run the loop does not pass.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cpu_rate_limit_throttles_a_busy_workload_on_linux() {
+        let sandbox = ProcessSandbox::new();
+        if !sandbox.controls().enforces(Control::CpuRate) {
+            eprintln!("skipping: the cpu controller is not delegated to this cgroup");
+            return;
+        }
+        let (capped, throttled) = spin_for_a_second(&sandbox, 100);
+        assert!(capped < 300_000, "{capped} us of CPU under a 0.1 CPU cap");
+        assert!(throttled > 0, "never throttled under a 0.1 CPU cap");
+        let (free, _) = spin_for_a_second(&sandbox, 4000);
+        assert!(free > 500_000, "only {free} us of CPU under a 4 CPU cap");
+
+        // Below what the kernel can enforce: refused, not rounded up.
+        let spec = SandboxSpec {
+            cpu_millicores: Some(5),
+            ..SandboxSpec::default()
+        };
+        assert!(matches!(
+            sandbox.run(&SandboxCommand::new("/bin/true"), &spec),
+            Err(SandboxError::InvalidSpec(_))
+        ));
+    }
+
     /// The pids controller, same reasoning.
     #[cfg(target_os = "linux")]
     #[test]
