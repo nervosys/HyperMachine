@@ -373,7 +373,12 @@ async fn a_process_sandbox_is_held_to_its_disk_cap() {
         .expect("create json");
     let id = created["sandboxID"]
         .as_str()
-        .expect("sandboxID")
+        .unwrap_or_else(|| {
+            panic!(
+                "create failed: {created}\n{}",
+                std::fs::read_to_string(&daemon.log_path).unwrap_or_default()
+            )
+        })
         .to_string();
 
     let log = std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
