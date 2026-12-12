@@ -267,6 +267,14 @@ jobs:
             - name: hv2-sandboxd --backend process (E2B and Daytona, no VM and no root)
               shell: bash
               run: |
+                  # This step's shell is the runner's, not the delegated leaf
+                  # above, so the daemon finds no delegated cgroup and must
+                  # make one: a systemd user manager for the runner user, as a
+                  # login would start, lets it ask for a delegated scope.
+                  sudo loginctl enable-linger "$(id -un)"
+                  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+                  for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+                  systemd-run --user --scope --quiet --collect -p Delegate=yes -- cat /proc/self/cgroup
                   export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
                   cargo test -p hv2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
                   test "${PIPESTATUS[0]}" -eq 0
@@ -274,7 +282,7 @@ jobs:
                       echo "::error::the process-backend test skipped on a host that grants user namespaces"
                       exit 1
                   fi
-                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 3
+                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 4
 
     fips:
         name: FIPS Build (AWS-LC validated module)

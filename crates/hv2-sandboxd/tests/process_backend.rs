@@ -223,6 +223,133 @@ async fn state_of(client: &reqwest::Client, daemon: &Daemon, id: &str) -> String
     detail["state"].as_str().unwrap_or_default().to_string()
 }
 
+/// Whether `systemd-run` can make this user a delegated scope, as the
+/// daemon will try to.
+fn can_make_a_scope() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0);
+    let mut cmd = Command::new("systemd-run");
+    if !root {
+        cmd.arg("--user");
+    }
+    cmd.args([
+        "--scope",
+        "--quiet",
+        "--collect",
+        "-p",
+        "Delegate=yes",
+        "--",
+        "true",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .status()
+    .is_ok_and(|s| s.success())
+}
+
+/// The cgroup v2 path a process is in.
+fn cgroup_of(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .expect("cgroup")
+        .trim()
+        .trim_start_matches("0::")
+        .to_string()
+}
+
+/// A sandbox's own `memory.max` and `cpu.max`, from inside it.
+async fn limits_inside(client: &reqwest::Client, daemon: &Daemon) -> (String, String) {
+    let created: Value = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({ "templateID": "base", "timeout": 120 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .expect("sandboxID")
+        .to_string();
+    let (_, out) = exec(
+        client,
+        daemon,
+        &id,
+        "cat /sys/fs/cgroup/memory.max 2>&1; cat /sys/fs/cgroup/cpu.max 2>&1",
+    )
+    .await
+    .expect("running");
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
+    let mut lines = out.lines().map(str::to_string);
+    (
+        lines.next().unwrap_or_default(),
+        lines.next().unwrap_or_default(),
+    )
+}
+
+/// A daemon with no delegated cgroup moves itself into a systemd scope that
+/// is one, and each sandbox gets a memory and CPU cap; with
+/// `--process-scope off` it stays put and caps nothing. Where neither a
+/// delegated cgroup nor a systemd manager is available this skips, and CI
+/// runs it once in each arrangement.
+#[tokio::test]
+async fn a_daemon_without_a_delegated_cgroup_moves_into_a_scope_and_caps_sandboxes() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let delegated = ProcessSandbox::new().controls().enforces(Control::Memory);
+    if !delegated && !can_make_a_scope() {
+        eprintln!("skipping: no delegated cgroup, and systemd-run cannot make one");
+        return;
+    }
+    let client = reqwest::Client::new();
+    let ours = cgroup_of(std::process::id());
+
+    let scratch = Scratch::new("scope");
+    let daemon = Daemon::start(&scratch, &agent).await;
+    let theirs = cgroup_of(daemon.child.id());
+    if delegated {
+        assert_eq!(theirs, ours, "moved though already delegated");
+    } else {
+        assert!(
+            theirs != ours && theirs.ends_with(".scope"),
+            "not in a scope of its own: {theirs} (ours {ours})"
+        );
+        let log = std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
+        assert!(log.contains("in a delegated systemd scope"), "{log}");
+    }
+    let (memory, cpu) = limits_inside(&client, &daemon).await;
+    assert!(
+        memory.parse::<u64>().is_ok_and(|m| m > 0),
+        "memory.max inside is {memory:?}"
+    );
+    assert!(
+        cpu.split(' ')
+            .next()
+            .is_some_and(|q| q.parse::<u64>().is_ok()),
+        "cpu.max inside is {cpu:?}"
+    );
+    drop(daemon);
+
+    if !delegated {
+        // Asked not to: no scope, and nothing capped.
+        let scratch = Scratch::new("noscope");
+        let daemon = Daemon::start_with(&scratch, &agent, &["--process-scope", "off"]).await;
+        assert_eq!(cgroup_of(daemon.child.id()), ours);
+        let (memory, _) = limits_inside(&client, &daemon).await;
+        assert!(
+            memory.parse::<u64>().is_err(),
+            "capped without a delegated cgroup: memory.max {memory:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_process_sandbox_over_its_disk_cap_is_paused_and_no_file_grows_past_it() {
     let Some(agent) = agent_binary() else {

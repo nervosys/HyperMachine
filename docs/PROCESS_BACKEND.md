@@ -14,6 +14,7 @@ hv2-sandboxd --backend process \
     [--process-dir DIR]                    # images, sandboxes, sockets
     [--process-bind HOST:INSIDE ...]       # extra read-only binds
     [--process-disk-mb N]                  # each sandbox's disk, measured
+    [--process-scope auto|off]             # find a delegated cgroup (auto)
 ```
 
 Linux only. At startup it checks that the host enforces filesystem, process
@@ -91,8 +92,9 @@ What stands in the way:
   `crates/hv2-agent/src/process_guest.rs`;
 - a cgroup v2 memory limit (`memory.max`, swap 0) and CPU limit (`cpu.max`,
   the sandbox's `cpuCount` cores), each only where this user has a delegated
-  cgroup with that controller. Without one the size is reported but **not
-  enforced**.
+  cgroup with that controller. See [Cgroups](#cgroups): the daemon finds one
+  itself wherever systemd runs a manager for its user. Without one the size
+  is reported but **not enforced**.
 
 What it does not have, all of which a microVM sandbox does:
 
@@ -101,7 +103,9 @@ What it does not have, all of which a microVM sandbox does:
   with namespace flags is not refused: a process can make a user and network
   namespace of its own and administer that network stack (netlink, nftables),
   long a source of kernel bugs. It cannot mount anything there.
-- **No CPU or memory cap without cgroup delegation.**
+- **No CPU or memory cap without a cgroup delegated to it,** which needs
+  either a systemd manager for the daemon's user or a cgroup handed to it
+  some other way (a container runtime, a service with `Delegate=yes`).
 - **A measured disk cap, not a kernel-enforced one.** Without
   `--process-disk-mb`, `changes/` grows until the host's filesystem is full.
   With it, see [Disk](#disk): a fast writer can go over between checks.
@@ -137,6 +141,29 @@ speed times 5 seconds, and the workload is paused rather than shown
 `ENOSPC`. Leave that much free under `--process-dir` beyond the sum of the
 caps.
 
+## Cgroups
+
+Memory, process-count and CPU limits are written to cgroup v2 files, which
+the kernel lets an ordinary user write only in a cgroup delegated to it. A
+login shell is usually not in one (`/user.slice/user-1000.slice/session-2.scope`
+belongs to root). systemd will delegate one to any user it runs a manager
+for, so by default (`--process-scope auto`) a daemon that finds none
+re-executes itself in a transient scope with `Delegate=yes`:
+
+```text
+systemd-run [--user] --scope -p Delegate=yes -- hv2-sandboxd ...
+```
+
+`--scope` keeps the daemon's pid, arguments, environment and descriptors,
+so a supervisor sees the same process. It first asks for a scope with
+`true`, so a host without a manager (no systemd, or no session and no
+`loginctl enable-linger`) gets a warning and runs as before, uncapped,
+rather than an exec that fails. Root asks the system manager, everyone else
+their own. `--process-scope off` keeps the daemon where it was started.
+
+A daemon already in a delegated cgroup (a container runtime's, a service
+with `Delegate=yes`, a CI job's) is left where it is.
+
 ## Checks
 
 - `crates/hv2-sandboxd/tests/process_backend.rs` drives a real daemon through
@@ -153,6 +180,11 @@ caps.
   `disk_cap.rs` unit tests cover the measurement: hard links once, links
   not followed, sparse files by what they hold, an unreadable directory
   failing it.
+- `crates/hv2-sandboxd/tests/process_backend.rs` starts a daemon with no
+  delegated cgroup: it moves into a scope and its sandbox's `memory.max` and
+  `cpu.max` are numbers; with `--process-scope off` it stays put and
+  `memory.max` is not one. CI runs it with a systemd user manager made by
+  `loginctl enable-linger`.
 - `process_backend.rs` unit tests cover the unpacker: setuid stripping,
   entries that resolve onto one path, and an image that tries to write
   through a link it left on disk.

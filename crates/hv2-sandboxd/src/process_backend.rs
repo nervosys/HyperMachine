@@ -292,6 +292,94 @@ pub(crate) fn init(
     })
 }
 
+/// Set on the daemon once it has re-executed itself in a systemd scope, so
+/// the new image does not try again.
+#[cfg(target_os = "linux")]
+pub(crate) const IN_SCOPE_ENV: &str = "HV2_SANDBOXD_IN_SCOPE";
+
+/// The `systemd-run` arguments that make a transient scope delegated to the
+/// caller, and the manager that would own it: the system's for root, the
+/// user's own otherwise.
+#[cfg(target_os = "linux")]
+fn scope_command() -> std::process::Command {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0);
+    let mut cmd = std::process::Command::new("systemd-run");
+    if !root {
+        cmd.arg("--user");
+    }
+    cmd.args(["--scope", "--quiet", "--collect", "-p", "Delegate=yes"]);
+    cmd
+}
+
+/// Without a delegated cgroup the process backend enforces no memory,
+/// process-count or CPU limit. systemd will delegate one to any user it runs
+/// a manager for: if this daemon has none, re-execute it in a transient
+/// scope with `Delegate=yes` (`systemd-run --scope`, which keeps this
+/// process's pid, arguments, environment and descriptors). Returns when
+/// there is nothing to do or it cannot be done, saying which.
+///
+/// Call it before anything is bound or spawned: on success it does not
+/// return.
+#[cfg(target_os = "linux")]
+pub(crate) fn enter_delegated_scope() {
+    use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    if std::env::var_os(IN_SCOPE_ENV).is_some() {
+        let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        eprintln!(
+            "hv2-sandboxd: in a delegated systemd scope ({})",
+            cgroup.trim().trim_start_matches("0::")
+        );
+        return;
+    }
+    let controls = ProcessSandbox::new().controls();
+    if [Control::Memory, Control::ProcessCount, Control::CpuRate]
+        .into_iter()
+        .all(|c| controls.enforces(c))
+    {
+        return;
+    }
+
+    // Ask for one first: a failed exec could not fall back.
+    let made = scope_command()
+        .args(["--", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !made {
+        eprintln!(
+            "hv2-sandboxd: no delegated cgroup, and systemd-run could not make one (is a \
+             systemd manager running for this user? `loginctl enable-linger` starts one); \
+             sandboxes will run without memory, process-count or CPU limits"
+        );
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("hv2-sandboxd: cannot find this executable to re-run in a scope: {e}");
+            return;
+        }
+    };
+    let err = scope_command()
+        .arg("--")
+        .arg(exe)
+        .args(std::env::args_os().skip(1))
+        .env(IN_SCOPE_ENV, "1")
+        .exec();
+    eprintln!("hv2-sandboxd: could not re-execute in a systemd scope: {err}");
+}
+
+/// Non-Linux hosts have no cgroups to delegate.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn enter_delegated_scope() {}
+
 /// Non-Linux hosts cannot run Linux namespaces and overlayfs.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn init(
