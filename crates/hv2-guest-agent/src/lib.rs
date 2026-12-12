@@ -56,6 +56,14 @@ pub const GUEST_AGENT_PORT: u32 = 1024;
 /// stop signals on, and its child is the agent.
 pub const AGENT_UNIX_ENV: &str = "HV2_AGENT_UNIX";
 
+/// The variable that caps, in bytes, how large a file the agent and every
+/// program it starts may write (`RLIMIT_FSIZE`, soft and hard). A write past
+/// it fails with `EFBIG`: the agent ignores `SIGXFSZ`, and what it starts
+/// inherits that, so the write fails rather than killing the writer. Read
+/// once at startup, before anything runs, and taken out of the environment.
+/// A value that is not a positive number stops the agent.
+pub const AGENT_MAX_FILE_BYTES_ENV: &str = "HV2_AGENT_MAX_FILE_BYTES";
+
 /// Largest frame either side will send or accept, in bytes.
 ///
 /// Output from a command is guest-controlled, so the ceiling exists on both

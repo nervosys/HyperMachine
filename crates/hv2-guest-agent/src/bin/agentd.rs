@@ -380,7 +380,46 @@ mod linux {
         }
     }
 
+    /// Apply [`hv2_guest_agent::AGENT_MAX_FILE_BYTES_ENV`], if set: before
+    /// anything else, so this process and everything it starts has it.
+    fn limit_file_size() -> std::io::Result<()> {
+        let Some(value) = std::env::var_os(hv2_guest_agent::AGENT_MAX_FILE_BYTES_ENV) else {
+            return Ok(());
+        };
+        // Single-threaded here: nothing has been started yet.
+        std::env::remove_var(hv2_guest_agent::AGENT_MAX_FILE_BYTES_ENV);
+        let bytes = value
+            .to_str()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|b| *b > 0)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} must be a positive number of bytes",
+                        hv2_guest_agent::AGENT_MAX_FILE_BYTES_ENV
+                    ),
+                )
+            })?;
+        let limit = libc::rlimit {
+            rlim_cur: bytes as libc::rlim_t,
+            rlim_max: bytes as libc::rlim_t,
+        };
+        // SAFETY: setrlimit reads one rlimit that lives across the call.
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // A write past the limit fails with EFBIG instead of killing the
+        // writer; an ignored signal stays ignored across exec.
+        // SAFETY: SIG_IGN is a valid disposition for SIGXFSZ.
+        if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub fn run() -> std::io::Result<()> {
+        limit_file_size()?;
         let unix = unix_path();
         if is_pid1() {
             match unix {

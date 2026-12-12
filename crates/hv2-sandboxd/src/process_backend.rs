@@ -53,6 +53,9 @@ pub(crate) struct ProcessConfig {
     pub(crate) binds: Vec<Bind>,
     /// Whether this host enforces cgroup v2 memory limits for this user.
     pub(crate) enforce_memory: bool,
+    /// `--process-disk-mb`, in bytes: each sandbox's `changes/` is measured
+    /// against it, and no file in it may grow past it (`crate::disk_cap`).
+    pub(crate) disk_bytes: Option<u64>,
     /// Present for `--backend wasm`: sandboxes are wasm machines, and
     /// `agent` is built for their aarch64 guest.
     pub(crate) wasm: Option<WasmMachines>,
@@ -145,6 +148,7 @@ pub(crate) fn init_wasm(
         run_root,
         binds: Vec::new(),
         enforce_memory: false,
+        disk_bytes: None,
         wasm: Some(WasmMachines {
             iu,
             cache_dir,
@@ -221,6 +225,7 @@ pub(crate) fn init(
     agent: PathBuf,
     root_dir: PathBuf,
     binds: Vec<Bind>,
+    disk_bytes: Option<u64>,
 ) -> Result<ProcessConfig, String> {
     use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
 
@@ -276,6 +281,7 @@ pub(crate) fn init(
         run_root,
         binds,
         enforce_memory,
+        disk_bytes,
         wasm: None,
     })
 }
@@ -286,6 +292,7 @@ pub(crate) fn init(
     _agent: PathBuf,
     _root_dir: PathBuf,
     _binds: Vec<Bind>,
+    _disk_bytes: Option<u64>,
 ) -> Result<ProcessConfig, String> {
     Err("--backend process requires Linux (namespaces and overlayfs)".to_string())
 }
@@ -358,6 +365,7 @@ pub(crate) async fn start_sandbox(
     let image = image_dir.to_path_buf();
     let agent = cfg.agent.clone();
     let binds = cfg.binds.clone();
+    let max_file_bytes = cfg.disk_bytes;
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     let enforced_memory = cfg.enforce_memory.then_some(memory_bytes);
 
@@ -375,6 +383,7 @@ pub(crate) async fn start_sandbox(
         config.binds = binds;
         config.network = NetworkPolicy::Denied;
         config.memory_bytes = enforced_memory;
+        config.max_file_bytes = max_file_bytes;
 
         let guest = ProcessGuest::start(&config).map_err(|e| format!("starting sandbox: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
@@ -1220,6 +1229,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            disk_bytes: None,
             wasm: None,
         };
         let mut entries = BTreeMap::new();
@@ -1296,6 +1306,7 @@ mod tests {
             run_root: dir.path().join("run"),
             binds: Vec::new(),
             enforce_memory: false,
+            disk_bytes: None,
             wasm: None,
         };
         let mut entries = BTreeMap::new();
