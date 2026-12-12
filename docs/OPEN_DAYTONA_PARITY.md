@@ -61,7 +61,7 @@ Linux.
 | Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); wasm sandbox: a guest Linux kernel compiled to WebAssembly in an `iu` process, Wasmtime as the boundary, each `iu` confined by seccomp-bpf and Landlock; process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandboxd/src/process_backend.rs`, `crates/hv2-sandbox/src/process/linux.rs`, docs/WASM_BACKEND.md |
 | Runs with no root | yes: only unprivileged user namespaces | wasm sandbox: yes, and without user namespaces. Process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs`, docs/WASM_BACKEND.md |
 | Runs with no KVM | yes | wasm and process sandboxes | as above |
-| Long-lived sandbox with exec and files, rootless | yes | yes, two ways. `hv2-sandboxd --backend wasm`: E2B and Daytona APIs, pause keeps memory and processes, guest kernel of its own; one vCPU, aarch64 programs only, a software boundary. `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel behind a short seccomp deny list (mount API, namespaces, io_uring, bpf, key rings), no CPU cap, a measured disk cap (`--process-disk-mb`: paused when over, not ENOSPC), memory only with a delegated cgroup | docs/WASM_BACKEND.md, `crates/hv2-sandboxd/tests/wasm_backend.rs`, `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
+| Long-lived sandbox with exec and files, rootless | yes | yes, two ways. `hv2-sandboxd --backend wasm`: E2B and Daytona APIs, pause keeps memory and processes, guest kernel of its own; one vCPU, aarch64 programs only, a software boundary. `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel behind a short seccomp deny list (mount API, namespaces, io_uring, bpf, key rings), a measured disk cap (`--process-disk-mb`: paused when over, not ENOSPC), CPU and memory capped only with a delegated cgroup | docs/WASM_BACKEND.md, `crates/hv2-sandboxd/tests/wasm_backend.rs`, `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
 | OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | yes: microVM, packed as an initramfs; process backend, unpacked once into a shared read-only layer under a per-sandbox overlay (no link traversal, setuid stripped); wasm backend, `linux/arm64` images only, packed as an archive the guest pivots into, shared across nodes through `--snapshot-store` | `crates/hv2-sandboxd/src/oci.rs`, `process_backend.rs` |
 | Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM, or in a wasm sandbox on a wasm node, its templates and uploads shared through `--snapshot-store` | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
 | Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Wasm sandbox: the guest's memory size (`iu --mem`), its kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
@@ -144,9 +144,12 @@ Ranked by what an RL team choosing between the two would hit first:
    seccomp filter refusing the mount API, new namespaces, io_uring, bpf and
    the other calls listed there, and a per-sandbox disk cap
    (`--process-disk-mb`), measured every 5 seconds: a sandbox over it is
-   paused, and no file may grow past it. Still open: a CPU cap, memory
-   limits without a delegated cgroup, and a disk cap the kernel enforces
-   (ENOSPC inside, as open-daytona's overlay `size=` gives).
+   paused, and no file may grow past it; and a CPU cap, `cpu.max` at the
+   sandbox's `cpuCount` cores, where the daemon's user has a delegated
+   cgroup (as the memory limit already was; hv2-sandbox's
+   `Control::CpuRate`). Still open: CPU and memory limits without a
+   delegated cgroup, and a disk cap the kernel enforces (ENOSPC inside, as
+   open-daytona's overlay `size=` gives).
    *Also done, another way:* `hv2-sandboxd --backend wasm`
    (docs/WASM_BACKEND.md) needs no KVM, no root and no user namespaces,
    which is less than open-daytona asks of a node. Its workload runs on a

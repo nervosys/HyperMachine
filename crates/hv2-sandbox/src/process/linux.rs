@@ -7,6 +7,7 @@
 //! | [`Control::Memory`] | `memory.max` *and* `memory.swap.max` in a cgroup v2 the workload is placed in before `exec`, and a cgroup namespace rooted there (see below) |
 //! | [`Control::ProcessCount`] | `pids.max` in the same cgroup (not `RLIMIT_NPROC`: see `Confinement`) |
 //! | [`Control::CpuTime`] | `RLIMIT_CPU`, which the kernel turns into `SIGKILL` |
+//! | [`Control::CpuRate`] | `cpu.max` in the same cgroup: a quota of CPU time per 100 ms period |
 //! | [`Control::WallClock`] | this crate, killing the process group |
 //! | [`Control::NetworkIsolation`] | `CLONE_NEWNET`: an empty network namespace with only loopback, down |
 //! | [`Control::NetworkProxy`] | the same empty network namespace, with loopback up and one port on it relayed to the host's (see the `relay` module) |
@@ -222,7 +223,8 @@ pub(super) fn probe() -> Controls {
                 format!("a workload could lift a cgroup limit it was put under: {why}{restricted}");
             controls = controls
                 .without(Control::Memory, reason.clone())
-                .without(Control::ProcessCount, reason);
+                .without(Control::ProcessCount, reason.clone())
+                .without(Control::CpuRate, reason);
         }
         Ok(available) => {
             controls = if available.memory {
@@ -249,6 +251,18 @@ pub(super) fn probe() -> Controls {
                      to a parent that does",
                 )
             };
+            controls = if available.cpu {
+                controls.with(Control::CpuRate)
+            } else {
+                controls.without(
+                    Control::CpuRate,
+                    "the cpu controller is not delegated here. Enabling it in the \
+                     caller's own cgroup.subtree_control will not work -- cgroup v2 \
+                     refuses that for any cgroup holding processes -- so either run \
+                     from a cgroup that already delegates it, or grant write access \
+                     to a parent that does",
+                )
+            };
         }
         Err(e) => {
             // The raw error ("Permission denied") says what failed and not what
@@ -261,7 +275,8 @@ pub(super) fn probe() -> Controls {
             );
             controls = controls
                 .without(Control::Memory, reason.clone())
-                .without(Control::ProcessCount, reason);
+                .without(Control::ProcessCount, reason.clone())
+                .without(Control::CpuRate, reason);
         }
     }
 
@@ -1517,6 +1532,7 @@ fn can_set_no_new_privs() -> std::io::Result<()> {
 struct Delegated {
     memory: bool,
     pids: bool,
+    cpu: bool,
     contained: Result<(), String>,
 }
 
@@ -1586,7 +1602,10 @@ impl CgroupScope {
             // Delegated or not is decided by whether the controls can be
             // written, not by where the directory is. A child that cannot take
             // a limit is no better than no child.
-            if scope.write("memory.max", "max").is_ok() || scope.write("pids.max", "max").is_ok() {
+            if scope.write("memory.max", "max").is_ok()
+                || scope.write("pids.max", "max").is_ok()
+                || scope.write("cpu.max", "max").is_ok()
+            {
                 return Ok(scope);
             }
             let _ = std::fs::remove_dir(&scope.path);
@@ -1612,9 +1631,17 @@ impl CgroupScope {
             && (!scope.path.join("memory.swap.max").exists()
                 || scope.write("memory.swap.max", "max").is_ok());
         let pids = scope.write("pids.max", "max").is_ok();
-        let contained = if memory || pids {
+        let cpu = scope.write("cpu.max", "max").is_ok();
+        let contained = if memory || pids || cpu {
+            let limit_file = if pids {
+                "pids.max"
+            } else if memory {
+                "memory.max"
+            } else {
+                "cpu.max"
+            };
             scope
-                .rehearse_containment(if pids { "pids.max" } else { "memory.max" })
+                .rehearse_containment(limit_file)
                 .map_err(|e| e.to_string())
         } else {
             Ok(())
@@ -1622,6 +1649,7 @@ impl CgroupScope {
         Ok(Delegated {
             memory,
             pids,
+            cpu,
             contained,
         })
     }
@@ -1727,10 +1755,21 @@ pub(super) fn run(
     spec: &SandboxSpec,
     io: &RunIo,
 ) -> Result<SandboxOutput, SandboxError> {
+    // The kernel's smallest quota is 1 ms in the 100 ms period.
+    if let Some(millicores) = spec.cpu_millicores {
+        if millicores < 10 {
+            return Err(SandboxError::InvalidSpec(format!(
+                "cpu_millicores {millicores} is below 10, the least the kernel can enforce \
+                 (1 ms of CPU in every 100 ms)"
+            )));
+        }
+    }
+
     // Set up the cgroup in the parent, where errors can still be reported
     // before anything has been started.
     let cgroup = if spec.memory_bytes.is_some()
         || spec.max_processes.is_some()
+        || spec.cpu_millicores.is_some()
         || spec.cgroup_watch.is_some()
     {
         let scope = CgroupScope::create().map_err(|e| SandboxError::ConfinementFailed {
@@ -1776,6 +1815,17 @@ pub(super) fn run(
                     source: e,
                 }
             })?;
+        }
+        if let Some(millicores) = spec.cpu_millicores {
+            // Microseconds of CPU in each 100,000: a thousandth of a CPU is
+            // 100 of them.
+            let quota = u64::from(millicores) * 100;
+            scope
+                .write("cpu.max", &format!("{quota} 100000"))
+                .map_err(|e| SandboxError::ConfinementFailed {
+                    control: Control::CpuRate,
+                    source: e,
+                })?;
         }
         Some(scope)
     } else {

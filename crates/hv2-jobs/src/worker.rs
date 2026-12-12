@@ -436,6 +436,7 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
         memory_bytes: s.memory.as_deref().map(parse_size).transpose()?,
         max_processes: s.max_processes,
         cpu_time: s.cpu_time_secs.map(Duration::from_secs),
+        cpu_millicores: None,
         wall_clock: s.wall_clock_secs.map(Duration::from_secs),
         network: if s.net.as_deref() == Some("host") {
             NetworkPolicy::Host

@@ -39,6 +39,11 @@
         "memoryBytes": { "type": ["integer", "null"], "minimum": 1 },
         "maxProcesses": { "type": ["integer", "null"], "minimum": 1 },
         "cpuTimeMs": { "type": ["integer", "null"], "minimum": 0 },
+        "cpuMillicores": {
+          "type": ["integer", "null"],
+          "minimum": 10,
+          "description": "How fast CPU may be used, in thousandths of one CPU (1000 is one core)."
+        },
         "timeoutMs": {
           "type": ["integer", "null"],
           "minimum": 0,

@@ -214,16 +214,16 @@ jobs:
             - name: Probe and test inside a delegated cgroup
               shell: bash
               run: |
-                  # A cgroup the runner user owns, with memory and pids
+                  # A cgroup the runner user owns, with memory, pids and cpu
                   # delegated to its children, and this shell in a leaf under
                   # it -- the arrangement a systemd user session gives a
                   # desktop login. The crate places each workload in a sibling
                   # of the leaf.
                   base=/sys/fs/cgroup/hv2-ci
                   sudo mkdir -p "$base/shell"
-                  echo "+memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
+                  echo "+memory +pids +cpu" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
                   sudo chown -R "$(id -u):$(id -g)" "$base"
-                  echo "+memory +pids" > "$base/cgroup.subtree_control"
+                  echo "+memory +pids +cpu" > "$base/cgroup.subtree_control"
                   # Root moves the shell: migrating a process needs write access
                   # to the cgroup.procs of the common ancestor, here the root.
                   echo $$ | sudo tee "$base/shell/cgroup.procs" >/dev/null
@@ -231,7 +231,7 @@ jobs:
 
                   cargo run -q -p hv2-sandbox --example what_this_host_enforces | tee report.txt
                   { echo '### hv2-sandbox with every control granted'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-                  grep -q '^enforced here (12)' report.txt || { echo "::error::the probe did not report the 12 controls Linux has"; exit 1; }
+                  grep -q '^enforced here (13)' report.txt || { echo "::error::the probe did not report the 13 controls Linux has"; exit 1; }
 
                   cargo test -p hv2-sandbox -- --nocapture 2>&1 | tee test.log
                   test "${PIPESTATUS[0]}" -eq 0

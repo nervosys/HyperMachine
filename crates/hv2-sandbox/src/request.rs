@@ -98,6 +98,10 @@ pub struct Limits {
     /// CPU time, in milliseconds.
     #[serde(default)]
     pub cpu_time_ms: Option<u64>,
+    /// How fast CPU may be used, in thousandths of one CPU (1000 is one
+    /// core), at least 10.
+    #[serde(default)]
+    pub cpu_millicores: Option<u32>,
     /// Wall-clock time before it is killed, in milliseconds.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
@@ -242,6 +246,7 @@ impl Request {
             memory_bytes: self.limits.memory_bytes,
             max_processes: self.limits.max_processes,
             cpu_time: self.limits.cpu_time_ms.map(Duration::from_millis),
+            cpu_millicores: self.limits.cpu_millicores,
             wall_clock: self.limits.timeout_ms.map(Duration::from_millis),
             network: match self.network.egress {
                 Egress::Deny => NetworkPolicy::Denied,
@@ -387,7 +392,13 @@ mod tests {
         let properties = &schema["properties"];
         assert_eq!(
             names(&properties["limits"]),
-            ["cpuTimeMs", "maxProcesses", "memoryBytes", "timeoutMs"]
+            [
+                "cpuMillicores",
+                "cpuTimeMs",
+                "maxProcesses",
+                "memoryBytes",
+                "timeoutMs"
+            ]
         );
         assert_eq!(names(&properties["network"]), ["allow", "egress"]);
         assert_eq!(
@@ -398,7 +409,7 @@ mod tests {
         // Every one of those names, in one document this reads.
         Request::from_json(
             r#"{"version":1,"command":["x"],"env":{},"workingDir":"/w","stdin":"",
-                "limits":{"memoryBytes":1,"maxProcesses":1,"cpuTimeMs":1,"timeoutMs":1},
+                "limits":{"memoryBytes":1,"maxProcesses":1,"cpuTimeMs":1,"cpuMillicores":10,"timeoutMs":1},
                 "network":{"egress":"deny","allow":["example.com"]},
                 "filesystem":{"root":"/r","readOnly":[],"readWrite":[],"denied":[],"confine":false},
                 "isolateProcesses":false,"noNewPrivileges":false,"isolateUi":false,"bestEffort":false}"#,
