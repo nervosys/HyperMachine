@@ -19,7 +19,10 @@ hv2-sandboxd --backend process \
 
 Linux only. At startup it checks that the host enforces filesystem, process
 and network isolation and `no_new_privs` for an unprivileged user (user
-namespaces and overlayfs), and refuses to start otherwise.
+namespaces and overlayfs), and refuses to start otherwise. It copies the
+guest agent to `<process-dir>/agent/` and runs that copy: inside a sandbox's
+user namespace only the daemon's uid is mapped, so even a root daemon could
+not reach an agent behind another user's closed directory (a `0750` home).
 
 ## What a sandbox is
 
@@ -106,9 +109,10 @@ What it does not have, all of which a microVM sandbox does:
 - **No CPU or memory cap without a cgroup delegated to it,** which needs
   either a systemd manager for the daemon's user or a cgroup handed to it
   some other way (a container runtime, a service with `Delegate=yes`).
-- **A measured disk cap, not a kernel-enforced one.** Without
-  `--process-disk-mb`, `changes/` grows until the host's filesystem is full.
-  With it, see [Disk](#disk): a fast writer can go over between checks.
+- **A kernel-enforced disk cap only as root.** Without `--process-disk-mb`,
+  `changes/` grows until the host's filesystem is full. With it, an
+  unprivileged daemon measures; see [Disk](#disk): a fast writer can go over
+  between checks.
 - **One uid inside.** Every process in a sandbox is the same host uid as the
   daemon. The sandboxes are kept apart by namespaces, not by uids.
 
@@ -119,9 +123,24 @@ tenants, use the microVM backend.
 ## Disk
 
 `--process-disk-mb N` caps the disk each sandbox may use, its `changes/`
-directory. An unprivileged daemon has no cheap way to make the kernel hold a
-directory to a size (a loop-mounted image and project quotas both need
-root), so the cap is measured:
+directory. How depends on whether the daemon runs as root.
+
+**As root, the kernel holds it.** Each sandbox's `changes/` and overlayfs
+`work/` live on an ext4 filesystem of its own: a sparse image of exactly N
+MiB (`sandboxes/<id>/disk.ext4`), made on its first start and loop-mounted
+`nosuid,nodev` at `sandboxes/<id>/disk`. A write past it fails with
+`ENOSPC` inside the sandbox at once, as on a full disk, and nothing is
+paused. ext4's own metadata (journal, inode tables) comes out of the N MiB:
+measured, 6.6 MiB of an 8 MiB cap is usable, 230 MiB of 256 MiB, 957 MiB of
+1 GiB. The layout is fixed (1 KiB blocks below 256 MiB, 4 KiB above, an
+inode per 16 KiB) rather than left to the distribution's `mke2fs.conf`. A paused sandbox stays mounted; a deleted one is unmounted, then
+removed. At startup the daemon makes, mounts and removes a 16 MiB image to
+check it can (it needs `mkfs.ext4`, `mount` and loop devices), and says in
+its log which way the cap is held.
+
+**Otherwise, it is measured.** An unprivileged daemon has no cheap way to
+make the kernel hold a directory to a size (a loop-mounted image and
+project quotas both need root):
 
 - Every 5 seconds the daemon adds up the space each running sandbox's
   `changes/` takes on disk: allocated blocks, so a sparse file counts what
@@ -175,8 +194,12 @@ with `Delegate=yes`, a CI job's) is left where it is.
   filter, and that the same calls succeed with the deny list cleared, so the
   refusal is the filter's and not the namespace's.
 - `crates/hv2-sandboxd/tests/process_backend.rs` also runs a daemon with
-  `--process-disk-mb 8`: one file stops at 8 MiB, three 4 MiB files get the
-  sandbox paused, and after a resume and a delete it stays running.
+  `--process-disk-mb 8`. As root: a 12 MiB write fails with `ENOSPC` short
+  of 8 MiB, the sandbox keeps running, its files survive a pause, and its
+  disk is unmounted on delete. Otherwise: one file stops at 8 MiB, three
+  4 MiB files get the sandbox paused, and after a resume and a delete it
+  stays running. CI runs it both ways. `disk_image.rs` unit tests check
+  the image refuses a write past its size (as root).
   `disk_cap.rs` unit tests cover the measurement: hard links once, links
   not followed, sparse files by what they hold, an unreadable directory
   failing it.

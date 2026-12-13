@@ -350,8 +350,12 @@ async fn a_daemon_without_a_delegated_cgroup_moves_into_a_scope_and_caps_sandbox
     }
 }
 
+/// A process sandbox held to `--process-disk-mb 8`. As root, by the kernel:
+/// its writes stop at the cap with ENOSPC and it keeps running. Otherwise,
+/// measured: no file grows past the cap, and the sandbox is paused once
+/// its files together are over it. CI runs this both ways.
 #[tokio::test]
-async fn a_process_sandbox_over_its_disk_cap_is_paused_and_no_file_grows_past_it() {
+async fn a_process_sandbox_is_held_to_its_disk_cap() {
     let Some(agent) = agent_binary() else {
         return;
     };
@@ -369,8 +373,89 @@ async fn a_process_sandbox_over_its_disk_cap_is_paused_and_no_file_grows_past_it
         .expect("create json");
     let id = created["sandboxID"]
         .as_str()
-        .expect("sandboxID")
+        .unwrap_or_else(|| {
+            panic!(
+                "create failed: {created}\n{}",
+                std::fs::read_to_string(&daemon.log_path).unwrap_or_default()
+            )
+        })
         .to_string();
+
+    let log = std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
+    let root = std::fs::metadata("/proc/self").is_ok_and(|m| {
+        use std::os::unix::fs::MetadataExt;
+        m.uid() == 0
+    });
+    assert_eq!(
+        log.contains("writes to an ext4 image"),
+        root,
+        "the kernel holds the cap exactly when the daemon is root:\n{log}"
+    );
+    if root {
+        // Past the cap: the write fails as on a full disk, short of 8 MiB
+        // (ext4's own metadata comes out of it), and nothing is paused.
+        let (code, out) = exec(
+            &client,
+            &daemon,
+            &id,
+            "dd if=/dev/zero of=/root/big bs=1M count=12 2>&1; echo \"exit $?\"; \
+             stat -c %s /root/big",
+        )
+        .await
+        .expect("running");
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("No space left on device"), "{out}");
+        assert!(!out.contains("exit 0"), "{out}");
+        let size: u64 = out
+            .lines()
+            .last()
+            .and_then(|l| l.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no size: {out}"));
+        assert!(
+            size > 4 << 20 && size <= 8 << 20,
+            "{size} bytes written under an 8 MiB cap"
+        );
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(state_of(&client, &daemon, &id).await, "running");
+        // Freed, the space is there again.
+        let (_, out) = exec(
+            &client,
+            &daemon,
+            &id,
+            "rm /root/big && dd if=/dev/zero of=/root/f bs=1M count=4 2>/dev/null && echo ok",
+        )
+        .await
+        .expect("running");
+        assert_eq!(out, "ok\n");
+        // A pause and a resume keep the disk and what is on it.
+        let pause = client
+            .post(format!("{}/sandboxes/{id}/pause", daemon.base_url))
+            .send()
+            .await
+            .expect("pause");
+        assert!(pause.status().is_success(), "pause: {}", pause.status());
+        let connect = client
+            .post(format!("{}/sandboxes/{id}/connect", daemon.base_url))
+            .json(&json!({ "timeout": 120 }))
+            .send()
+            .await
+            .expect("connect");
+        assert_eq!(connect.status(), 201);
+        let (_, out) = exec(&client, &daemon, &id, "stat -c %s /root/f")
+            .await
+            .expect("running");
+        assert_eq!(out.trim(), (4u64 << 20).to_string());
+        let del = client
+            .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+            .send()
+            .await
+            .expect("delete");
+        assert_eq!(del.status(), 204);
+        // Its disk is unmounted and gone with it.
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        assert!(!mounts.contains(&id), "still mounted:\n{mounts}");
+        return;
+    }
 
     // One file stops at the cap: the write past it fails, and the writer
     // lives to say so. Removed in the same exec: at the cap, with its

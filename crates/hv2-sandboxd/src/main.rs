@@ -138,6 +138,8 @@ mod checkpoints;
 mod cloud_login;
 mod daytona;
 mod disk_cap;
+#[cfg(target_os = "linux")]
+mod disk_image;
 mod disks;
 #[cfg(target_os = "linux")]
 mod e2fs_jail;
@@ -8746,10 +8748,11 @@ async fn main() -> std::process::ExitCode {
     };
 
     // A process sandbox's disk use, measured; one over its cap is paused.
+    // Not where the kernel holds each sandbox to its own disk.
     if state
         .process
         .as_ref()
-        .is_some_and(|p| p.disk_bytes.is_some())
+        .is_some_and(|p| p.disk_bytes.is_some() && !p.disk_enforced)
     {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
