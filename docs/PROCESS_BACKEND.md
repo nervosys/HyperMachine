@@ -26,8 +26,11 @@ not reach an agent behind another user's closed directory (a `0750` home).
 
 ## What a sandbox is
 
-- **Namespaces.** Its own user, mount, PID, IPC and network namespaces. The
-  user namespace maps one uid: the daemon's own uid appears as root inside.
+- **Namespaces.** Its own user, mount, PID, IPC and network namespaces. In
+  the user namespace the daemon's own uid appears as root, and inside uids
+  and gids 1 to N are the range `/etc/subuid` and `/etc/subgid` give the
+  daemon's user, where they give one (see [Users](#users)); otherwise root
+  is the only user.
 - **Filesystem.** The image directory, shared read-only by every sandbox
   made from it, under an overlayfs whose writable layer is the sandbox's
   `changes/` directory, entered with `pivot_root`. Each sandbox also gets a
@@ -69,7 +72,9 @@ user-space kernel in between. Neither is in the path here.
 What stands in the way:
 
 - the namespaces above, and `pivot_root` into the overlay;
-- no capabilities in the host's user namespace, and `no_new_privs`;
+- no capabilities in the host's user namespace, and `no_new_privs`. Inside
+  its own, root holds none either, except with a range of users, when it
+  keeps Docker's default set (see [Users](#users));
 - no network: the network namespace has loopback only, always. There is no
   egress policy to configure because there is no egress;
 - a seccomp filter, on every process in the sandbox, that fails with `EPERM`
@@ -113,12 +118,41 @@ What it does not have, all of which a microVM sandbox does:
   `changes/` grows until the host's filesystem is full. With it, an
   unprivileged daemon measures; see [Disk](#disk): a fast writer can go over
   between checks.
-- **One uid inside.** Every process in a sandbox is the same host uid as the
-  daemon. The sandboxes are kept apart by namespaces, not by uids.
+- **One range of users for every sandbox.** A sandbox's users beyond root
+  are the same host ids in every sandbox of a daemon, and root in each is
+  the daemon's own uid. The sandboxes are kept apart by namespaces, not by
+  uids.
 
 Offer it where the tenants could already run code as that user on that host,
 for example one user's own jobs on an HPC allocation. For mutually untrusted
 tenants, use the microVM backend.
+
+## Users
+
+Software that changes user needs more than one: `apt` drops to `_apt`,
+services run as `nobody`, `chown` gives a file away. Where `/etc/subuid` and
+`/etc/subgid` give the daemon's user a range (the arrangement rootless
+podman uses; `usermod --add-subuids`), `--process-ids auto`, the default,
+maps it into every sandbox: inside uids and gids 1 to N are host ids from
+the start of the range, and root is still the daemon's uid. The setuid
+`newuidmap` and `newgidmap` write the maps (package `uidmap`); a daemon
+running as root writes them itself, from a `root` entry. At startup the
+daemon makes a sandbox, has its root give a directory to uid 1 and write in
+it, and removes it; the log says which way it went.
+
+With a range, root inside keeps Docker's default capabilities, without
+which the other users cannot be reached: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+`FSETID`, `KILL`, `SETGID`, `SETUID`, `SETPCAP`, `NET_BIND_SERVICE` and
+`SYS_CHROOT`. Never `SYS_ADMIN` or `NET_ADMIN`: mounts and the network stay
+out of reach. Each holds only in the sandbox's user namespace, over what is
+owned by ids mapped there. `setgroups` stays allowed, as `apt` needs, so a
+workload can leave the daemon's supplementary groups. Without a range root
+keeps none, as before.
+
+What another user made, the daemon's uid cannot remove (a directory uid
+1000 made, mode `0700`). Deleting a sandbox removes its files as root in a
+user namespace with the same range, as `podman unshare` does.
+`--process-ids off` keeps root alone.
 
 ## Disk
 
@@ -189,6 +223,13 @@ with `Delegate=yes`, a CI job's) is left where it is.
   the E2B, envd and Daytona APIs (create, exec, files, pause and resume keeping
   files, Daytona sessions that persist, delete). It is run as root and as an
   unprivileged user.
+- `crates/hv2-sandboxd/tests/process_backend.rs` has a sandbox's root give
+  uid 1000 a `0700` home that uid 1000 writes in, then deletes the sandbox
+  and checks nothing is left. CI gives the runner a range and requires it;
+  run as root without one, it checks uid 1000 is refused. The
+  `hv2-sandbox` test checks root's capabilities are exactly Docker's set,
+  that the host sees the range's ids, that the daemon's uid cannot remove
+  what they made, and that `remove_mapped_tree` can.
 - `crates/hv2-agent/tests/process_guest.rs` checks that `mount` and
   `unshare` fail inside a sandbox and that every process there has the
   filter, and that the same calls succeed with the deny list cleared, so the

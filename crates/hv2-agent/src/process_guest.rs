@@ -133,6 +133,9 @@ pub struct ProcessGuestConfig {
     /// System calls the kernel fails with `EPERM`: [`DENIED_SYSCALLS`]
     /// unless changed. Empty turns the filter off.
     pub denied_syscalls: Vec<String>,
+    /// Host ids for users beyond root, whose root then keeps a container's
+    /// capabilities: see [`hv2_sandbox::IdRange`]. `None`: root alone.
+    pub id_range: Option<hv2_sandbox::IdRange>,
     /// The largest file, in bytes, the agent and what it runs may write
     /// (`RLIMIT_FSIZE`, applied by the agent before it serves; a write past
     /// it fails with `EFBIG`). It bounds one file, not the sandbox's total.
@@ -166,6 +169,7 @@ impl ProcessGuestConfig {
             cpu_millicores: None,
             syscall_shield: None,
             denied_syscalls: DENIED_SYSCALLS.iter().map(|s| (*s).to_string()).collect(),
+            id_range: None,
             max_file_bytes: None,
             env: BTreeMap::new(),
         }
@@ -237,6 +241,7 @@ impl ProcessGuest {
             cpu_millicores: config.cpu_millicores,
             syscall_shield: config.syscall_shield.clone(),
             denied_syscalls: config.denied_syscalls.clone(),
+            id_range: config.id_range,
             ..SandboxSpec::default()
         };
         // Refused here, and not by a thread nobody is waiting on.

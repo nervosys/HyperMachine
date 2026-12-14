@@ -63,6 +63,10 @@ pub(crate) struct ProcessConfig {
     /// writable layer on an ext4 image of that size (`crate::disk_image`,
     /// root only).
     pub(crate) disk_enforced: bool,
+    /// Host ids for each sandbox's users beyond root, from `/etc/subuid`
+    /// (`--process-ids auto`); `None` maps root alone. See
+    /// [`hv2_sandbox::IdRange`].
+    pub(crate) id_range: Option<hv2_sandbox::IdRange>,
     /// Present for `--backend wasm`: sandboxes are wasm machines, and
     /// `agent` is built for their aarch64 guest.
     pub(crate) wasm: Option<WasmMachines>,
@@ -158,6 +162,7 @@ pub(crate) fn init_wasm(
         enforce_cpu: false,
         disk_bytes: None,
         disk_enforced: false,
+        id_range: None,
         wasm: Some(WasmMachines {
             iu,
             cache_dir,
@@ -235,6 +240,7 @@ pub(crate) fn init(
     root_dir: PathBuf,
     binds: Vec<Bind>,
     disk_bytes: Option<u64>,
+    ids: bool,
 ) -> Result<ProcessConfig, String> {
     use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
 
@@ -306,6 +312,12 @@ pub(crate) fn init(
             }
         });
 
+    let id_range = if ids {
+        users_beyond_root(&root_dir)
+    } else {
+        None
+    };
+
     Ok(ProcessConfig {
         agent,
         root_dir,
@@ -315,8 +327,70 @@ pub(crate) fn init(
         enforce_cpu,
         disk_bytes,
         disk_enforced,
+        id_range,
         wasm: None,
     })
+}
+
+/// The range `/etc/subuid` and `/etc/subgid` give this user, once a sandbox
+/// has been seen to get it and what one leaves behind to be removed: `None`,
+/// said why, otherwise.
+#[cfg(target_os = "linux")]
+fn users_beyond_root(root_dir: &Path) -> Option<hv2_sandbox::IdRange> {
+    use hv2_sandbox::{
+        IdRange, NetworkPolicy, ProcessSandbox, Sandbox, SandboxCommand, SandboxSpec,
+    };
+    let Some(range) = IdRange::of_current_user() else {
+        eprintln!(
+            "hv2-sandboxd: /etc/subuid and /etc/subgid give this user no range; a sandbox has \
+             one user, root"
+        );
+        return None;
+    };
+    let scratch = root_dir.join(".ids-rehearsal");
+    let rehearse = || -> Result<(), String> {
+        std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+        let line = format!(
+            "cat /proc/self/uid_map && mkdir {dir}/made && chown 1:1 {dir}/made && \
+             chmod 700 {dir}/made && touch {dir}/made/file",
+            dir = scratch.display()
+        );
+        let spec = SandboxSpec {
+            isolate_processes: true,
+            network: NetworkPolicy::Denied,
+            id_range: Some(range),
+            wall_clock: Some(std::time::Duration::from_secs(30)),
+            ..SandboxSpec::default()
+        };
+        let out = ProcessSandbox::new()
+            .run(&SandboxCommand::new("/bin/sh").args(["-c", &line]), &spec)
+            .map_err(|e| e.to_string())?;
+        let maps = String::from_utf8_lossy(&out.stdout).lines().count();
+        if !out.succeeded() || maps != 2 {
+            return Err(format!(
+                "a rehearsal sandbox {} with {maps} uid map lines: {}",
+                if out.succeeded() { "ran" } else { "failed" },
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        hv2_sandbox::process::remove_mapped_tree(&scratch, range).map_err(|e| e.to_string())
+    };
+    match rehearse() {
+        Ok(()) => {
+            eprintln!(
+                "hv2-sandboxd: each sandbox has {} users beyond root, host ids {}.. (uids) and \
+                 {}.. (gids)",
+                range.count, range.uid_start, range.gid_start
+            );
+            Some(range)
+        }
+        Err(e) => {
+            let _ = hv2_sandbox::process::remove_mapped_tree(&scratch, range);
+            let _ = remove_tree_best_effort(&scratch);
+            eprintln!("hv2-sandboxd: a sandbox has one user, root: its other users failed ({e})");
+            None
+        }
+    }
 }
 
 /// Copy the guest agent into `root_dir` and return the copy, which every
@@ -450,6 +524,7 @@ pub(crate) fn init(
     _root_dir: PathBuf,
     _binds: Vec<Bind>,
     _disk_bytes: Option<u64>,
+    _ids: bool,
 ) -> Result<ProcessConfig, String> {
     Err("--backend process requires Linux (namespaces and overlayfs)".to_string())
 }
@@ -525,6 +600,7 @@ pub(crate) async fn start_sandbox(
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     let enforced_memory = cfg.enforce_memory.then_some(memory_bytes);
     let enforced_cpu = cfg.enforce_cpu.then_some(cpus.max(1).saturating_mul(1000));
+    let id_range = cfg.id_range;
 
     tokio::task::spawn_blocking(move || {
         // The writable layer: the sandbox's own directory, or its own disk.
@@ -549,6 +625,7 @@ pub(crate) async fn start_sandbox(
         config.memory_bytes = enforced_memory;
         config.max_file_bytes = max_file_bytes;
         config.cpu_millicores = enforced_cpu;
+        config.id_range = id_range;
 
         let guest = ProcessGuest::start(&config).map_err(|e| format!("starting sandbox: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
@@ -1063,6 +1140,15 @@ pub(crate) fn cleanup_sandbox(cfg: &ProcessConfig, sandbox_id: &str) {
     if cfg.disk_enforced {
         crate::disk_image::unmount(&sandbox_dir(cfg, sandbox_id));
     }
+    // What the sandbox's other users made, which this user cannot remove.
+    #[cfg(target_os = "linux")]
+    if let Some(range) = cfg.id_range {
+        if let Err(e) =
+            hv2_sandbox::process::remove_mapped_tree(&sandbox_dir(cfg, sandbox_id), range)
+        {
+            tracing::warn!("removing sandbox {sandbox_id}'s files as its users: {e}");
+        }
+    }
     let _ = remove_tree_best_effort(&sandbox_dir(cfg, sandbox_id));
     let _ = remove_tree_best_effort(&cfg.run_root.join(sandbox_id));
 }
@@ -1402,6 +1488,7 @@ mod tests {
             enforce_cpu: false,
             disk_bytes: None,
             disk_enforced: false,
+            id_range: None,
             wasm: None,
         };
         let mut entries = BTreeMap::new();
@@ -1481,6 +1568,7 @@ mod tests {
             enforce_cpu: false,
             disk_bytes: None,
             disk_enforced: false,
+            id_range: None,
             wasm: None,
         };
         let mut entries = BTreeMap::new();

@@ -153,7 +153,11 @@ Ranked by what an RL team choosing between the two would hit first:
    systemd runs a manager for. A daemon running as root holds the disk cap
    in the kernel: each sandbox's writable layer is a loop-mounted ext4 image
    of the cap, so a write past it fails with ENOSPC, as open-daytona's
-   overlay `size=` gives. Still open: CPU and memory limits on a host with
+   overlay `size=` gives. A sandbox has users beyond root, as a container
+   does, where `/etc/subuid` gives the daemon's user a range: `apt` can drop
+   to `_apt`, and root inside keeps Docker's default capabilities (never
+   `SYS_ADMIN` or `NET_ADMIN`) in its own user namespace. Still open: CPU
+   and memory limits on a host with
    neither systemd nor a delegated cgroup, and a kernel-held disk cap for an
    unprivileged daemon.
    *Also done, another way:* `hv2-sandboxd --backend wasm`
