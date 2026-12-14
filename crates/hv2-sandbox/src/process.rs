@@ -1443,6 +1443,13 @@ mod tests {
     #[test]
     fn a_workload_given_an_id_range_has_other_users_and_they_can_be_cleaned_up() {
         use std::os::unix::fs::MetadataExt;
+        if !ProcessSandbox::new()
+            .controls()
+            .enforces(Control::ProcessIsolation)
+        {
+            eprintln!("skipping: processes cannot be isolated here");
+            return;
+        }
         let Some(range) = crate::IdRange::of_current_user() else {
             eprintln!("skipping: /etc/subuid and /etc/subgid give this user no range");
             return;
