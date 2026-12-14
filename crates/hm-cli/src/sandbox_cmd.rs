@@ -559,6 +559,7 @@ pub async fn run(args: RunArgs) -> Result<i32> {
             }
         })),
         cancel: Some(Arc::clone(&cancel)),
+        on_start: None,
     };
 
     let mut task = tokio::task::spawn_blocking(move || sandbox.run_with(&command, &spec, &io));

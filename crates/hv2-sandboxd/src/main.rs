@@ -143,6 +143,8 @@ mod disk_image;
 mod disks;
 #[cfg(target_os = "linux")]
 mod e2fs_jail;
+#[cfg(target_os = "linux")]
+mod memory_watch;
 // Machines boot from ext4 root disks made with mkfs.ext4 and Unix file
 // modes; see machines_unsupported.rs for other hosts.
 mod env_vars;
@@ -8776,6 +8778,29 @@ async fn main() -> std::process::ExitCode {
             loop {
                 ticker.tick().await;
                 disk_cap::sweep(&state).await;
+            }
+        });
+    }
+
+    // Where the kernel caps no sandbox's memory, it is measured instead.
+    #[cfg(target_os = "linux")]
+    if state
+        .process
+        .as_ref()
+        .is_some_and(|p| p.wasm.is_none() && !p.enforce_memory)
+    {
+        eprintln!(
+            "hv2-sandboxd: no cgroup memory limit here; each sandbox's memory is measured every \
+             {} ms and its largest process killed when it is over",
+            memory_watch::WATCH_EVERY.as_millis()
+        );
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(memory_watch::WATCH_EVERY);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                memory_watch::sweep(&state).await;
             }
         });
     }

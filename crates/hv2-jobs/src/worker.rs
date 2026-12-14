@@ -580,6 +580,7 @@ pub fn run_job_controlled(
     let io = RunIo {
         on_output: Some(sink),
         cancel: Some(Arc::clone(&cancel)),
+        on_start: None,
     };
     let result = ProcessSandbox::new().run_with(&command, &sandbox_spec, &io);
     done.store(true, Ordering::SeqCst);

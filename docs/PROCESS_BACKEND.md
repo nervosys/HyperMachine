@@ -101,8 +101,9 @@ What stands in the way:
 - a cgroup v2 memory limit (`memory.max`, swap 0) and CPU limit (`cpu.max`,
   the sandbox's `cpuCount` cores), each only where this user has a delegated
   cgroup with that controller. See [Cgroups](#cgroups): the daemon finds one
-  itself wherever systemd runs a manager for its user. Without one the size
-  is reported but **not enforced**.
+  itself wherever systemd runs a manager for its user. Without one the CPU
+  size is reported but **not enforced**, and memory is measured instead
+  (see [Cgroups](#cgroups)).
 
 What it does not have, all of which a microVM sandbox does:
 
@@ -111,9 +112,10 @@ What it does not have, all of which a microVM sandbox does:
   with namespace flags is not refused: a process can make a user and network
   namespace of its own and administer that network stack (netlink, nftables),
   long a source of kernel bugs. It cannot mount anything there.
-- **No CPU or memory cap without a cgroup delegated to it,** which needs
-  either a systemd manager for the daemon's user or a cgroup handed to it
-  some other way (a container runtime, a service with `Delegate=yes`).
+- **No CPU cap, and only a measured memory cap, without a cgroup delegated
+  to it,** which needs either a systemd manager for the daemon's user or a
+  cgroup handed to it some other way (a container runtime, a service with
+  `Delegate=yes`).
 - **A kernel-enforced disk cap only as root.** Without `--process-disk-mb`,
   `changes/` grows until the host's filesystem is full. With it, an
   unprivileged daemon measures; see [Disk](#disk): a fast writer can go over
@@ -217,6 +219,17 @@ their own. `--process-scope off` keeps the daemon where it was started.
 A daemon already in a delegated cgroup (a container runtime's, a service
 with `Delegate=yes`, a CI job's) is left where it is.
 
+With no delegated cgroup at all (in a container that delegates none, on a
+host without systemd, or with `--process-scope off`), memory is measured,
+as open-daytona measures it: every 250 ms the daemon adds up the anonymous
+and shared-memory resident pages (`RssAnon` + `RssShmem`) of every process
+descending from each sandbox's agent, and in a sandbox over its size kills
+the process holding the most with `SIGKILL`. The sandbox lives on; the
+agent is never the one killed; the log says what was killed and why. It is
+softer than `memory.max`: a fast allocator can go over by what it touches
+in 250 ms. The startup log says the watch is running. CPU has no such
+fallback.
+
 ## Checks
 
 - `crates/hv2-sandboxd/tests/process_backend.rs` drives a real daemon through
@@ -244,6 +257,11 @@ with `Delegate=yes`, a CI job's) is left where it is.
   `disk_cap.rs` unit tests cover the measurement: hard links once, links
   not followed, sparse files by what they hold, an unreadable directory
   failing it.
+- `crates/hv2-sandboxd/tests/process_backend.rs` gives a sandbox 256 MiB:
+  a 64 MiB process is left alone, a 1 GiB one is killed, and the sandbox
+  runs on. CI runs it without a delegated cgroup (the watch); as root it
+  runs under `memory.max` (the kernel). `memory_watch.rs` unit tests cover
+  what is counted and which process is chosen.
 - `crates/hv2-sandboxd/tests/process_backend.rs` starts a daemon with no
   delegated cgroup: it moves into a scope and its sandbox's `memory.max` and
   `cpu.max` are numbers; with `--process-scope off` it stays put and

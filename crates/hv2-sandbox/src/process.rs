@@ -1001,6 +1001,7 @@ mod tests {
                     .push((std::time::Instant::now(), stream, bytes.to_vec()));
             })),
             cancel: None,
+            on_start: None,
         };
         let output = ProcessSandbox::new()
             .run_with(&slow_command(1500), &SandboxSpec::unconfined(), &io)
@@ -1040,6 +1041,7 @@ mod tests {
         let io = RunIo {
             on_output: None,
             cancel: Some(Arc::clone(&cancel)),
+            on_start: None,
         };
         let flag = Arc::clone(&cancel);
         std::thread::spawn(move || {
@@ -1096,6 +1098,7 @@ mod tests {
                 g.lock().unwrap().push((s, b.to_vec()));
             })),
             cancel: None,
+            on_start: None,
         };
         let out = Canned
             .run_with(&SandboxCommand::new("x"), &SandboxSpec::unconfined(), &io)

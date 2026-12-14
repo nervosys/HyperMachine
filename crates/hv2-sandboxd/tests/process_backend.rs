@@ -350,6 +350,76 @@ async fn a_daemon_without_a_delegated_cgroup_moves_into_a_scope_and_caps_sandbox
     }
 }
 
+/// A process sandbox over its memory loses the process holding the most
+/// and lives on: killed by the kernel in a delegated cgroup, or, with none
+/// (`--process-scope off` on a host that delegates nothing), by the node's
+/// measured watch. CI runs it both ways.
+#[tokio::test]
+async fn a_process_sandbox_over_its_memory_loses_its_largest_process_and_lives_on() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    assert!(
+        Path::new("/usr/bin/python3").exists(),
+        "/usr/bin/python3 is needed to allocate memory in the sandbox"
+    );
+    let kernel = ProcessSandbox::new().controls().enforces(Control::Memory);
+    let scratch = Scratch::new("memory");
+    let daemon = Daemon::start_with(&scratch, &agent, &["--process-scope", "off"]).await;
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({ "templateID": "base", "timeout": 120, "memoryMB": 256 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("create failed: {created}"))
+        .to_string();
+    let log = || std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
+    assert_eq!(
+        log().contains("memory is measured every"),
+        !kernel,
+        "the watch runs exactly where the kernel caps nothing:\n{}",
+        log()
+    );
+
+    let python = |mib: u32, word: &str| {
+        format!(
+            "/usr/bin/python3 -c \"import time; b = b'x' * ({mib} << 20); time.sleep(3); \
+             print('{word}')\""
+        )
+    };
+    // Under its size: left alone.
+    let (code, out) = exec(&client, &daemon, &id, &python(64, "small"))
+        .await
+        .expect("running");
+    assert_eq!((code, out.as_str()), (0, "small\n"));
+    // Over it: killed, and the sandbox runs on.
+    let (code, out) = exec(&client, &daemon, &id, &python(1024, "big"))
+        .await
+        .expect("running");
+    assert!(code != 0 && !out.contains("big"), "survived: {code} {out}");
+    let (_, out) = exec(&client, &daemon, &id, "echo alive")
+        .await
+        .expect("still running");
+    assert_eq!(out, "alive\n");
+    if !kernel {
+        assert!(log().contains("killed its largest process"), "{}", log());
+    }
+
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
+}
+
 /// A process sandbox has the users `/etc/subuid` gives the daemon's beyond
 /// root: root inside gives one a home, that user writes in it, and deleting
 /// the sandbox removes what it wrote (which the daemon's own uid could not).
@@ -687,7 +757,11 @@ async fn e2b_and_envd_drive_process_sandboxes_across_pause_and_resume() {
     let exec: Value = client
         .post(format!("{}/sandboxes/{id}/exec", daemon.base_url))
         .json(&json!({
-            "cmd": "echo kept > /root/kept.txt && (sleep 300 >/dev/null 2>&1 &) && pgrep -c sleep"
+            // The backgrounded sleep may not have started when pgrep looks:
+            // look until it has (without a sleep of our own to count).
+            "cmd": "echo kept > /root/kept.txt && (sleep 300 >/dev/null 2>&1 &) && \
+                    for _ in $(seq 500); do pgrep -x sleep >/dev/null && break; done; \
+                    pgrep -c sleep"
         }))
         .send()
         .await

@@ -186,6 +186,8 @@ struct Ended {
 /// dropped.
 pub struct ProcessGuest {
     socket: PathBuf,
+    /// The sandbox's outermost process on the host, 0 until it starts.
+    pid: Arc<std::sync::atomic::AtomicU32>,
     cancel: Arc<AtomicBool>,
     ended: Arc<(Mutex<Option<Ended>>, Condvar)>,
     log: Arc<Mutex<VecDeque<u8>>>,
@@ -289,6 +291,7 @@ impl ProcessGuest {
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let ended = Arc::new((Mutex::new(None), Condvar::new()));
         let log = Arc::new(Mutex::new(VecDeque::new()));
         let io = RunIo {
@@ -302,6 +305,10 @@ impl ProcessGuest {
                 })
             }),
             cancel: Some(Arc::clone(&cancel)),
+            on_start: Some({
+                let pid = Arc::clone(&pid);
+                Arc::new(move |started| pid.store(started, Ordering::Relaxed))
+            }),
         };
         let thread = {
             let ended = Arc::clone(&ended);
@@ -317,6 +324,7 @@ impl ProcessGuest {
         };
         Ok(Self {
             socket,
+            pid,
             cancel,
             ended,
             log,
@@ -327,6 +335,13 @@ impl ProcessGuest {
     /// The agent's socket on the host.
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// The host process every process in the sandbox descends from (the
+    /// agent, PID 1 inside, is its child), while the sandbox runs.
+    pub fn host_pid(&self) -> Option<u32> {
+        let pid = self.pid.load(Ordering::Relaxed);
+        (pid != 0 && self.running()).then_some(pid)
     }
 
     /// Whether the agent is still running.
