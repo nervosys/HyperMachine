@@ -2092,6 +2092,9 @@ pub(super) fn run(
         source: e,
     })?;
     let pid = child.id() as libc::pid_t;
+    if let Some(on_start) = &io.on_start {
+        on_start(child.id());
+    }
     // The child has its own copy, or has sent its listener down it; with
     // ours closed, a child that never sent one is seen to have gone.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

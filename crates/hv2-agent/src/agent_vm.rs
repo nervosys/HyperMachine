@@ -340,6 +340,23 @@ impl AgentVM {
         }
     }
 
+    /// For a running Linux namespace sandbox: the host process every
+    /// process in it descends from, and the memory it was given. `None` for
+    /// a VM or a wasm machine.
+    #[must_use]
+    pub fn namespace_process(&self) -> Option<(u32, u64)> {
+        match &self.backend {
+            GuestBackend::Vm(_) => None,
+            #[cfg(target_os = "linux")]
+            GuestBackend::Process(proc) => match &*proc.guest.lock() {
+                Some(HostedGuest::Process(guest)) => {
+                    guest.host_pid().map(|pid| (pid, proc.memory_size))
+                }
+                _ => None,
+            },
+        }
+    }
+
     /// Whether this guest is run by a host process rather than a VM: a Linux
     /// namespace sandbox or a wasm machine.
     #[must_use]

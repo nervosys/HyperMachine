@@ -883,13 +883,21 @@ pub struct RunIo {
     /// does. A cancelled run returns normally, with the exit status the kill
     /// left; the caller that set the flag knows why.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Told the workload's process id on the host once it has started: the
+    /// process every one of the workload's processes descends from, for a
+    /// caller that watches them. Called by the Linux backend only.
+    pub on_start: Option<StartHook>,
 }
+
+/// Receives the workload's host process id; see [`RunIo::on_start`].
+pub type StartHook = Arc<dyn Fn(u32) + Send + Sync>;
 
 impl fmt::Debug for RunIo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunIo")
             .field("on_output", &self.on_output.is_some())
             .field("cancel", &self.cancel)
+            .field("on_start", &self.on_start.is_some())
             .finish()
     }
 }
