@@ -72,6 +72,8 @@ pub(crate) struct ProcessConfig {
 
 /// How a sandbox is held to `--process-disk-mb`, best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Elsewhere than Linux only `Measured` is ever made (`init` refuses).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum DiskHold {
     /// Its writable layer on an ext4 image of the cap (`crate::disk_image`);
     /// root only.
@@ -345,10 +347,12 @@ fn disk_hold_for(root_dir: &Path, bytes: u64, fuse: bool) -> DiskHold {
         }
         Err(e) => e,
     };
-    let quotafs = match fuse
-        .then(|| rehearse_quotafs(root_dir))
-        .unwrap_or_else(|| Err("not with --process-disk-fuse off".to_string()))
-    {
+    let rehearsed = if fuse {
+        rehearse_quotafs(root_dir)
+    } else {
+        Err("not with --process-disk-fuse off".to_string())
+    };
+    let quotafs = match rehearsed {
         Ok(()) => {
             eprintln!(
                 "hv2-sandboxd: --process-disk-mb: each sandbox writes through a file system that \
