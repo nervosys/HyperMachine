@@ -138,7 +138,7 @@ pub(crate) async fn sweep(state: &Arc<AppState>) {
         .lock()
         .iter()
         .filter_map(|(id, live)| {
-            let (pid, limit) = live.vm.namespace_process()?;
+            let (pid, limit, _) = live.vm.namespace_process()?;
             Some((id.clone(), pid, limit))
         })
         .collect();

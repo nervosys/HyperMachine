@@ -136,6 +136,8 @@ mod builds;
 mod checkpoint_files;
 mod checkpoints;
 mod cloud_login;
+#[cfg(target_os = "linux")]
+mod cpu_watch;
 mod daytona;
 mod disk_cap;
 #[cfg(target_os = "linux")]
@@ -8803,6 +8805,21 @@ async fn main() -> std::process::ExitCode {
                 memory_watch::sweep(&state).await;
             }
         });
+    }
+
+    // Where the kernel caps no sandbox's cores, they are measured instead.
+    #[cfg(target_os = "linux")]
+    if state
+        .process
+        .as_ref()
+        .is_some_and(|p| p.wasm.is_none() && !p.enforce_cpu)
+    {
+        eprintln!(
+            "hv2-sandboxd: no cgroup CPU limit here; each sandbox's CPU time is measured every \
+             {} ms and its processes paused while it is over its cores",
+            cpu_watch::WATCH_EVERY.as_millis()
+        );
+        cpu_watch::start(Arc::clone(&state));
     }
 
     // A shield is out of force the moment it expires; this measures that it
