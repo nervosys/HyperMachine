@@ -312,6 +312,31 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' root.log)" -eq 1
 
+            - name: hv2-quotafs (a disk cap held without root, under overlayfs)
+              shell: bash
+              run: |
+                  # The FUSE file system that holds a sandbox's writable layer
+                  # to its size without root, mounted for real in a user
+                  # namespace under overlayfs: as the runner user, then as root,
+                  # which maps a range of ids so ownership is tested too. Only
+                  # that test may skip, and only unprivileged.
+                  bin=$(cargo test -p hv2-quotafs --test overlay --no-run --message-format=json \
+                      | jq -r 'select(.profile.test == true and .target.name == "overlay") | .executable')
+                  for who in user root; do
+                      if [ "$who" = root ]; then run=(sudo "$bin"); else run=("$bin"); fi
+                      "${run[@]}" --nocapture --test-threads=1 2>&1 | tee "quotafs-$who.log"
+                      test "${PIPESTATUS[0]}" -eq 0
+                      if grep 'skipping:' "quotafs-$who.log" | grep -v 'only root can map'; then
+                          echo "::error::a quotafs test skipped ($who) on a host that grants user namespaces"
+                          exit 1
+                      fi
+                      grep -q '^test result: ok. 6 passed' "quotafs-$who.log"
+                  done
+                  if grep 'skipping:' quotafs-root.log; then
+                      echo "::error::a quotafs test skipped as root"
+                      exit 1
+                  fi
+
     fips:
         name: FIPS Build (AWS-LC validated module)
         runs-on: ubuntu-latest

@@ -3110,6 +3110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv2-quotafs"
+version = "1.2.0"
+dependencies = [
+ "libc",
+ "tracing",
+]
+
+[[package]]
 name = "hv2-runtime"
 version = "1.2.0"
 dependencies = [
