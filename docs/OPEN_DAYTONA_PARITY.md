@@ -159,9 +159,9 @@ Ranked by what an RL team choosing between the two would hit first:
    `SYS_ADMIN` or `NET_ADMIN`) in its own user namespace. On a host with
    neither systemd nor a delegated cgroup, memory is measured as
    open-daytona measures it: every 250 ms, and the largest process in a
-   sandbox over its size is killed. Still open: a CPU limit on such a host,
-   and a kernel-held disk cap for an
-   unprivileged daemon.
+   sandbox over its size is killed; CPU time is measured every 100 ms and a
+   sandbox over its cores has its processes paused until it has paid the
+   time back. Still open: a kernel-held disk cap for an unprivileged daemon.
    *Also done, another way:* `hv2-sandboxd --backend wasm`
    (docs/WASM_BACKEND.md) needs no KVM, no root and no user namespaces,
    which is less than open-daytona asks of a node. Its workload runs on a
