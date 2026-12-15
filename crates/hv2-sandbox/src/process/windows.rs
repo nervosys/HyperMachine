@@ -7,8 +7,8 @@
 //! # What a job object gives us, and what it does not
 //!
 //! A job object is a kernel container for a set of processes with limits the
-//! kernel enforces: committed memory, active process count, and total CPU
-//! time. Terminating the job kills every process in it at once, so a workload
+//! kernel enforces: committed memory, active process count, total CPU time,
+//! and how fast CPU is used (a hard rate cap). Terminating the job kills every process in it at once, so a workload
 //! that spawned children cannot outlive its sandbox.
 //!
 //! It is not a container. A job object does not isolate the network, does not
@@ -40,9 +40,11 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions,
-    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_JOB_TIME, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
@@ -163,12 +165,31 @@ pub(super) fn probe() -> Controls {
         }
     }
 
-    // A job object can carry a hard CPU rate cap
-    // (JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP); this backend does not set one yet.
-    controls.without(
-        Control::CpuRate,
-        "a CPU rate cap is not yet applied to Windows job objects",
-    )
+    // A hard CPU rate cap, probed on a job of its own: one that cannot carry
+    // it (Windows before 8, or a parent job that refuses it) says so here.
+    match Job::create().and_then(|job| job.cap_cpu(1000)) {
+        Ok(()) => controls.with(Control::CpuRate),
+        Err(e) => controls.without(
+            Control::CpuRate,
+            format!("a job object's CPU rate cap could not be set: {e}"),
+        ),
+    }
+}
+
+/// The job's share of the whole machine for a cap of `millicores`: the
+/// cycles in every 10,000 that it may use, across all `processors`. Rounded
+/// down, so a workload is never given more than it was asked for; `None`
+/// when that is none at all.
+fn cpu_rate(millicores: u32, processors: u32) -> Option<u32> {
+    let rate = u64::from(millicores) * 10 / u64::from(processors.max(1));
+    (rate > 0).then(|| rate.min(10_000) as u32)
+}
+
+/// Logical processors in every processor group.
+fn processors() -> u32 {
+    use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
+    // SAFETY: no arguments but a group number; 0 is returned on failure.
+    unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }
 }
 
 /// Every `JOB_OBJECT_UILIMIT_*` bit: handles, reading and writing the
@@ -266,6 +287,40 @@ impl Job {
         Ok(())
     }
 
+    /// Hold everything in the job to `millicores` thousandths of one CPU: a
+    /// hard cap, so the job's threads are not scheduled again in an
+    /// interval once they have used their share of it, however idle the
+    /// machine is.
+    fn cap_cpu(&self, millicores: u32) -> std::io::Result<()> {
+        let processors = processors();
+        let rate = cpu_rate(millicores, processors).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{millicores} thousandths of a CPU is less than a job object can be held \
+                     to on {processors} processors"
+                ),
+            )
+        })?;
+        let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: rate },
+        };
+        // SAFETY: `info` outlives the call and its size is passed exactly.
+        let ok: BOOL = unsafe {
+            SetInformationJobObject(
+                self.0,
+                JobObjectCpuRateControlInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Put `process` in the job.
     fn assign(&self, process: HANDLE) -> std::io::Result<()> {
         // SAFETY: both handles are open and owned by this process.
@@ -349,6 +404,20 @@ pub(super) fn run(
         control: Control::Memory,
         source: e,
     })?;
+    if let Some(millicores) = spec.cpu_millicores {
+        // The same floor as everywhere else, so a spec means the same thing
+        // on every host.
+        if millicores < 10 {
+            return Err(SandboxError::InvalidSpec(format!(
+                "cpu_millicores {millicores} is below 10, the least this crate enforces"
+            )));
+        }
+        job.cap_cpu(millicores)
+            .map_err(|e| SandboxError::ConfinementFailed {
+                control: Control::CpuRate,
+                source: e,
+            })?;
+    }
     if spec.isolate_ui {
         job.restrict_ui()
             .map_err(|e| SandboxError::ConfinementFailed {
@@ -635,6 +704,105 @@ mod tests {
         let output = sandbox.run(&echo, &no_network()).expect("run");
         assert_eq!(output.exit_code, Some(0), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "axb");
+    }
+
+    #[test]
+    fn a_cpu_cap_becomes_a_share_of_the_machine_rounded_down() {
+        // A tenth of a core on 16 processors: 0.625% of the machine, 62.
+        assert_eq!(cpu_rate(100, 16), Some(62));
+        assert_eq!(cpu_rate(1000, 1), Some(10_000));
+        // More than the machine has: all of it.
+        assert_eq!(cpu_rate(64_000, 16), Some(10_000));
+        // Less than one part in 10,000: refused, not rounded up.
+        assert_eq!(cpu_rate(10, 128), None);
+    }
+
+    /// CPU a busy loop is given in two seconds in a job held to
+    /// `millicores`, by the job's own accounting.
+    fn cpu_in_two_seconds(millicores: u32) -> Duration {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let job = Job::create().expect("job");
+        job.cap_cpu(millicores).expect("cap");
+        let child = Command::new(r"C:\Windows\System32\cmd.exe")
+            .args(["/c", "for /l %i in () do @rem"])
+            .creation_flags(CREATE_SUSPENDED)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        job.assign(child.as_raw_handle() as HANDLE).expect("assign");
+        resume_main_thread(child.id()).expect("resume");
+        std::thread::sleep(Duration::from_secs(2));
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: `info` outlives the call and its size is passed exactly.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.0,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        job.terminate();
+        // In 100-nanosecond units.
+        Duration::from_nanos((info.TotalUserTime + info.TotalKernelTime) as u64 * 100)
+    }
+
+    /// The hard cap: a busy loop held to a tenth of a CPU gets at most about
+    /// a fifth of a second of it in two seconds, however idle the machine.
+    /// Held to four CPUs, the same loop must get several times more, so a
+    /// host that could not run the loop at all does not pass. Several times,
+    /// not "most of two seconds": on a saturated host (CI, or this one under
+    /// a build) an uncapped loop gets well under that.
+    #[test]
+    fn a_cpu_rate_cap_holds_a_busy_loop_to_its_share() {
+        if !ProcessSandbox::new().controls().enforces(Control::CpuRate) {
+            eprintln!("skipping: a CPU rate cap cannot be set here");
+            return;
+        }
+        let capped = cpu_in_two_seconds(100);
+        let free = cpu_in_two_seconds(4000);
+        eprintln!("CPU in two seconds: {capped:?} held to 0.1, {free:?} held to 4");
+        assert!(
+            capped < Duration::from_millis(600),
+            "{capped:?} under a 0.1 CPU cap"
+        );
+        assert!(
+            free > Duration::from_millis(400) && free > capped * 3,
+            "{free:?} under a 4 CPU cap, {capped:?} under 0.1"
+        );
+    }
+
+    /// Through the sandbox: a capped workload runs, and a cap below the
+    /// floor is refused rather than rounded up.
+    #[test]
+    fn a_cpu_rate_cap_is_applied_to_a_run_and_a_tiny_one_refused() {
+        let sandbox = ProcessSandbox::new();
+        if !sandbox.controls().enforces(Control::CpuRate) {
+            eprintln!("skipping: a CPU rate cap cannot be set here");
+            return;
+        }
+        let command = system("cmd.exe").args(["/c", "echo capped"]);
+        let spec = |millicores| SandboxSpec {
+            cpu_millicores: Some(millicores),
+            wall_clock: Some(Duration::from_secs(60)),
+            network: NetworkPolicy::Host,
+            ..SandboxSpec::default()
+        };
+        let output = sandbox.run(&command, &spec(250)).expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "capped",
+            "{output:?}"
+        );
+        assert!(matches!(
+            sandbox.run(&command, &spec(5)),
+            Err(SandboxError::InvalidSpec(_))
+        ));
     }
 
     /// The deadline and the job's limits hold for a contained workload too.
