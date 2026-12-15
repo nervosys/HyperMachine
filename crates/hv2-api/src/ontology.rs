@@ -5386,8 +5386,10 @@ impl HyperMachineOntology {
                     make a user and network namespace it administers (netlink, nftables). \
                     The backend caps CPU (at the sandbox's cores) and memory only in a \
                     delegated cgroup, which it asks systemd for when it has none (on a host \
-                    with neither, or with `--process-scope off`, no CPU cap, and memory only \
-                    measured every 250 ms, the largest process killed when a sandbox is over), \
+                    with neither, or with `--process-scope off`, both are only measured: \
+                    memory every 250 ms, the largest process killed when a sandbox is over; \
+                    CPU every 100 ms, the sandbox's processes paused while it is over its \
+                    cores), \
                     caps disk only with \
                     `--process-disk-mb` (run as root, each sandbox writes to an ext4 image of \
                     the cap and gets ENOSPC past it; run unprivileged, each sandbox writes \
