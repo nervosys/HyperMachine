@@ -96,9 +96,8 @@ What stands in the way:
 - a cgroup v2 memory limit (`memory.max`, swap 0) and CPU limit (`cpu.max`,
   the sandbox's `cpuCount` cores), each only where this user has a delegated
   cgroup with that controller. See [Cgroups](#cgroups): the daemon finds one
-  itself wherever systemd runs a manager for its user. Without one the CPU
-  size is reported but **not enforced**, and memory is measured instead
-  (see [Cgroups](#cgroups)).
+  itself wherever systemd runs a manager for its user. Without one, both
+  are measured instead and held softly (see [Cgroups](#cgroups)).
 
 What it does not have, all of which a microVM sandbox does:
 
@@ -107,10 +106,10 @@ What it does not have, all of which a microVM sandbox does:
   with namespace flags is not refused: a process can make a user and network
   namespace of its own and administer that network stack (netlink, nftables),
   long a source of kernel bugs. It cannot mount anything there.
-- **No CPU cap, and only a measured memory cap, without a cgroup delegated
-  to it,** which needs either a systemd manager for the daemon's user or a
-  cgroup handed to it some other way (a container runtime, a service with
-  `Delegate=yes`).
+- **Only measured CPU and memory caps without a cgroup delegated to it,**
+  softer than the kernel's. The kernel's need either a systemd manager for
+  the daemon's user or a cgroup handed to it some other way (a container
+  runtime, a service with `Delegate=yes`).
 - **A kernel-enforced disk cap only as root.** Without `--process-disk-mb`,
   `changes/` grows until the host's filesystem is full. With it, an
   unprivileged daemon measures; see [Disk](#disk): a fast writer can go over
@@ -193,8 +192,20 @@ descending from each sandbox's agent, and in a sandbox over its size kills
 the process holding the most with `SIGKILL`. The sandbox lives on; the
 agent is never the one killed; the log says what was killed and why. It is
 softer than `memory.max`: a fast allocator can go over by what it touches
-in 250 ms. The startup log says the watch is running. CPU has no such
-fallback.
+in 250 ms. The startup log says the watch is running.
+
+CPU is measured too, the way `cpulimit` holds a process: every 100 ms the
+daemon adds up the CPU time of each sandbox's processes (`utime + stime`,
+and the same for the children each has reaped) and keeps a running debt
+against its cores. While a sandbox owes time, every process in it but the
+agent is stopped with `SIGSTOP`, and once it has paid back they go on with
+`SIGCONT`; idle time is not saved up beyond one tick. A parent that waits
+on a child does not see the stops (`waitpid` reports them only with
+`WUNTRACED`, which `sh -c` does not ask for), and exec and file calls are
+answered meanwhile, since the agent runs on. Two busy loops in a one-core
+sandbox for three seconds get 3.0 s of CPU this way, as under `cpu.max`,
+against 6.0 s with no cap. Softer than `cpu.max`: a sandbox runs over by up
+to a tick before it is stopped.
 
 ## Checks
 
@@ -221,6 +232,10 @@ fallback.
   runs on. CI runs it without a delegated cgroup (the watch); as root it
   runs under `memory.max` (the kernel). `memory_watch.rs` unit tests cover
   what is counted and which process is chosen.
+- The same file runs two busy loops for three seconds in a one-core
+  sandbox and reads what they used from the shell's `times`: less than
+  3.9 s, held by `cpu.max` as root and by the watch without a delegated
+  cgroup, whose log must say it paused the sandbox.
 - `crates/hv2-sandboxd/tests/process_backend.rs` starts a daemon with no
   delegated cgroup: it moves into a scope and its sandbox's `memory.max` and
   `cpu.max` are numbers; with `--process-scope off` it stays put and

@@ -420,6 +420,81 @@ async fn a_process_sandbox_over_its_memory_loses_its_largest_process_and_lives_o
     assert_eq!(del.status(), 204);
 }
 
+/// A one-core process sandbox running two busy loops for three seconds gets
+/// one core's worth of time: held by the kernel in a delegated cgroup, or,
+/// with none (`--process-scope off`), by the node's measured watch pausing
+/// its processes. The shell's `times` reports what the loops it reaped used.
+#[tokio::test]
+async fn a_process_sandbox_gets_its_cores_and_no_more() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let kernel = ProcessSandbox::new().controls().enforces(Control::CpuRate);
+    let scratch = Scratch::new("cpu");
+    let daemon = Daemon::start_with(&scratch, &agent, &["--process-scope", "off"]).await;
+    let log = || std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
+    assert_eq!(
+        log().contains("CPU time is measured every"),
+        !kernel,
+        "the watch runs exactly where the kernel caps nothing:\n{}",
+        log()
+    );
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({ "templateID": "base", "timeout": 120, "cpuCount": 1 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("create failed: {created}\n{}", log()))
+        .to_string();
+
+    let spin = "timeout 3 sh -c 'while :; do :; done'";
+    let (code, out) = exec(
+        &client,
+        &daemon,
+        &id,
+        &format!("{spin} & {spin} & wait; times"),
+    )
+    .await
+    .expect("running");
+    assert_eq!(code, 0, "{out}");
+    // `times`: the shell's user and system time, then its children's.
+    let seconds = |field: &str| -> f64 {
+        let (minutes, rest) = field.split_once('m').expect("NmS.SSs");
+        minutes.parse::<f64>().expect("minutes") * 60.0
+            + rest.trim_end_matches('s').parse::<f64>().expect("seconds")
+    };
+    let children: f64 = out
+        .lines()
+        .nth(1)
+        .unwrap_or_else(|| panic!("no times: {out}"))
+        .split_whitespace()
+        .map(seconds)
+        .sum();
+    eprintln!("two loops for three seconds on one core: {children:.2} s of CPU");
+    assert!(children > 1.0, "the loops hardly ran: {out}");
+    assert!(
+        children < 3.9,
+        "{children:.2} s of CPU on one core in three seconds"
+    );
+    if !kernel {
+        assert!(log().contains("its processes are paused"), "{}", log());
+    }
+
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
+}
+
 /// A process sandbox held to `--process-disk-mb 8`. As root, by the kernel:
 /// its writes stop at the cap with ENOSPC and it keeps running. Otherwise,
 /// measured: no file grows past the cap, and the sandbox is paused once
