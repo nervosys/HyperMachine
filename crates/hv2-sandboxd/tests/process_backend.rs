@@ -496,17 +496,34 @@ async fn a_process_sandbox_has_other_users_and_deleting_it_removes_their_files()
     );
 }
 
-/// A process sandbox held to `--process-disk-mb 8`. As root, by the kernel:
-/// its writes stop at the cap with ENOSPC and it keeps running. Otherwise,
-/// measured: no file grows past the cap, and the sandbox is paused once
-/// its files together are over it. CI runs this both ways.
+/// A process sandbox held to `--process-disk-mb 8`, the best way the host
+/// has: as root, an ext4 image of its own; otherwise `hv2-quotafs`, where
+/// FUSE mounts in a user namespace (CI sets `HV2_EXPECT_QUOTAFS` where it
+/// must); otherwise measured. Held by a file system, its writes stop at the
+/// cap with ENOSPC and it keeps running. Measured, no file grows past the
+/// cap, and the sandbox is paused once its files together are over it. CI
+/// runs this as root and not.
 #[tokio::test]
 async fn a_process_sandbox_is_held_to_its_disk_cap() {
+    held_to_its_disk_cap(true).await;
+}
+
+/// The same with `--process-disk-fuse off`: measured, unless root.
+#[tokio::test]
+async fn a_process_sandbox_is_held_to_its_disk_cap_without_fuse() {
+    held_to_its_disk_cap(false).await;
+}
+
+async fn held_to_its_disk_cap(fuse: bool) {
     let Some(agent) = agent_binary() else {
         return;
     };
-    let scratch = Scratch::new("disk");
-    let daemon = Daemon::start_with(&scratch, &agent, &["--process-disk-mb", "8"]).await;
+    let scratch = Scratch::new(if fuse { "disk" } else { "disk-measured" });
+    let mut args = vec!["--process-disk-mb", "8"];
+    if !fuse {
+        args.extend(["--process-disk-fuse", "off"]);
+    }
+    let daemon = Daemon::start_with(&scratch, &agent, &args).await;
     let client = reqwest::Client::new();
     let created: Value = client
         .post(format!("{}/sandboxes", daemon.base_url))
@@ -532,14 +549,27 @@ async fn a_process_sandbox_is_held_to_its_disk_cap() {
         use std::os::unix::fs::MetadataExt;
         m.uid() == 0
     });
+    let image = log.contains("writes to an ext4 image");
+    let quotafs = log.contains("writes through a file system");
     assert_eq!(
-        log.contains("writes to an ext4 image"),
-        root,
-        "the kernel holds the cap exactly when the daemon is root:\n{log}"
+        image, root,
+        "each sandbox has an image of its own exactly when the daemon is root:\n{log}"
     );
-    if root {
+    assert!(
+        fuse || !quotafs,
+        "a capped file system with --process-disk-fuse off:\n{log}"
+    );
+    if fuse && !root && !quotafs {
+        assert!(
+            std::env::var_os("HV2_EXPECT_QUOTAFS").is_none(),
+            "no capped file system where one was expected:\n{log}"
+        );
+        eprintln!("note: FUSE cannot be mounted in a user namespace here; measured instead");
+    }
+    if image || quotafs {
         // Past the cap: the write fails as on a full disk, short of 8 MiB
-        // (ext4's own metadata comes out of it), and nothing is paused.
+        // (the file system's own records come out of it), and nothing is
+        // paused.
         let (code, out) = exec(
             &client,
             &daemon,
@@ -597,7 +627,8 @@ async fn a_process_sandbox_is_held_to_its_disk_cap() {
             .await
             .expect("delete");
         assert_eq!(del.status(), 204);
-        // Its disk is unmounted and gone with it.
+        // Its disk is unmounted and gone with it (the capped file system
+        // was only ever mounted in the sandbox's own mount namespace).
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         assert!(!mounts.contains(&id), "still mounted:\n{mounts}");
         return;

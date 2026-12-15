@@ -288,6 +288,11 @@ struct Options {
     /// The disk a `--backend process` sandbox may use, in bytes
     /// (`--process-disk-mb`); see `disk_cap`.
     process_disk_bytes: Option<u64>,
+    /// Whether a daemon that cannot give each sandbox a disk image of its own
+    /// holds it to `process_disk_bytes` through `hv2_quotafs` instead of
+    /// measuring (`--process-disk-fuse auto|off`); see
+    /// `process_backend::DiskHold`.
+    process_disk_fuse: bool,
     /// Whether `--backend process` moves into a delegated systemd scope when
     /// it has no delegated cgroup (`--process-scope auto|off`); see
     /// `process_backend::enter_delegated_scope`.
@@ -478,6 +483,7 @@ fn parse_options() -> Result<Options, String> {
         process_dir: None,
         process_binds: Vec::new(),
         process_disk_bytes: None,
+        process_disk_fuse: true,
         process_scope: true,
         process_ids: true,
         wasm_iu: None,
@@ -583,6 +589,15 @@ fn parse_options() -> Result<Options, String> {
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
             "--process-disk-mb" => {
                 opts.process_disk_bytes = Some(disk_cap::parse_mb(&value(&mut i)?)?);
+            }
+            "--process-disk-fuse" => {
+                opts.process_disk_fuse = match value(&mut i)?.as_str() {
+                    "auto" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("--process-disk-fuse: {other:?} is not auto or off"));
+                    }
+                };
             }
             "--process-ids" => {
                 opts.process_ids = match value(&mut i)?.as_str() {
@@ -831,7 +846,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--process-scope auto|off] [--process-ids auto|off] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--process-disk-fuse auto|off] [--process-scope auto|off] [--process-ids auto|off] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -8332,6 +8347,7 @@ async fn main() -> std::process::ExitCode {
             root_dir,
             opts.process_binds.clone(),
             opts.process_disk_bytes,
+            opts.process_disk_fuse,
             opts.process_ids,
         ) {
             Ok(cfg) => Some(cfg),
@@ -8766,11 +8782,9 @@ async fn main() -> std::process::ExitCode {
 
     // A process sandbox's disk use, measured; one over its cap is paused.
     // Not where the kernel holds each sandbox to its own disk.
-    if state
-        .process
-        .as_ref()
-        .is_some_and(|p| p.disk_bytes.is_some() && !p.disk_enforced)
-    {
+    if state.process.as_ref().is_some_and(|p| {
+        p.disk_bytes.is_some() && p.disk_hold == process_backend::DiskHold::Measured
+    }) {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(disk_cap::SWEEP_EVERY);
@@ -10494,6 +10508,7 @@ mod wasm_cluster_private_network_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu.to_path_buf()),
@@ -11278,6 +11293,7 @@ mod wasm_egress_secrets_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu),
@@ -12195,6 +12211,7 @@ mod wasm_identity_and_git_credentials_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu),
@@ -12694,6 +12711,7 @@ mod wasm_control_plane_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu.to_path_buf()),

@@ -56,13 +56,11 @@ pub(crate) struct ProcessConfig {
     /// Whether it enforces a CPU rate (`cpu.max`): each sandbox is then
     /// capped at its `cpuCount` cores.
     pub(crate) enforce_cpu: bool,
-    /// `--process-disk-mb`, in bytes: each sandbox's `changes/` is measured
-    /// against it, and no file in it may grow past it (`crate::disk_cap`).
+    /// `--process-disk-mb`, in bytes: what each sandbox may write. How it is
+    /// held is `disk_hold`.
     pub(crate) disk_bytes: Option<u64>,
-    /// Whether `disk_bytes` is enforced by the kernel instead: each sandbox's
-    /// writable layer on an ext4 image of that size (`crate::disk_image`,
-    /// root only).
-    pub(crate) disk_enforced: bool,
+    /// How `disk_bytes` is held, decided at startup by rehearsing each way.
+    pub(crate) disk_hold: DiskHold,
     /// Host ids for each sandbox's users beyond root, from `/etc/subuid`
     /// (`--process-ids auto`); `None` maps root alone. See
     /// [`hv2_sandbox::IdRange`].
@@ -70,6 +68,20 @@ pub(crate) struct ProcessConfig {
     /// Present for `--backend wasm`: sandboxes are wasm machines, and
     /// `agent` is built for their aarch64 guest.
     pub(crate) wasm: Option<WasmMachines>,
+}
+
+/// How a sandbox is held to `--process-disk-mb`, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiskHold {
+    /// Its writable layer on an ext4 image of the cap (`crate::disk_image`);
+    /// root only.
+    Image,
+    /// Its writable layer on `hv2_quotafs`, a file system served by this
+    /// daemon that refuses a write past the cap; no root needed.
+    Quotafs,
+    /// Its `changes/` measured against the cap, the sandbox paused when over
+    /// it, and no one file allowed past it (`crate::disk_cap`).
+    Measured,
 }
 
 /// How `--backend wasm` runs its machines.
@@ -161,7 +173,7 @@ pub(crate) fn init_wasm(
         enforce_memory: false,
         enforce_cpu: false,
         disk_bytes: None,
-        disk_enforced: false,
+        disk_hold: DiskHold::Measured,
         id_range: None,
         wasm: Some(WasmMachines {
             iu,
@@ -240,6 +252,7 @@ pub(crate) fn init(
     root_dir: PathBuf,
     binds: Vec<Bind>,
     disk_bytes: Option<u64>,
+    disk_fuse: bool,
     ids: bool,
 ) -> Result<ProcessConfig, String> {
     use hv2_sandbox::{Control, ProcessSandbox, Sandbox};
@@ -292,25 +305,10 @@ pub(crate) fn init(
     let run_root = run_root_for(&root_dir, hv2_agent::process_guest::SOCKET_NAME)
         .map_err(|e| format!("--backend process: {e}"))?;
 
-    let disk_enforced =
-        disk_bytes.is_some_and(|bytes| match crate::disk_image::rehearse(&root_dir) {
-            Ok(()) => {
-                eprintln!(
-                    "hv2-sandboxd: --process-disk-mb: each sandbox writes to an ext4 image of \
-                     {} MiB; a write past it fails with ENOSPC",
-                    bytes >> 20
-                );
-                true
-            }
-            Err(e) => {
-                eprintln!(
-                    "hv2-sandboxd: --process-disk-mb: measured every {} s, not enforced by the \
-                     kernel ({e})",
-                    crate::disk_cap::SWEEP_EVERY.as_secs()
-                );
-                false
-            }
-        });
+    let disk_hold = match disk_bytes {
+        None => DiskHold::Measured,
+        Some(bytes) => disk_hold_for(&root_dir, bytes, disk_fuse),
+    };
 
     let id_range = if ids {
         users_beyond_root(&root_dir)
@@ -326,10 +324,154 @@ pub(crate) fn init(
         enforce_memory,
         enforce_cpu,
         disk_bytes,
-        disk_enforced,
+        disk_hold,
         id_range,
         wasm: None,
     })
+}
+
+/// The best way this host has to hold each sandbox to `bytes` of disk, found
+/// by trying each, and said. `fuse`: whether `hv2_quotafs` may be one.
+#[cfg(target_os = "linux")]
+fn disk_hold_for(root_dir: &Path, bytes: u64, fuse: bool) -> DiskHold {
+    let image = match crate::disk_image::rehearse(root_dir) {
+        Ok(()) => {
+            eprintln!(
+                "hv2-sandboxd: --process-disk-mb: each sandbox writes to an ext4 image of {} MiB; \
+                 a write past it fails with ENOSPC",
+                bytes >> 20
+            );
+            return DiskHold::Image;
+        }
+        Err(e) => e,
+    };
+    let quotafs = match fuse
+        .then(|| rehearse_quotafs(root_dir))
+        .unwrap_or_else(|| Err("not with --process-disk-fuse off".to_string()))
+    {
+        Ok(()) => {
+            eprintln!(
+                "hv2-sandboxd: --process-disk-mb: each sandbox writes through a file system that \
+                 holds it to {} MiB; a write past it fails with ENOSPC",
+                bytes >> 20
+            );
+            return DiskHold::Quotafs;
+        }
+        Err(e) => e,
+    };
+    eprintln!(
+        "hv2-sandboxd: --process-disk-mb: measured every {} s, not enforced by the kernel \
+         (an image of its own: {image}; a capped file system: {quotafs})",
+        crate::disk_cap::SWEEP_EVERY.as_secs()
+    );
+    DiskHold::Measured
+}
+
+/// Threads serving each sandbox's capped file system. More than one lets a
+/// sandbox's writes and reads overlap; each is mostly asleep.
+#[cfg(target_os = "linux")]
+const QUOTAFS_THREADS: usize = 4;
+
+/// A sandbox's writable layer on `hv2_quotafs`, served from this daemon and
+/// held to `bytes`: its backing tree is `<base>/quota`, mounted inside the
+/// sandbox at `<base>/mnt`. Returns overlayfs's `changes` and `work` as the
+/// host sees them, and what the sandbox's process mounts.
+///
+/// The session's threads are left to serve: they end once the sandbox's
+/// last process exits and the mount with it, or once the sandbox's spec is
+/// dropped if it never mounted.
+#[cfg(target_os = "linux")]
+fn quotafs_layer(
+    base: &Path,
+    bytes: u64,
+) -> Result<(PathBuf, PathBuf, hv2_sandbox::UpperMount), String> {
+    let backing = base.join("quota");
+    let target = base.join("mnt");
+    // overlayfs wants a clean `work/` on each mount; cleared before the
+    // session counts what the tree holds.
+    let _ = remove_tree_best_effort(&backing.join(hv2_quotafs::WORK));
+    hv2_quotafs::prepare(&backing).map_err(|e| format!("preparing {}: {e}", backing.display()))?;
+    std::fs::create_dir_all(&target).map_err(|e| format!("creating {}: {e}", target.display()))?;
+    let (_session, mounter) =
+        hv2_quotafs::Session::start(&backing, &target, bytes, QUOTAFS_THREADS)
+            .map_err(|e| format!("serving {}: {e}", backing.display()))?;
+    let upper = hv2_sandbox::UpperMount {
+        upper_dir: target.join(hv2_quotafs::UPPER),
+        work_dir: target.join(hv2_quotafs::WORK),
+        target,
+        mount: Arc::new(move || mounter.mount()),
+    };
+    Ok((
+        backing.join(hv2_quotafs::UPPER),
+        backing.join(hv2_quotafs::WORK),
+        upper,
+    ))
+}
+
+/// Mount `hv2_quotafs` under overlayfs in a sandbox once, as every sandbox
+/// would, and see a write arrive in its backing tree.
+#[cfg(target_os = "linux")]
+fn rehearse_quotafs(root_dir: &Path) -> Result<(), String> {
+    use hv2_sandbox::{
+        FilesystemPolicy, NetworkPolicy, ProcessSandbox, Sandbox, SandboxCommand, SandboxSpec,
+    };
+    let scratch = root_dir.join(".quotafs-rehearsal");
+    let _ = remove_tree_best_effort(&scratch);
+    let rehearse = || -> Result<(), String> {
+        let image = scratch.join("image");
+        std::fs::create_dir_all(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+        let (changes, work, upper) = quotafs_layer(&scratch, 16 << 20)?;
+        // A shell, from the host's own directories, read-only.
+        let binds = ["/usr", "/bin", "/lib", "/lib64", "/sbin"]
+            .into_iter()
+            .filter(|dir| Path::new(dir).exists())
+            .map(|dir| Bind {
+                host: dir.into(),
+                inside: dir.into(),
+                writable: false,
+            })
+            .collect();
+        let spec = SandboxSpec {
+            filesystem: FilesystemPolicy::Layered {
+                image,
+                changes: changes.clone(),
+                work,
+                binds,
+                upper: Some(upper),
+            },
+            isolate_processes: true,
+            no_new_privileges: true,
+            network: NetworkPolicy::Denied,
+            wall_clock: Some(std::time::Duration::from_secs(30)),
+            ..SandboxSpec::default()
+        };
+        let out = ProcessSandbox::new()
+            .run(
+                &SandboxCommand::new("/bin/sh").args(["-c", "echo written >/rehearsal"]),
+                &spec,
+            )
+            .map_err(|e| e.to_string())?;
+        if !out.succeeded() {
+            return Err(format!(
+                "a rehearsal sandbox failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        // Through the server, and so in its backing tree.
+        match std::fs::read(changes.join("rehearsal")) {
+            Ok(written) if written == b"written\n" => Ok(()),
+            Ok(other) => Err(format!(
+                "the rehearsal's file holds {:?}",
+                String::from_utf8_lossy(&other)
+            )),
+            Err(e) => Err(format!(
+                "the rehearsal's file is not in its backing tree: {e}"
+            )),
+        }
+    };
+    let result = rehearse();
+    let _ = remove_tree_best_effort(&scratch);
+    result
 }
 
 /// The range `/etc/subuid` and `/etc/subgid` give this user, once a sandbox
@@ -524,6 +666,7 @@ pub(crate) fn init(
     _root_dir: PathBuf,
     _binds: Vec<Bind>,
     _disk_bytes: Option<u64>,
+    _disk_fuse: bool,
     _ids: bool,
 ) -> Result<ProcessConfig, String> {
     Err("--backend process requires Linux (namespaces and overlayfs)".to_string())
@@ -591,32 +734,45 @@ pub(crate) async fn start_sandbox(
         return Err("a process sandbox has no memory image to restore".to_string());
     }
     let base = sandbox_dir(cfg, sandbox_id);
-    let disk_image = cfg.disk_bytes.filter(|_| cfg.disk_enforced);
+    let disk_bytes = cfg.disk_bytes;
+    let disk_hold = cfg.disk_hold;
     let run_dir = cfg.run_root.join(sandbox_id);
     let image = image_dir.to_path_buf();
     let agent = cfg.agent.clone();
     let binds = cfg.binds.clone();
-    let max_file_bytes = cfg.disk_bytes;
+    // Where nothing refuses the write past the cap, no one file is let past it.
+    let max_file_bytes = cfg.disk_bytes.filter(|_| disk_hold == DiskHold::Measured);
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
     let enforced_memory = cfg.enforce_memory.then_some(memory_bytes);
     let enforced_cpu = cfg.enforce_cpu.then_some(cpus.max(1).saturating_mul(1000));
     let id_range = cfg.id_range;
 
     tokio::task::spawn_blocking(move || {
-        // The writable layer: the sandbox's own directory, or its own disk.
-        let layer = match disk_image {
-            Some(bytes) => crate::disk_image::mount(&base, bytes)?,
-            None => base,
+        // The writable layer: the sandbox's own directory, its own disk, or
+        // its own capped file system.
+        let (changes, work, upper) = match (disk_hold, disk_bytes) {
+            (DiskHold::Quotafs, Some(bytes)) => {
+                let (changes, work, upper) = quotafs_layer(&base, bytes)?;
+                (changes, work, Some(upper))
+            }
+            (hold, bytes) => {
+                let layer = match bytes.filter(|_| hold == DiskHold::Image) {
+                    Some(bytes) => crate::disk_image::mount(&base, bytes)?,
+                    None => base,
+                };
+                let changes = layer.join("changes");
+                let work = layer.join("work");
+                // Ensure directories exist without clearing existing `changes/` on resume.
+                std::fs::create_dir_all(&changes)
+                    .map_err(|e| format!("creating {}: {e}", changes.display()))?;
+                // overlayfs wants a clean `work/` on each mount (stale entries left by a
+                // sudden stop can make mount fail).
+                let _ = remove_tree_best_effort(&work);
+                std::fs::create_dir_all(&work)
+                    .map_err(|e| format!("creating {}: {e}", work.display()))?;
+                (changes, work, None)
+            }
         };
-        let changes = layer.join("changes");
-        let work = layer.join("work");
-        // Ensure directories exist without clearing existing `changes/` on resume.
-        std::fs::create_dir_all(&changes)
-            .map_err(|e| format!("creating {}: {e}", changes.display()))?;
-        // overlayfs wants a clean `work/` on each mount (stale entries left by a
-        // sudden stop can make mount fail).
-        let _ = remove_tree_best_effort(&work);
-        std::fs::create_dir_all(&work).map_err(|e| format!("creating {}: {e}", work.display()))?;
         make_owner_only_dir(&run_dir)?;
 
         let mut config = ProcessGuestConfig::new(image, changes, work, agent, run_dir);
@@ -626,6 +782,7 @@ pub(crate) async fn start_sandbox(
         config.max_file_bytes = max_file_bytes;
         config.cpu_millicores = enforced_cpu;
         config.id_range = id_range;
+        config.upper = upper;
 
         let guest = ProcessGuest::start(&config).map_err(|e| format!("starting sandbox: {e}"))?;
         if let Err(e) = guest.wait_ready(ready_timeout) {
@@ -1137,7 +1294,7 @@ pub(crate) async fn save_wasm_machine(
 pub(crate) fn cleanup_sandbox(cfg: &ProcessConfig, sandbox_id: &str) {
     // Its own disk first, or the removal would empty a mounted filesystem.
     #[cfg(target_os = "linux")]
-    if cfg.disk_enforced {
+    if cfg.disk_hold == DiskHold::Image {
         crate::disk_image::unmount(&sandbox_dir(cfg, sandbox_id));
     }
     // What the sandbox's other users made, which this user cannot remove.
@@ -1487,7 +1644,7 @@ mod tests {
             enforce_memory: false,
             enforce_cpu: false,
             disk_bytes: None,
-            disk_enforced: false,
+            disk_hold: DiskHold::Measured,
             id_range: None,
             wasm: None,
         };
@@ -1567,7 +1724,7 @@ mod tests {
             enforce_memory: false,
             enforce_cpu: false,
             disk_bytes: None,
-            disk_enforced: false,
+            disk_hold: DiskHold::Measured,
             id_range: None,
             wasm: None,
         };

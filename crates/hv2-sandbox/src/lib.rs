@@ -344,8 +344,56 @@ pub enum FilesystemPolicy {
         work: PathBuf,
         /// Host paths mounted inside, in order.
         binds: Vec<Bind>,
+        /// A file system the workload's process mounts itself, before the
+        /// overlay, to hold `changes` and `work` (a size-capped one, for
+        /// instance). `None`: overlayfs uses the two directories directly.
+        upper: Option<UpperMount>,
     },
 }
+
+/// A file system that holds a [`FilesystemPolicy::Layered`] root's writable
+/// layer, mounted by the workload's own process in its mount namespace (so
+/// only the sandbox sees it) just before the overlay goes on top.
+///
+/// `changes` and `work` are then its backing directories as the host sees
+/// them, still used to prepare mount points before the run; overlayfs is
+/// given [`Self::upper_dir`] and [`Self::work_dir`] instead, the same
+/// directories seen through the mount.
+#[derive(Clone)]
+pub struct UpperMount {
+    /// An existing, empty directory on the host to mount it on. Absolute.
+    pub target: PathBuf,
+    /// overlayfs's upper directory, under `target`.
+    pub upper_dir: PathBuf,
+    /// overlayfs's work directory, under `target`.
+    pub work_dir: PathBuf,
+    /// Mounts it on `target`. Called in the child between `fork` and `exec`,
+    /// once its user namespace maps root and before anything is mounted on
+    /// the new root, so it must make only async-signal-safe calls (syscalls;
+    /// no allocation, no locks).
+    pub mount: Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>,
+}
+
+impl fmt::Debug for UpperMount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpperMount")
+            .field("target", &self.target)
+            .field("upper_dir", &self.upper_dir)
+            .field("work_dir", &self.work_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for UpperMount {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.upper_dir == other.upper_dir
+            && self.work_dir == other.work_dir
+            && Arc::ptr_eq(&self.mount, &other.mount)
+    }
+}
+
+impl Eq for UpperMount {}
 
 impl FilesystemPolicy {
     /// Whether the workload gets a root of its own, so that the host's

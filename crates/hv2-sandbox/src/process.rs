@@ -709,6 +709,7 @@ mod tests {
                         writable: true,
                     },
                 ],
+                upper: None,
             }
         }
     }

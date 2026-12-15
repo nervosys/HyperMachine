@@ -592,6 +592,9 @@ impl Drop for PrivateRoot {
     }
 }
 
+/// [`crate::UpperMount::mount`].
+type UpperMountFn = std::sync::Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>;
+
 /// Everything the child needs to build and enter the new root.
 struct FilesystemPlan {
     /// The directory that becomes `/`, as a host path.
@@ -600,6 +603,9 @@ struct FilesystemPlan {
     /// changes ([`FilesystemPolicy::Layered`]): mounted on `new_root`, an
     /// empty directory, in place of binding it onto itself.
     overlay: Option<CString>,
+    /// Mounts the file system holding the overlay's upper and work
+    /// directories, just before the overlay ([`crate::UpperMount`]).
+    upper_mount: Option<UpperMountFn>,
     /// A `/dev` of the sandbox's own, made before the binds: see
     /// [`mount_devices`].
     devices: Option<DevicePlan>,
@@ -686,6 +692,11 @@ fn pivot_into(plan: &FilesystemPlan) -> std::io::Result<()> {
     // `pivot_root` requires the new root to be a mount point. An overlay
     // mounted there is one; otherwise binding the directory onto itself makes
     // it one without the caller having to have mounted anything.
+    // The writable layer's own file system first, when it has one: the
+    // overlay's upper and work directories are on it.
+    if let Some(mount) = &plan.upper_mount {
+        mount()?;
+    }
     // SAFETY: every pointer is a NUL-terminated string owned by `plan`.
     let mounted = unsafe {
         match &plan.overlay {
@@ -831,6 +842,7 @@ fn run_filesystem_probe(root: &Path, outside: &Path, read_only: &Path) -> std::i
     let plan = FilesystemPlan {
         new_root: path_to_cstring(root)?,
         overlay: None,
+        upper_mount: None,
         devices: None,
         // The read-only bind is rehearsed too, because `FilesystemPolicy`
         // offers it and a host that can pivot but cannot make a subtree
@@ -1139,6 +1151,7 @@ fn plan_filesystem(
     Ok(FilesystemPlan {
         new_root: cstring_or_invalid(root)?,
         overlay: None,
+        upper_mount: None,
         devices: None,
         binds,
         masks: plan_masks(denied, Some(root), &mounted)?,
@@ -1159,6 +1172,45 @@ struct Layers<'a> {
     changes: &'a Path,
     work: &'a Path,
     binds: &'a [Bind],
+    upper: Option<&'a crate::UpperMount>,
+}
+
+/// Refuse an [`crate::UpperMount`] whose paths overlayfs could not be given
+/// or that point outside its mount.
+fn check_upper_mount(upper: &crate::UpperMount) -> Result<(), SandboxError> {
+    let invalid = |message: String| SandboxError::InvalidSpec(message);
+    if !upper.target.is_absolute() {
+        return Err(invalid(format!(
+            "the writable layer's mount point {} must be an absolute path",
+            upper.target.display()
+        )));
+    }
+    match std::fs::symlink_metadata(&upper.target) {
+        Ok(m) if m.is_dir() => {}
+        _ => {
+            return Err(invalid(format!(
+                "the writable layer's mount point {} does not exist or is not a directory",
+                upper.target.display()
+            )))
+        }
+    }
+    for (what, dir) in [("upper", &upper.upper_dir), ("work", &upper.work_dir)] {
+        if !dir.starts_with(&upper.target) || dir == &upper.target {
+            return Err(invalid(format!(
+                "the writable layer's {what} directory {} is not under its mount point {}",
+                dir.display(),
+                upper.target.display()
+            )));
+        }
+        if dir.to_string_lossy().contains([',', ':', '\\']) {
+            return Err(invalid(format!(
+                "the writable layer's {what} directory {} has a comma, colon or backslash, \
+                 which overlayfs's options cannot carry",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Turn a [`FilesystemPolicy::Layered`] into something the child can apply:
@@ -1248,11 +1300,20 @@ fn plan_layered(
     make_mount_point(layers, Path::new("dev"), true)?;
     let devices = DevicePlan::under(root)?;
 
+    // Through the mount, when the writable layer is a file system the child
+    // mounts itself; the directories themselves otherwise.
+    let (upper_dir, work_dir) = match layers.upper {
+        Some(upper) => {
+            check_upper_mount(upper)?;
+            (upper.upper_dir.as_path(), upper.work_dir.as_path())
+        }
+        None => (layers.changes, layers.work),
+    };
     let mut options = format!(
         "lowerdir={},upperdir={},workdir={}",
         layers.image.display(),
-        layers.changes.display(),
-        layers.work.display()
+        upper_dir.display(),
+        work_dir.display()
     );
     // In a user namespace overlayfs keeps what it records in `user.`
     // extended attributes: `trusted.` ones need privilege the namespace's
@@ -1265,6 +1326,7 @@ fn plan_layered(
         overlay: Some(CString::new(options).map_err(|_| {
             invalid("the layered root's directories must not contain a NUL byte".to_string())
         })?),
+        upper_mount: layers.upper.map(|upper| upper.mount.clone()),
         devices: Some(devices),
         binds,
         masks: Vec::new(),
@@ -2010,6 +2072,7 @@ pub(super) fn run(
             changes,
             work,
             binds,
+            upper,
         } => {
             // Host paths come in by `binds`, at paths of the caller's
             // choosing; grants name host paths at their own, which a root
@@ -2031,6 +2094,7 @@ pub(super) fn run(
                     changes,
                     work,
                     binds,
+                    upper: upper.as_ref(),
                 },
                 command.working_dir.as_deref(),
                 new_pid_ns,

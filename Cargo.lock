@@ -3163,6 +3163,7 @@ dependencies = [
  "hv2-core",
  "hv2-guest-agent",
  "hv2-net",
+ "hv2-quotafs",
  "hv2-sandbox",
  "hv2-shield",
  "hv2-tls",

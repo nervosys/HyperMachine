@@ -13,7 +13,8 @@ hv2-sandboxd --backend process \
     --rootfs /srv/rootfs/ubuntu            # or --template NAME=DIR, repeatable
     [--process-dir DIR]                    # images, sandboxes, sockets
     [--process-bind HOST:INSIDE ...]       # extra read-only binds
-    [--process-disk-mb N]                  # each sandbox's disk, measured
+    [--process-disk-mb N]                  # each sandbox's disk
+    [--process-disk-fuse auto|off]         # hold it with hv2-quotafs (auto)
     [--process-scope auto|off]             # find a delegated cgroup (auto)
 ```
 
@@ -116,10 +117,13 @@ What it does not have, all of which a microVM sandbox does:
   to it,** which needs either a systemd manager for the daemon's user or a
   cgroup handed to it some other way (a container runtime, a service with
   `Delegate=yes`).
-- **A kernel-enforced disk cap only as root.** Without `--process-disk-mb`,
-  `changes/` grows until the host's filesystem is full. With it, an
-  unprivileged daemon measures; see [Disk](#disk): a fast writer can go over
-  between checks.
+- **A disk cap without root costs small-file speed.** Without
+  `--process-disk-mb`, `changes/` grows until the host's filesystem is full.
+  With it, an unprivileged daemon serves each sandbox's writable layer
+  itself through FUSE, which makes creating many small files several times
+  slower; see [Disk](#disk). Where FUSE cannot be mounted, or with
+  `--process-disk-fuse off`, it measures instead, and a fast writer can go
+  over between checks.
 - **One range of users for every sandbox.** A sandbox's users beyond root
   are the same host ids in every sandbox of a daemon, and root in each is
   the daemon's own uid. The sandboxes are kept apart by namespaces, not by
@@ -159,7 +163,8 @@ user namespace with the same range, as `podman unshare` does.
 ## Disk
 
 `--process-disk-mb N` caps the disk each sandbox may use, its `changes/`
-directory. How depends on whether the daemon runs as root.
+directory. At startup the daemon tries each way below, best first, by doing
+it once, and says in its log which one holds the cap.
 
 **As root, the kernel holds it.** Each sandbox's `changes/` and overlayfs
 `work/` live on an ext4 filesystem of its own: a sparse image of exactly N
@@ -174,9 +179,32 @@ removed. At startup the daemon makes, mounts and removes a 16 MiB image to
 check it can (it needs `mkfs.ext4`, `mount` and loop devices), and says in
 its log which way the cap is held.
 
-**Otherwise, it is measured.** An unprivileged daemon has no cheap way to
-make the kernel hold a directory to a size (a loop-mounted image and
-project quotas both need root):
+**Otherwise, a file system served by the daemon holds it.** An unprivileged
+daemon cannot loop-mount an image, and project quotas need root too, but a
+user namespace may mount FUSE. Each sandbox's process mounts
+`hv2-quotafs` (`crates/hv2-quotafs`) in its own mount namespace, before the
+overlay, and hands the `/dev/fuse` descriptor back to the daemon, whose
+threads serve it; overlayfs's `changes` and `work` are on it. Its files live
+in `sandboxes/<id>/quota/`, every one owned by the daemon, with what the
+sandbox sees as their owner and mode kept in an extended attribute, so a
+sandbox's users beyond root work without the daemon owning their ids.
+
+- A write that does not fit fails with `ENOSPC` at once, a write that
+  partly fits is cut short, and nothing is paused. `df` inside shows the
+  cap. What the tree holds is counted again on each start.
+- Files are capped too, one per 16 KiB of the cap (as ext4's inode ratio
+  above), since empty files take no blocks but each takes an inode of the
+  host's.
+- The sandbox cannot reach the server or its records: they are in the
+  daemon, and the names and attributes it keeps for itself are refused.
+- Creating a file costs about eight round trips to the daemon, all but
+  unavoidable under overlayfs: measured on WSL, 500 small files took about
+  0.7 s against 0.05 s on plain disk. Large reads and writes go at near disk
+  speed. `--process-disk-fuse off` trades the hard cap for that speed.
+
+**Otherwise, it is measured.** Where FUSE cannot be mounted in a user
+namespace (no `/dev/fuse`, or a kernel before 5.11), or with
+`--process-disk-fuse off`:
 
 - Every 5 seconds the daemon adds up the space each running sandbox's
   `changes/` takes on disk: allocated blocks, so a sparse file counts what
@@ -248,12 +276,20 @@ fallback.
   filter, and that the same calls succeed with the deny list cleared, so the
   refusal is the filter's and not the namespace's.
 - `crates/hv2-sandboxd/tests/process_backend.rs` also runs a daemon with
-  `--process-disk-mb 8`. As root: a 12 MiB write fails with `ENOSPC` short
-  of 8 MiB, the sandbox keeps running, its files survive a pause, and its
-  disk is unmounted on delete. Otherwise: one file stops at 8 MiB, three
-  4 MiB files get the sandbox paused, and after a resume and a delete it
-  stays running. CI runs it both ways. `disk_image.rs` unit tests check
-  the image refuses a write past its size (as root).
+  `--process-disk-mb 8`, once as it is and once with
+  `--process-disk-fuse off`. Held by an image (root) or by `hv2-quotafs`
+  (not): a 12 MiB write fails with `ENOSPC` short of 8 MiB, the sandbox
+  keeps running, its files survive a pause, and its disk is gone on delete.
+  Measured: one file stops at 8 MiB, three 4 MiB files get the sandbox
+  paused, and after a resume and a delete it stays running. CI runs both as
+  root and not, and requires `hv2-quotafs` unprivileged. `disk_image.rs`
+  unit tests check the image refuses a write past its size (as root).
+- `crates/hv2-quotafs/tests/overlay.rs` mounts `hv2-quotafs` under
+  overlayfs in a user namespace, as a sandbox does: files, links, renames,
+  whiteouts and attributes behave as on a disk; the cap holds with `ENOSPC`
+  and freed space is usable again; empty files count; other users own files
+  (as root, which can map them) while the backing tree stays the daemon's;
+  and the server's own names and attributes are out of reach.
   `disk_cap.rs` unit tests cover the measurement: hard links once, links
   not followed, sparse files by what they hold, an unreadable directory
   failing it.
