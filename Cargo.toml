@@ -9,6 +9,7 @@ members = [
     "crates/hv2-agent",
     "crates/hv2-guest-agent",
     "crates/hv2-sandbox",
+    "crates/hv2-quotafs",
     "crates/hv2-shield",
     "crates/hv2-shield-bpf",
     "crates/hv2-jobs",
