@@ -453,6 +453,7 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
         syscall_shield: None,
         denied_syscalls: Vec::new(),
         run_as: None,
+        id_range: None,
         cgroup_watch: None,
     })
 }
@@ -504,6 +505,7 @@ pub fn run_job_controlled(
         Ok(s) => SandboxSpec {
             syscall_shield: controls.syscall_shield,
             run_as: controls.run_as,
+            id_range: None,
             cgroup_watch: controls.cgroup_watch,
             ..s
         },

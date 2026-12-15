@@ -257,6 +257,7 @@ pub fn spec_of(args: &RunArgs) -> Result<SandboxSpec> {
         syscall_shield: None,
         denied_syscalls: Vec::new(),
         run_as: None,
+        id_range: None,
         cgroup_watch: None,
     })
 }

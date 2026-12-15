@@ -26,6 +26,8 @@ use crate::{
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::ids::remove_mapped_tree;
 
 #[cfg(windows)]
 mod windows;
@@ -1432,6 +1434,69 @@ mod tests {
             sandbox.run(&SandboxCommand::new("/bin/true"), &spec),
             Err(SandboxError::InvalidSpec(_))
         ));
+    }
+
+    /// With an id range, a workload's root can make another user's files and
+    /// become that user, and the host sees them owned by the range: which
+    /// the caller cannot remove itself, and `remove_mapped_tree` can.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workload_given_an_id_range_has_other_users_and_they_can_be_cleaned_up() {
+        use std::os::unix::fs::MetadataExt;
+        if !ProcessSandbox::new()
+            .controls()
+            .enforces(Control::ProcessIsolation)
+        {
+            eprintln!("skipping: processes cannot be isolated here");
+            return;
+        }
+        let Some(range) = crate::IdRange::of_current_user() else {
+            eprintln!("skipping: /etc/subuid and /etc/subgid give this user no range");
+            return;
+        };
+        // SAFETY: getuid has no preconditions.
+        let root = unsafe { libc::getuid() } == 0;
+        let dir = std::env::temp_dir().join(format!("hv2-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let sub = dir.join("sub");
+        let line = format!(
+            "grep CapEff /proc/self/status; cat /proc/self/uid_map; mkdir {sub} && chown 1000:1000 {sub} && chmod 755 {sub} && \
+             setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'id -u; touch {sub}/f' && \
+             echo made",
+            sub = sub.display()
+        );
+        let spec = SandboxSpec {
+            isolate_processes: true,
+            network: NetworkPolicy::Host,
+            id_range: Some(range),
+            wall_clock: Some(Duration::from_secs(30)),
+            ..SandboxSpec::default()
+        };
+        let out = ProcessSandbox::new()
+            .run(&SandboxCommand::new("/bin/sh").args(["-c", &line]), &spec)
+            .expect("run");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.ends_with("1000\nmade\n"), "{out:?}");
+        assert_eq!(stdout.lines().count(), 5, "two map lines: {out:?}");
+        // Docker's set and nothing more: no CAP_SYS_ADMIN (21).
+        assert_eq!(
+            stdout.lines().next(),
+            Some(format!("CapEff:\t{:016x}", super::linux::CONTAINER_CAPABILITIES).as_str()),
+            "{out:?}"
+        );
+        assert_eq!(super::linux::CONTAINER_CAPABILITIES, 0x405fb);
+        let owner = |path: &std::path::Path| std::fs::metadata(path).expect("stat").uid();
+        assert_eq!(owner(&sub), range.uid_start + 999);
+        assert_eq!(owner(&sub.join("f")), range.uid_start + 999);
+        if !root {
+            assert!(
+                std::fs::remove_dir_all(&sub).is_err(),
+                "removable without the range"
+            );
+        }
+        crate::process::remove_mapped_tree(&sub, range).expect("remove");
+        assert!(!sub.exists());
+        std::fs::remove_dir(&dir).expect("rmdir");
     }
 
     /// The pids controller, same reasoning.

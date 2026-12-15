@@ -457,6 +457,11 @@ pub struct SandboxSpec {
     /// Run the workload as this user instead of the caller's. Linux only, and
     /// only for a caller that is root: see [`RunAs`].
     pub run_as: Option<RunAs>,
+    /// More user and group ids in the workload's user namespace than the
+    /// caller's one: see [`IdRange`]. Linux only; ignored where the workload
+    /// gets no user namespace that makes the caller root (with
+    /// [`Self::run_as`], or when only a cgroup asked for one).
+    pub id_range: Option<IdRange>,
     /// Told the id of the cgroup the workload runs in, before it starts and
     /// after it ends. Linux only; see [`CgroupWatch`].
     pub cgroup_watch: Option<CgroupWatcher>,
@@ -480,6 +485,52 @@ pub struct RunAs {
     pub gid: u32,
     /// Supplementary groups. Empty: none.
     pub groups: Vec<u32>,
+}
+
+/// Host ids for a workload's other users.
+///
+/// Without one, a workload's user namespace maps one id, the caller's, as
+/// root: a program inside that changes to another user (`apt` dropping to
+/// `_apt`, `chown`, a service run as `nobody`) is refused. With one, inside
+/// ids 1 to `count` are host ids `uid_start..` and `gid_start..`, and the
+/// caller is still root. Written by the parent: with the setuid
+/// `newuidmap` and `newgidmap` for a caller that is not root (who may map
+/// only what `/etc/subuid` and `/etc/subgid` give it), directly by root.
+/// `setgroups` is left allowed, since those programs call it, so a workload
+/// can drop the caller's supplementary groups inside.
+///
+/// Root inside keeps what a container's root has, so its other users can be
+/// used: Docker's default capabilities, never `CAP_SYS_ADMIN` or
+/// `CAP_NET_ADMIN`, each only in the workload's own user namespace. Without
+/// a range it keeps none.
+///
+/// Files a workload's other users make are owned by those host ids, which
+/// the caller cannot remove; [`process::remove_mapped_tree`] can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdRange {
+    pub uid_start: u32,
+    pub gid_start: u32,
+    pub count: u32,
+}
+
+impl IdRange {
+    /// The range `/etc/subuid` and `/etc/subgid` give the calling user (the
+    /// smaller of the two counts), if both name one. Linux only.
+    #[cfg(target_os = "linux")]
+    pub fn of_current_user() -> Option<Self> {
+        use process::linux::ids::{subordinate_range, user_name};
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let name = user_name(uid);
+        let read = |path| std::fs::read_to_string(path).ok();
+        let (uid_start, uids) = subordinate_range(&read("/etc/subuid")?, name.as_deref(), uid)?;
+        let (gid_start, gids) = subordinate_range(&read("/etc/subgid")?, name.as_deref(), uid)?;
+        Some(Self {
+            uid_start,
+            gid_start,
+            count: uids.min(gids),
+        })
+    }
 }
 
 /// Told about the cgroup a workload runs in.
@@ -601,6 +652,7 @@ impl SandboxSpec {
             syscall_shield: None,
             denied_syscalls: Vec::new(),
             run_as: None,
+            id_range: None,
             cgroup_watch: None,
         }
     }

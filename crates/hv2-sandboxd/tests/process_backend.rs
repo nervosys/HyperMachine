@@ -420,6 +420,82 @@ async fn a_process_sandbox_over_its_memory_loses_its_largest_process_and_lives_o
     assert_eq!(del.status(), 204);
 }
 
+/// A process sandbox has the users `/etc/subuid` gives the daemon's beyond
+/// root: root inside gives one a home, that user writes in it, and deleting
+/// the sandbox removes what it wrote (which the daemon's own uid could not).
+/// Where no range is given, or with `HV2_EXPECT_IDS` unset and none found,
+/// a sandbox has root alone and says so; CI sets `HV2_EXPECT_IDS=1` for the
+/// unprivileged run, so it cannot pass by finding none.
+#[tokio::test]
+async fn a_process_sandbox_has_other_users_and_deleting_it_removes_their_files() {
+    let Some(agent) = agent_binary() else {
+        return;
+    };
+    let scratch = Scratch::new("ids");
+    let daemon = Daemon::start(&scratch, &agent).await;
+    let log = || std::fs::read_to_string(&daemon.log_path).unwrap_or_default();
+    let ranged = log().contains("users beyond root");
+    if std::env::var_os("HV2_EXPECT_IDS").is_some() {
+        assert!(ranged, "no users beyond root:\n{}", log());
+    }
+    assert!(
+        ranged || log().contains("a sandbox has one user"),
+        "{}",
+        log()
+    );
+
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{}/sandboxes", daemon.base_url))
+        .json(&json!({ "templateID": "base", "timeout": 120 }))
+        .send()
+        .await
+        .expect("create")
+        .json()
+        .await
+        .expect("create json");
+    let id = created["sandboxID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("create failed: {created}\n{}", log()))
+        .to_string();
+    let (code, out) = exec(
+        &client,
+        &daemon,
+        &id,
+        "mkdir -p /srv/u1000 && chown 1000:1000 /srv/u1000 && chmod 700 /srv/u1000 && \
+         setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'id -u > /srv/u1000/who' && \
+         cat /srv/u1000/who",
+    )
+    .await
+    .expect("running");
+    if ranged {
+        assert_eq!((code, out.as_str()), (0, "1000\n"), "{}", log());
+    } else {
+        // Root alone: uid 1000 is not mapped, and root has no capabilities.
+        assert_ne!(code, 0, "{out}");
+    }
+
+    let del = client
+        .delete(format!("{}/sandboxes/{id}", daemon.base_url))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(del.status(), 204);
+    let dir = scratch.process_dir.join("sandboxes").join(&id);
+    for _ in 0..50 {
+        if !dir.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        !dir.exists(),
+        "{} was left behind:\n{}",
+        dir.display(),
+        log()
+    );
+}
+
 /// A process sandbox held to `--process-disk-mb 8`. As root, by the kernel:
 /// its writes stop at the cap with ENOSPC and it keeps running. Otherwise,
 /// measured: no file grows past the cap, and the sandbox is paused once

@@ -114,6 +114,7 @@ use crate::{
 
 use super::driver;
 
+pub(crate) mod ids;
 mod relay;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) mod syscall_shield;
@@ -1959,6 +1960,16 @@ pub(super) fn run(
     let new_user_ns = clone_flags & libc::CLONE_NEWUSER != 0;
 
     let (inside_uid, inside_gid) = if own_ids { (uid, gid) } else { (0, 0) };
+    // The workload's other users, mapped by the parent once it has unshared.
+    let mapper = match spec.id_range {
+        Some(range) if new_user_ns && !own_ids => {
+            Some(ids::Mapper::new(range).map_err(|e| SandboxError::Spawn {
+                program: command.program.clone(),
+                source: e,
+            })?)
+        }
+        _ => None,
+    };
     let uid_map = format!("{inside_uid} {uid} 1\n").into_bytes();
     let gid_map = format!("{inside_gid} {gid} 1\n").into_bytes();
 
@@ -2049,6 +2060,7 @@ pub(super) fn run(
         new_net_ns,
         uid_map,
         gid_map,
+        id_handshake: mapper.as_ref().map(ids::Mapper::handshake),
         // With a root of its own the plan carries them instead.
         host_masks: if filesystem.is_none() {
             plan_masks(&spec.grants.denied, None, &[])?
@@ -2087,7 +2099,18 @@ pub(super) fn run(
         builder.pre_exec(move || confine(&confinement));
     }
 
-    let child = builder.spawn().map_err(|e| SandboxError::Spawn {
+    let mapping = mapper.map(ids::Mapper::start);
+    let spawned = builder.spawn();
+    if let Some(Err(why)) = mapping.map(ids::Mapping::finish) {
+        if let Ok(mut child) = spawned {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        return Err(SandboxError::Runtime(format!(
+            "the workload's other users could not be mapped: {why}"
+        )));
+    }
+    let child = spawned.map_err(|e| SandboxError::Spawn {
         program: command.program.clone(),
         source: e,
     })?;
@@ -2153,6 +2176,8 @@ struct Confinement {
     new_net_ns: bool,
     uid_map: Vec<u8>,
     gid_map: Vec<u8>,
+    /// With an [`crate::IdRange`]: the parent writes the maps, not the child.
+    id_handshake: Option<ids::Handshake>,
     /// Denied paths to cover on the host's filesystem, when the workload
     /// keeps it.
     host_masks: Vec<Mask>,
@@ -2216,7 +2241,10 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
 
     // 4. Map ourselves to root inside the new user namespace. Without this the
     //    process runs as the overflow uid and most things fail confusingly.
-    if plan.new_user_ns {
+    if let Some(handshake) = plan.id_handshake.as_ref() {
+        // A range only the parent may map (see `ids`).
+        handshake.await_maps()?;
+    } else if plan.new_user_ns {
         // setgroups must be denied before gid_map may be written.
         let _ = write_path(c"/proc/self/setgroups", b"deny");
         write_path(c"/proc/self/uid_map", plan.uid_map.as_slice())?;
@@ -2320,8 +2348,15 @@ fn confine(plan: &Confinement) -> std::io::Result<()> {
     //    Left in place they are the workload's, and with them it undoes those
     //    steps: `mount -o remount,rw,bind` on a read-only mount succeeded, and
     //    the write that followed reached the host's file.
+    //    With an id range, root keeps what a container's root has (see
+    //    `CONTAINER_CAPABILITIES`), so that its other users can be used.
     if plan.new_user_ns {
-        drop_capabilities()?;
+        let keep = if plan.id_handshake.is_some() {
+            CONTAINER_CAPABILITIES
+        } else {
+            0
+        };
+        drop_capabilities(keep)?;
     }
     if let Some(user) = plan.run_as.as_ref() {
         become_user(user)?;
@@ -2406,18 +2441,32 @@ const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
 /// in a way that matters: the mounts it inherits there are locked by the
 /// kernel, read-only ones read-only, because they came from a namespace that
 /// one does not own.
-fn drop_capabilities() -> std::io::Result<()> {
-    drop_bounding_and_ambient()?;
-    clear_capability_sets()
+fn drop_capabilities(keep: u64) -> std::io::Result<()> {
+    drop_bounding_and_ambient(keep)?;
+    set_capability_sets(keep)
 }
+
+/// What root keeps in a workload given an [`crate::IdRange`]: Docker's
+/// default set, which is what open-daytona's containers have, and nothing
+/// that administers: never `CAP_SYS_ADMIN` (with it a workload remounted a
+/// read-only bind writable; see step 8), `CAP_NET_ADMIN` or
+/// `CAP_DAC_READ_SEARCH`. Each holds only in the workload's own user
+/// namespace, over what is owned by ids mapped there. In order:
+/// `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETGID`, `SETUID`,
+/// `SETPCAP`, `NET_BIND_SERVICE`, `SYS_CHROOT`.
+pub(crate) const CONTAINER_CAPABILITIES: u64 =
+    1 << 0 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 10 | 1 << 18;
 
 /// Empty the bounding and ambient sets: no capability can be had again,
 /// whatever is executed. Needs `CAP_SETPCAP`, so it comes before anything
 /// that clears the effective set.
-fn drop_bounding_and_ambient() -> std::io::Result<()> {
+fn drop_bounding_and_ambient(keep: u64) -> std::io::Result<()> {
     // Capabilities are numbered from zero without gaps, and the kernel
     // answers EINVAL for the first number past its last one.
     for capability in 0..64 {
+        if keep & (1 << capability) != 0 {
+            continue;
+        }
         // SAFETY: prctl with this option takes no pointers.
         if unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) } != 0 {
             let error = std::io::Error::last_os_error();
@@ -2443,27 +2492,30 @@ fn drop_bounding_and_ambient() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Empty the effective, permitted and inheritable sets.
-fn clear_capability_sets() -> std::io::Result<()> {
+/// Set the effective and permitted sets to `keep` and empty the inheritable
+/// one. Kept in the permitted set, not only the bounding set: under
+/// `no_new_privs` an `exec` gives at most what was permitted before it.
+fn set_capability_sets(keep: u64) -> std::io::Result<()> {
     let header = CapHeader {
         version: CAPABILITY_VERSION_3,
         pid: 0,
     };
-    let empty = [
+    let (low, high) = (keep as u32, (keep >> 32) as u32);
+    let sets = [
         CapData {
-            effective: 0,
-            permitted: 0,
+            effective: low,
+            permitted: low,
             inheritable: 0,
         },
         CapData {
-            effective: 0,
-            permitted: 0,
+            effective: high,
+            permitted: high,
             inheritable: 0,
         },
     ];
     // SAFETY: both point at live values of the layout this version of the
     // call reads, and it writes to neither.
-    if unsafe { libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) } != 0 {
+    if unsafe { libc::syscall(libc::SYS_capset, &header, sets.as_ptr()) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
@@ -2506,7 +2558,7 @@ fn close_every_descriptor() {
 }
 
 fn become_user(user: &RunAsPlan) -> std::io::Result<()> {
-    drop_bounding_and_ambient()?;
+    drop_bounding_and_ambient(0)?;
     // SAFETY: `groups` is a live slice of its stated length.
     if unsafe { libc::setgroups(user.groups.len(), user.groups.as_ptr()) } != 0 {
         return Err(std::io::Error::last_os_error());
@@ -2519,7 +2571,7 @@ fn become_user(user: &RunAsPlan) -> std::io::Result<()> {
     if unsafe { libc::setresuid(user.uid, user.uid, user.uid) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    clear_capability_sets()
+    set_capability_sets(0)
 }
 
 /// A cgroup a watcher was told of: dropping it tells the watcher the

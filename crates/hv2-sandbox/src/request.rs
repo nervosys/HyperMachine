@@ -266,6 +266,7 @@ impl Request {
             syscall_shield: None,
             denied_syscalls: Vec::new(),
             run_as: None,
+            id_range: None,
             cgroup_watch: None,
         };
         (command, spec)

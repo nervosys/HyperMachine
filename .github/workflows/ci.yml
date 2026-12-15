@@ -208,6 +208,16 @@ jobs:
                       sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
                   fi
 
+            - name: Give the runner user subordinate ids (a sandbox's users beyond root)
+              run: |
+                  # What a sandbox maps for its users beyond root, written by
+                  # the setuid newuidmap and newgidmap, as rootless podman's.
+                  command -v newuidmap >/dev/null || sudo apt-get install -y uidmap
+                  me="$(id -un)"
+                  grep -q "^$me:" /etc/subuid || sudo usermod --add-subuids 100000-165535 "$me"
+                  grep -q "^$me:" /etc/subgid || sudo usermod --add-subgids 100000-165535 "$me"
+                  grep "^$me:" /etc/subuid /etc/subgid
+
             - name: Build before moving into the delegated cgroup
               run: cargo test -p hv2-sandbox --no-run && cargo build -p hv2-sandbox --example what_this_host_enforces
 
@@ -276,13 +286,15 @@ jobs:
                   for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
                   systemd-run --user --scope --quiet --collect -p Delegate=yes -- cat /proc/self/cgroup
                   export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
+                  # Given subordinate ids above, every sandbox must have them.
+                  export HV2_EXPECT_IDS=1
                   cargo test -p hv2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' sandboxd.log; then
                       echo "::error::the process-backend test skipped on a host that grants user namespaces"
                       exit 1
                   fi
-                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 5
+                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 6
 
             - name: hv2-sandboxd --backend process as root (a disk cap the kernel holds)
               shell: bash

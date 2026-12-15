@@ -363,7 +363,7 @@ fn doorman(listener: RawFd, host: RawFd) -> ! {
     close_all_but(listener, host);
     // The capabilities were for the namespace's setup. Nothing here needs
     // one, and the result is not checked because nothing here would use one.
-    let _ = super::drop_capabilities();
+    let _ = super::drop_capabilities(0);
     loop {
         let mut waiting = [
             libc::pollfd {
