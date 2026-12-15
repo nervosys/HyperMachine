@@ -5380,7 +5380,9 @@ impl HyperMachineOntology {
                     kernel code a host user does not (the mount API, `unshare`, `setns`, \
                     io_uring, `bpf`, `perf_event_open`, key rings, `userfaultfd`, file \
                     handles) with EPERM and kills 32-bit calls. Everything else reaches the \
-                    host kernel: the workload holds no capabilities, but `clone` can still \
+                    host kernel: the workload holds no capabilities (with users beyond root, \
+                    from `/etc/subuid`, root inside keeps Docker's default set in its own \
+                    user namespace, never SYS_ADMIN or NET_ADMIN), but `clone` can still \
                     make a user and network namespace it administers (netlink, nftables). \
                     The backend caps CPU (at the sandbox's cores) and memory only in a \
                     delegated cgroup, which it asks systemd for when it has none (on a host \
@@ -5392,7 +5394,7 @@ impl HyperMachineOntology {
                     `--process-disk-mb` (run as root, each sandbox writes to an ext4 image of \
                     the cap and gets ENOSPC past it; run unprivileged, a sandbox's changes are \
                     measured every 5 seconds and one over the cap is paused, so a fast writer \
-                    overshoots between checks, though no file may grow past the cap), and runs every sandbox as the daemon's own host uid. Network is \
+                    overshoots between checks, though no file may grow past the cap), and runs every sandbox's root as the daemon's own host uid and its other users (if any) as the same `/etc/subuid` range in every sandbox. Network is \
                     loopback only. Memory snapshots, fork, standby, checkpoints, 9P volumes \
                     and block disks are refused."
                     .to_string(),
