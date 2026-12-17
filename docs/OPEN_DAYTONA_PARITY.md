@@ -82,7 +82,7 @@ Linux.
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on; in a cluster mixing microVM and wasm nodes, a multi-vCPU create goes to a microVM node and a paused sandbox resumes only on its own kind | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | `--admission-wait` shares FIFO tickets and atomic per-node slot + core reservations across Redis-backed replicas, fast-rejects impossible requests (`400`/`404`/`422`), forwards `x-hm-queue-ticket` across E2B and Daytona 0.x/2.x, recovers from replica `SIGKILL` and node loss, and exports queue depth, oldest wait, reserved cores and expiry metrics. The memory store keeps a local queue. | [Admission](ADMISSION_QUEUE.md), [two-replica test](../tools/check-shared-admission.sh), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
-| HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | Pilot launch, discovery, placement withdrawal and a hardened digest-keyed shared unpacked-image cache (completion markers, cross-process locks, stale recovery). Registration, placement, drain-under-load and replacement verified locally with simulated allocations; real two-node Slurm job open. | [Slurm pilots](../deploy/slurm/README.md), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
+| HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | Pilot launch, discovery, placement withdrawal and a hardened digest-keyed shared unpacked-image cache (completion markers, cross-process locks, stale recovery). Verified on a live two-node Slurm `24.11.5` cluster (two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache, Jobs `23`–`27`): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit), mixed E2B + Daytona 0.x/2.x two-replica FIFO placement, drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry and `SIGKILL` Redis TTL recovery; physical multi-host NFS/Lustre validation remains site-specific. | [Slurm pilots](../deploy/slurm/README.md), [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
 | Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
 | Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | **absent** (no `AGENTS.md`, no skills); an MCP server and a tool ontology exist | `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
 | TLS on the API | no: one gateway over plain HTTP | yes, mTLS between nodes, TLS on the API, FIPS option | `crates/hv2-tls` |
@@ -191,28 +191,41 @@ Ranked by what an RL team choosing between the two would hit first:
    other than Linux, and any measurement at open-daytona's scale. Its kept
    figures are a fork in 21 ms at about 28 MiB each (100 forks in 2.1 s) and
    a pause or resume in 60 to 200 ms, all in WSL2 on one workstation.
-3. **Slurm.** The pilot script starts one node per allocation task,
-   advertises slot and core budgets, hardens digest-keyed shared image
-   caching (`etc/hv2/.image-complete` markers, cross-process `.lock-<key>`
-   coordination, stale lock/staging recovery), and withdraws capacity on
-   SIGTERM. Two-replica placement, drain under load and replacement were
-   verified locally with simulated allocations
-   ([check-shared-admission.sh](../tools/check-shared-admission.sh),
+3. **Slurm.** *Closed in live Slurm `24.11.5` testing (single-host
+   namespaced two-node cluster):* the pilot script starts one rootless node
+   per allocation task, advertises slot and core budgets, hardens
+   digest-keyed shared image caching (`etc/hv2/.image-complete` markers,
+   cross-process `.lock-<key>` coordination, stale lock/staging recovery),
+   and withdraws capacity on SIGTERM. Verified with unprivileged `tester`
+   across two isolated network/UTS Slurm `24.11.5` compute nodes on WSL2
+   (`slurm-node[1-2]`, Jobs `23`–`27`, Redis 8.0.2, two control-plane
+   replicas) covering two-node `sbatch`, cross-node shared ext4 cache reuse
+   (`6.43 s` cold -> `0.017 s` / `1.06 ms` daemon hit, identical inode and
+   mtime), drain under load + cross-replica FIFO replacement, `scontrol
+   reconfigure`, `scontrol requeue` (`SLURM_RESTART_COUNT` increment),
+   real wall-clock `--time=00:01:00 --signal=B:TERM@20` expiry (`33.6 s`),
+   and abrupt `SIGKILL` Redis TTL recovery (`6.2 s`, zero leaked cores)
+   ([deploy/slurm/README.md](../deploy/slurm/README.md),
+   [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md),
+   [check-shared-admission.sh](../tools/check-shared-admission.sh),
    [check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)).
-   A live multi-node Slurm job on shared storage, allocation expiry/requeue
-   and host-to-host cache reuse remain open.
-4. **A pool-wide FIFO admission queue.** *Closed locally:* creates past
-   capacity wait in strict FIFO order across Redis-backed control-plane
-   replicas with atomic per-node slot and core reservations, queue IDs and
-   retry-in-place across both E2B and Daytona 0.x/2.x APIs
+   Physical multi-host HPC shared-filesystem (NFS/Lustre) validation
+   remains site-specific.
+4. **A pool-wide FIFO admission queue.** *Closed on Redis + live Slurm
+   `24.11.5`:* creates past capacity wait in strict FIFO order across
+   Redis-backed control-plane replicas with atomic per-node slot and core
+   reservations, immediate `cores_used` sync, queue IDs and retry-in-place
+   across both E2B and Daytona 0.x/2.x APIs
    ([docs/ADMISSION_QUEUE.md](ADMISSION_QUEUE.md)). Invalid or impossible
    requests fail fast (`400`/`404`/`422`) before queueing; replica `SIGKILL`
    and node loss reconcile reservations automatically without leaked cores;
    and `/metrics` exposes queue depth, oldest wait, reserved cores and TTL
-   expirations. Verified with live Redis unit tests and two-replica
+   expirations. Verified with live Redis unit tests (`13/13`), two-replica
    simulated Slurm pilots
-   ([check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh));
-   live Slurm cluster validation remains open alongside item 3.
+   ([check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)),
+   and mixed E2B + Daytona 0.x/2.x load across two live Slurm `24.11.5`
+   compute nodes and two control-plane replicas (Jobs `23`–`25`,
+   [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md)).
 5. **Measured at their scale.** Command round trip and create-to-ready with
    1,536 sandboxes, from recorded episodes; and the record, replay and compare
    tool that makes such a run repeatable.

@@ -1382,9 +1382,7 @@ struct NodeMetrics {
 }
 
 impl AppState {
-    pub(crate) fn running(&self) -> u32 {
-        let guard = self.sandboxes.lock();
-        let count = u32::try_from(guard.len()).unwrap_or(u32::MAX);
+    fn sync_cores_used_locked(&self, guard: &HashMap<String, LiveSandbox>) {
         if let Some(node) = &self.node {
             let cores_used = match &self.core_slots {
                 Some((budget, sem)) => {
@@ -1396,6 +1394,17 @@ impl AppState {
             };
             node.set_cores_used(cores_used);
         }
+    }
+
+    pub(crate) fn sync_cores_used(&self) {
+        let guard = self.sandboxes.lock();
+        self.sync_cores_used_locked(&guard);
+    }
+
+    pub(crate) fn running(&self) -> u32 {
+        let guard = self.sandboxes.lock();
+        let count = u32::try_from(guard.len()).unwrap_or(u32::MAX);
+        self.sync_cores_used_locked(&guard);
         count
     }
 
@@ -3204,6 +3213,7 @@ async fn register(
             },
         );
         running.startup_cleanup.disarm();
+        state.sync_cores_used_locked(&sandboxes);
         u32::try_from(sandboxes.len()).unwrap_or(u32::MAX)
     };
     // Recorded before answering, so a control plane that routes the next
@@ -3498,6 +3508,7 @@ async fn reconcile_pending_registrations(state: std::sync::Weak<AppState>, inter
 /// record, or in this node's own when it has no cluster -- and send it to
 /// the webhooks that want it.
 async fn record_event(state: &AppState, record: &SandboxRecord, kind: &str, running: u32) {
+    state.sync_cores_used();
     let event = match &state.node {
         Some(node) => {
             let recorded = if kind == "sandbox-created" {
@@ -3537,6 +3548,7 @@ async fn ended(
     daytona::sandbox_ended(sandbox_id);
     history::forget(sandbox_id);
     reboot::forget(sandbox_id);
+    state.sync_cores_used();
     let event = match &state.node {
         Some(node) => match node.ended(sandbox_id, record, kind, running).await {
             Ok(Some(event)) => event,
@@ -4563,6 +4575,8 @@ async fn pause_sandbox(
     state.metrics.pauses.inc();
     telemetry::log(state, sandbox_id, "info", "sandbox paused");
     state.metrics.pause_latency.observe(started.elapsed());
+    // Release capacity & CPU-budget permits before publishing the paused load.
+    drop(live._slot);
     record_event(state, &record, "sandbox-paused", state.running()).await;
     Ok(())
 }
@@ -8189,7 +8203,10 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
     if let Some(proc_cfg) = &state.process {
         process_backend::cleanup_sandbox(proc_cfg, sandbox_id);
     }
-    ended(state, sandbox_id, Some(&live.record), kind, running).await;
+    // Release capacity & CPU-budget permits before publishing the updated load.
+    let record = live.record;
+    drop(live._slot);
+    ended(state, sandbox_id, Some(&record), kind, running).await;
     true
 }
 

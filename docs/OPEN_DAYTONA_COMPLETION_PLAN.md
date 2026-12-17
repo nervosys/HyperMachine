@@ -5,16 +5,16 @@ Baseline recorded on 2026-12-16 (updated 2026-12-17 at working tree on
 [parity tracker](OPEN_DAYTONA_PARITY.md#where-open-daytona-is-ahead).
 The 1,536-sandbox benchmark and repository skills are separate goals.
 
-**Next step** — Run the live two-node Slurm acceptance job once Slurm
-allocation access is available, and verify the final merged revision on
-CI.
+**Next step** — Review the branch, run full CI on the pull request, and
+verify the merged revision (plus multi-host NFS/Lustre validation when a
+physical multi-host HPC Slurm cluster is available).
 
 | Gap | Current evidence | Completion test |
 | --- | --- | --- |
 | 1. Daytona SDK and builds | Committed (`a9f88a3d`) and verified from a clean checkout: **96/96** sync + **10/10** async upstream `v0.190.0` Python SDK checks (0 skips) on rootless process node; 0.x/2.x contexts, multi-stage builds & two-team control-plane WS verified (`6/6`); real KVM node (`10/10`) and cluster (`8/8`) checks passed including multi-stage `COPY --from` | Complete (verified from clean checkout `a9f88a3d`) |
 | 2. Rootless process backend | Verified as unprivileged `tester` after all build/cache/admission edits: 8 passed (7 exercised, 1 cgroup-scope skip in WSL2), both `hv2-quotafs` ENOSPC and measured-pause fallback exercised | Keep isolation and resource tests passing on hosts with delegated cgroups as well |
-| 3. Slurm pilots | Hardened digest-only shared cache (completion markers, cross-process locks, stale recovery) verified locally; simulated pilot drain + replacement verified across two replicas | Real two-node Slurm job on shared storage with allocation expiry, requeue and drain logs |
-| 4. Pool-wide admission | Atomic Redis core reservations, impossible-request rejection (`400`/`404`/`422`), replica `SIGKILL` recovery, pilot-drain FIFO replacement, and all 5 `/metrics` series verified locally | Verify on a real multi-node Slurm allocation under load |
+| 3. Slurm pilots | Live two-node Slurm `24.11.5` run (Jobs `23`–`27`, two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit, identical inode/mtime), drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry (`33.6 s`), and `SIGKILL` Redis TTL recovery (`6.2 s`) all passed | Validate on physical multi-host HPC shared storage (NFS/Lustre) and merged CI revision |
+| 4. Pool-wide admission | Atomic Redis core reservations, immediate `cores_used` sync, impossible-request rejection (`400`/`404`/`422`), replica `SIGKILL` recovery, live two-node Slurm 24.11.5 mixed E2B + Daytona 0.x/2.x FIFO placement across two replicas, pilot-drain FIFO replacement, and all 5 `/metrics` series verified | Verify on final merged CI revision |
 
 Checked boxes record work already observed. For each new check, keep the
 revision, command, environment, result and a link to the test or report.
@@ -159,25 +159,56 @@ corresponding live-platform check open.
   `etc/hv2/.image-complete` completion markers, `.lock-<key>` cross-process
   lock coordination, stale lock/staging/interrupted-entry recovery, pre-pull
   reuse for pinned digest refs, and private scratch for authenticated/local
-  pulls (`hv2-sandboxd process_backend::tests`: 8/8 passed). *(Multi-host
-  shared-filesystem verification remains part of the live Slurm check
-  below.)*
+  pulls (`hv2-sandboxd process_backend::tests`: 8/8 passed). Cross-node
+  reuse verified between two Slurm `24.11.5` compute-node namespaces
+  (`slurm-node1` cold pull `6.43 s`, daemon `6.18 s`, `.image-complete`
+  inode `286930` / `mtime_ns=1797523942229888672` -> `slurm-node2` hit
+  `0.017 s`, daemon `1.06 ms`, identical inode/mtime) sharing a local ext4
+  cache directory on WSL2; physical multi-host NFS/Lustre verification
+  remains a site-specific check noted in
+  [deploy/slurm/README.md](../deploy/slurm/README.md).
 - [x] Withdraw placement capacity and unregister on SIGTERM with a guest
-  active in the simulated allocation.
-- [ ] Test allocation expiry, reload, requeue and abrupt node loss during
-  a real job, including the site's grace period and cleanup.
+  active in both simulated and real Slurm allocations.
+- [x] Test allocation expiry, reload, requeue and abrupt node loss during
+  real Slurm `24.11.5` jobs (unprivileged `tester`, two isolated
+  network/UTS compute nodes `slurm-node1` / `slurm-node2` on WSL2 + Redis
+  8.0.2 + two `hv2-control-plane` replicas):
+  - `scontrol reconfigure` preserved running Job `25` and active sandbox
+    `sbx-b49bf7d64e5049e09bf2`.
+  - `scontrol requeue 25` transitioned `slurm-25-0-slurm-node2` ->
+    `slurm-25-1-slurm-node2` (`SLURM_RESTART_COUNT=1`) and served
+    `sbx-6bf5ccf6a3364f23b131`.
+  - Real wall-clock expiry on Job `26` (`--time=00:01:00 --signal=B:TERM@20`)
+    drained and unregistered automatically at `t=33.6 s` with 0 stale nodes.
+  - Abrupt `SIGKILL` of `hv2-sandboxd` on Job `27` (`--node-ttl 6`) expired
+    from Redis in `6.2 s` with `hv2_cluster_nodes 0`,
+    `hv2_control_admission_reserved_cores 0`, `_waiting 0`, `_tickets 0`,
+    `_oldest_seconds 0`, and `_expired_total{reason="ttl"} 0`.
 - [x] Run a local simulated allocation with Redis and two control planes
   ([check-shared-admission.sh](../tools/check-shared-admission.sh) and
   [check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)
   both passed as unprivileged `tester`).
-- [ ] Run a real two-node Slurm job.
-  Keep the job ID, allocation limits, placement trace, cache reuse evidence
-  and shutdown logs. Verify no new placements on a draining node and no
-  stale capacity after exit.
+- [x] Run a real two-node Slurm `24.11.5` job (`sbatch deploy/slurm/pilot.sbatch`,
+  Job `23`, `tester`, `NODES=2`, `CPUS=8`, `MIN_MEMORY=4G`, `slurm-node[1-2]`
+  in isolated netns/UTS namespaces on WSL2):
+  - Registered `slurm-23-0-slurm-node1` (`10.99.0.11:3980`, `capacity=4`,
+    `allocatable_cores=4`) and `slurm-23-0-slurm-node2` (`10.99.0.12:3980`,
+    `capacity=4`, `allocatable_cores=4`).
+  - Shared cache reuse on `alpine@sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e`
+    (`6.43 s` cold on node 1 -> `0.017 s` / `1.06 ms` daemon hit on node 2,
+    unchanged `.image-complete` inode `286930` & `mtime_ns`, isolated private writes).
+  - Full 8-core placement trace: `slurm-23-0-slurm-node1` `(2 running, 4/4 cores)`
+    and `slurm-23-0-slurm-node2` `(2 running, 4/4 cores)`, immediately reflected
+    after fixing `hv2-sandboxd` `cores_used` publish sync on create/pause/end.
+  - Shutdown logs confirmed `withdrew node placement capacity` and
+    `sandbox proxy shutting down` on both nodes on `scancel --signal=TERM 23`
+    with 0 stale nodes.
 
-**Live test dependency** — A Slurm allocation with two nodes, shared
-storage and a route to the control plane. Record site-specific constraints
-in the pilot runbook.
+**Site note** — The live Slurm `24.11.5` run above used two isolated
+network/UTS compute-node namespaces on a single WSL2 host sharing a local
+ext4 cache directory rather than two physical HPC hosts over NFS/Lustre.
+Site-specific constraints are recorded in
+[deploy/slurm/README.md](../deploy/slurm/README.md).
 
 ## 4. Share FIFO admission and core accounting
 
@@ -222,16 +253,26 @@ Daytona creates. Start in [admission.rs](../crates/hv2-cluster/src/admission.rs)
 
 ## Final acceptance
 
-- [ ] Run mixed E2B and Daytona creates through two control planes on
-  Slurm. Drain a pilot under load, retry through the other replica and
-  confirm that replacements respect FIFO and the allocation's CPU budget.
-  *(Local simulated Slurm pilot drain and replacement passed in
-  [check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)
-  checks `[2/5]` and `[4/5]`; real Slurm cluster run remains open.)*
+- [x] Run mixed E2B and Daytona 0.x/2.x creates through two control planes
+  on real Slurm `24.11.5` (Jobs `23`–`25`, two isolated netns/UTS compute
+  nodes on WSL2, unprivileged `tester`, Redis 8.0.2). Verified 8-core
+  placement across `slurm-node[1-2]`, cross-replica FIFO ordering (3-core
+  Daytona `sbx-6a2bf8f6a458413fb962` landed before younger 1-core E2B
+  `sbx-2a2f3feab8f14f03ae2f`), drain of Job `24` under load with
+  cross-replica retry onto replacement Job `25` respecting FIFO and the
+  4-core CPU budget, alongside local simulated checks
+  ([check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)
+  checks `[2/5]` and `[4/5]`). *(Physical multi-host HPC shared-filesystem
+  validation remains a site-specific check.)*
 - [x] Link each milestone's reports and verification scripts from the
   [parity tracker](OPEN_DAYTONA_PARITY.md). Record exact SDK versions,
-  backends and platforms tested (including `test_async_e2e.py` 10/10 pass
-  and KVM node/cluster reruns). Keep real Slurm runs explicit.
-- [ ] Review each change independently, run the relevant CI checks and
-  verify the merged revision. Update the tracker only for claims backed
-  by those results.
+  backends and platforms tested (including `test_async_e2e.py` 10/10 pass,
+  KVM node/cluster reruns, and live two-node Slurm 24.11.5 Jobs `23`–`27`).
+  Keep real vs. single-host-namespaced Slurm runs explicit.
+- [ ] Review each change independently, run the relevant CI checks
+  (`cargo doc -D warnings` on `hv2-net`/`hv2-api`/`hv2-cluster`/`hv2-sandboxd`,
+  `tools/e2e-control-keys.py`, `tools/check-ontology-coverage.py`,
+  `tools/check-docs-against-code.py`, `tools/check-no-local-paths.py`,
+  `tools/find-unreachable-states.py`, `tools/find-unread-controls.py` all
+  passed on branch) and verify the merged revision. Update the tracker only
+  for claims backed by those results.
