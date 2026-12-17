@@ -5,14 +5,13 @@ Baseline recorded on 2026-12-16 (updated 2026-12-17 at working tree on
 [parity tracker](OPEN_DAYTONA_PARITY.md#where-open-daytona-is-ahead).
 The 1,536-sandbox benchmark and repository skills are separate goals.
 
-**Next step** — Commit the verified Gap 1–4 changes cleanly (leaving
-unrelated files out), repeat the pinned SDK run from a clean checkout, and
-run the live two-node Slurm acceptance job once Slurm allocation access is
-available.
+**Next step** — Run the live two-node Slurm acceptance job once Slurm
+allocation access is available, and verify the final merged revision on
+CI.
 
 | Gap | Current evidence | Completion test |
 | --- | --- | --- |
-| 1. Daytona SDK and builds | **96/96** sync + **10/10** async upstream `v0.190.0` Python SDK checks (0 skips) on rootless process node; 0.x/2.x contexts, multi-stage builds & two-team control-plane WS verified (`6/6`); real KVM node (`10/10`) and cluster (`8/8`) checks passed including multi-stage `COPY --from` | Clean-checkout repeat from committed revision |
+| 1. Daytona SDK and builds | Committed (`a9f88a3d`) and verified from a clean checkout: **96/96** sync + **10/10** async upstream `v0.190.0` Python SDK checks (0 skips) on rootless process node; 0.x/2.x contexts, multi-stage builds & two-team control-plane WS verified (`6/6`); real KVM node (`10/10`) and cluster (`8/8`) checks passed including multi-stage `COPY --from` | Complete (verified from clean checkout `a9f88a3d`) |
 | 2. Rootless process backend | Verified as unprivileged `tester` after all build/cache/admission edits: 8 passed (7 exercised, 1 cgroup-scope skip in WSL2), both `hv2-quotafs` ENOSPC and measured-pause fallback exercised | Keep isolation and resource tests passing on hosts with delegated cgroups as well |
 | 3. Slurm pilots | Hardened digest-only shared cache (completion markers, cross-process locks, stale recovery) verified locally; simulated pilot drain + replacement verified across two replicas | Real two-node Slurm job on shared storage with allocation expiry, requeue and drain logs |
 | 4. Pool-wide admission | Atomic Redis core reservations, impossible-request rejection (`400`/`404`/`422`), replica `SIGKILL` recovery, pilot-drain FIFO replacement, and all 5 `/metrics` series verified locally | Verify on a real multi-node Slurm allocation under load |
@@ -40,19 +39,22 @@ corresponding live-platform check open.
   (484/484 routes, 0 missing), `tools/check-docs-against-code.py` (0
   missing), `tools/check-no-local-paths.py`, `cargo fmt --check`, and Linux
   `cargo clippy --all-targets -- -D warnings`.
-- [ ] Review and commit the SDK handlers, guest helpers, ontology, tests
-  and docs together. Keep unrelated working-tree changes out of the commit.
-- [ ] Pin the upstream test source revision alongside the SDK version.
-  Repeat the run from a clean checkout and retain the pytest report.
-  *(Pinned `daytonaio/daytona` tag `v0.190.0` commit
+- [x] Review and commit the SDK handlers, guest helpers, ontology, tests
+  and docs together as `a9f88a3d` on `process-quotafs-wire`, keeping
+  unrelated working-tree changes (`crates/hv2-core/tests/virtio_queue_random.rs`)
+  out of the commit.
+- [x] Pin the upstream test source revision alongside the SDK version
+  (`daytonaio/daytona` tag `v0.190.0`, commit
   `01c502bb1f1ff8f2885d0cd490e043736083dca8`, `daytona==0.190.0`,
-  `pytest==9.2.0`, `test_e2e.py` SHA-256
+  `pytest==9.2.0`; `test_e2e.py` SHA-256
   `80183571a9d3e865da9f72fe7507bad3db73ad8ea03dbbb96b743342e5db9fb2`,
   `test_async_e2e.py` SHA-256
   `cf1892b1f91f4cb61d3807d69b8e956ce915ce1ebe6849fa4772dba3f2d3828f`,
   `conftest.py` SHA-256
-  `988d87e58e84419467a804ff9d1d5da39506c7fcdada80b5dfe15dc7721a30ce`; clean-checkout
-  repeat pending commit.)*
+  `988d87e58e84419467a804ff9d1d5da39506c7fcdada80b5dfe15dc7721a30ce`).
+  Repeated from a clean checkout of `a9f88a3d` as unprivileged `test`
+  with `uidmap` installed: **96/96** sync (274.63 s) + **10/10** async
+  (4.40 s), 0 failed, 0 skipped, with pytest reports retained.
 - [x] Exercise interpreter and PTY WebSockets through the control plane
   with two teams. Check reconnect, timeout (close code `4008`), cross-team
   denial (`404`), cleanup on sandbox deletion and the documented

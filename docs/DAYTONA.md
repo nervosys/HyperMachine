@@ -250,8 +250,11 @@ WebSockets (reconnect, timeout, cross-team denial, process-pause behavior
 and delete cleanup) are verified end-to-end by
 [Context and multi-stage check](../tools/check-daytona-contexts-and-multistage.sh).
 
-Use a non-root account with user namespaces, ports 3980 and 3981 free,
-and Git, curl, Python and the `python` command available under `/usr`.
+Use a non-root account with user namespaces, `newuidmap`/`newgidmap`
+(`uidmap` package) with `/etc/subuid` and `/etc/subgid` ranges (needed so
+`apt-get` inside declarative image builds can drop to `_apt`), ports 3980
+and 3981 free, and Git, curl, Python and the `python` command available
+under `/usr`.
 Activate a virtual environment and point `TESTS` at the upstream Python
 SDK test directory containing `test_e2e.py` and `conftest.py`.
 
