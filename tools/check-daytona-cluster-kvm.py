@@ -293,10 +293,27 @@ def main():
                 # The template is green's: red, which may not build, gets no use of it.
                 status, value = request("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}})
                 assert status == 403, (status, value)
+                # Multi-stage Dockerfile through the control plane (COPY --from).
+                ms_df = (
+                    "FROM base AS builder\n"
+                    "RUN echo stage-out > /tmp/out.txt && echo secret > /tmp/builder-only.txt\n"
+                    "FROM base\n"
+                    "COPY --from=builder /tmp/out.txt /srv/stage.txt\n"
+                )
+                ms = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": ms_df}},
+                        key="green", timeout=900)
+                assert ms["state"] == "started", ms
+                ms_tb = f"{ms['toolboxProxyUrl']}/{ms['id']}"
+                ms_r = ok("POST", f"{ms_tb}/process/execute",
+                          {"command": "cat /srv/stage.txt; test ! -e /tmp/builder-only.txt && echo clean"},
+                          key="green")
+                assert ms_r["exitCode"] == 0 and ms_r["result"].split() == ["stage-out", "clean"], ms_r
+                ok("DELETE", f"/api/sandbox/{ms['id']}", key="green")
+                # Missing context for local COPY is refused at once with 400.
                 status, value = request("POST", "/api/sandbox",
                                         {"buildInfo": {"dockerfileContent": "FROM base\nCOPY . /app\n"}},
                                         key="green")
-                assert status == 501, (status, value)
+                assert status == 400, (status, value)
                 ok("DELETE", f"/api/sandbox/{one['id']}", key="green")
                 ok("DELETE", f"/api/v2/sandboxes/{two['id']}", key="green")
                 return {"first_create_seconds": round(first, 1)}

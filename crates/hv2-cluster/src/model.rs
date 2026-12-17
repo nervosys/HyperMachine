@@ -77,6 +77,12 @@ pub struct NodeInfo {
     /// (`unkernel.wasm`, 1 vCPU, `.iusnap` snapshots) rather than microVMs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub wasm: bool,
+    /// Allocatable CPU core budget on this node (`HV2_NODE_CPU_BUDGET`), when bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocatable_cores: Option<u32>,
+    /// CPU cores currently committed to running sandboxes on this node.
+    #[serde(default)]
+    pub cores_used: u32,
 }
 
 impl NodeInfo {
@@ -112,6 +118,41 @@ impl NodeInfo {
     #[must_use]
     pub fn has_room(&self) -> bool {
         self.running < self.capacity
+    }
+
+    /// Remaining sandbox slots on this node.
+    #[must_use]
+    pub fn free_slots(&self) -> u32 {
+        self.capacity.saturating_sub(self.running)
+    }
+
+    /// Remaining allocatable CPU cores on this node, when bounded.
+    #[must_use]
+    pub fn free_cores(&self) -> Option<u32> {
+        self.allocatable_cores
+            .map(|budget| budget.saturating_sub(self.cores_used))
+    }
+
+    /// Whether this node has both a free sandbox slot and enough free cores
+    /// for a request needing `cpus` cores.
+    #[must_use]
+    pub fn has_room_for(&self, cpus: u32) -> bool {
+        self.has_room()
+            && (!self.wasm || cpus <= 1)
+            && self
+                .allocatable_cores
+                .is_none_or(|budget| self.cores_used.saturating_add(cpus) <= budget)
+    }
+
+    /// Maximum single-sandbox CPU request this node can ever accept (when not
+    /// draining), or `None` if unbounded beyond the node's own host CPU count.
+    #[must_use]
+    pub fn max_request_cores(&self) -> Option<u32> {
+        if self.wasm {
+            Some(1)
+        } else {
+            self.allocatable_cores
+        }
     }
 }
 
@@ -572,6 +613,8 @@ mod tests {
             templates: vec!["base".into()],
             template_metadata: BTreeMap::new(),
             wasm: false,
+            allocatable_cores: None,
+            cores_used: 0,
         };
         let encoded_node = serde_json::to_value(&node).unwrap();
         assert!(encoded_node.get("wasm").is_none());

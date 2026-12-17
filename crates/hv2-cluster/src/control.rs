@@ -87,6 +87,10 @@ pub struct ControlPlane {
     /// The line creates wait in when no node has room; none, and such a
     /// create is refused at once.
     admission: parking_lot::RwLock<Option<Arc<crate::admission::AdmissionQueue>>>,
+    /// Team-scoped Daytona build context uploads (0.x `push-access` + 2.x `/api/v2/contexts`).
+    daytona_contexts: crate::daytona_contexts::ContextStore,
+    /// Team-scoped Daytona 2.x registered images (`POST /api/v2/images`).
+    daytona_images: parking_lot::Mutex<BTreeMap<(String, String), daytona_api::BuiltImage>>,
     metrics: ControlMetrics,
 }
 
@@ -253,6 +257,8 @@ impl ControlPlane {
             sso: parking_lot::RwLock::new(None),
             team_telemetry: Arc::default(),
             admission: parking_lot::RwLock::new(None),
+            daytona_contexts: crate::daytona_contexts::ContextStore::new(),
+            daytona_images: parking_lot::Mutex::new(BTreeMap::new()),
             metrics: ControlMetrics::default(),
         })
     }
@@ -611,6 +617,9 @@ pub fn router(control: Arc<ControlPlane>) -> Router {
         .route("/volumecontent/{id}/file", any(to_volume_node))
         .route("/volumecontent/{id}/dir", any(to_volume_node))
         .route("/volumecontent/{id}/path", any(to_volume_node))
+        // Daytona 0.x S3-compatible build context uploads: authenticated by
+        // short-lived `x-amz-security-token` grants issued by `push-access`.
+        .merge(daytona_api::public_router())
         .merge(e2b)
         .fallback(|uri: axum::http::Uri| async move {
             api_error(StatusCode::NOT_FOUND, format!("no route {uri}"))
@@ -1910,16 +1919,6 @@ fn rewrite_descriptor(control: &ControlPlane, descriptor: &mut Value, node: &str
     }
 }
 
-async fn create(
-    control: &ControlPlane,
-    path: &str,
-    body: Bytes,
-    principal: Option<&crate::ownership::OwnerId>,
-    team: Option<&crate::ownership::TeamId>,
-) -> Response {
-    create_with_ticket(control, path, body, principal, team, None).await
-}
-
 async fn create_with_ticket(
     control: &ControlPlane,
     path: &str,
@@ -1931,7 +1930,7 @@ async fn create_with_ticket(
     let started = Instant::now();
     let queue = control.admission.read().clone();
     let response = match queue {
-        None => create_inner(control, path, body, principal, team).await,
+        None => create_inner(control, path, body, principal, team, None).await,
         Some(queue) => {
             admitted(
                 control,
@@ -1958,6 +1957,168 @@ async fn create_with_ticket(
     response
 }
 
+/// Maximum single-sandbox CPU request accepted by admission.
+const MAX_REQUEST_CPUS: u32 = 64;
+
+/// Extract and validate `cpuCount` against the template default and live
+/// offering nodes, rejecting malformed or impossible requests before queueing.
+#[allow(clippy::result_large_err)]
+fn resolve_create_cpus(
+    parsed_body: Option<&Value>,
+    offering_nodes: &[crate::model::NodeInfo],
+    template: &str,
+) -> Result<u32, Response> {
+    let default_cpus = offering_nodes
+        .iter()
+        .filter_map(|n| n.template_metadata.get(template).map(|m| m.cpu_count))
+        .min()
+        .unwrap_or(1)
+        .max(1);
+    let requested = match parsed_body.and_then(|b| b.get("cpuCount")) {
+        None | Some(Value::Null) => default_cpus,
+        Some(Value::Number(n)) => {
+            let Some(v) = n.as_u64() else {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "cpuCount must be a positive integer",
+                ));
+            };
+            if v == 0 || v > u64::from(MAX_REQUEST_CPUS) {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("cpuCount must be between 1 and {MAX_REQUEST_CPUS}"),
+                ));
+            }
+            u32::try_from(v).unwrap_or(MAX_REQUEST_CPUS)
+        }
+        Some(_) => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "cpuCount must be a positive integer",
+            ))
+        }
+    };
+    let active: Vec<&crate::model::NodeInfo> =
+        offering_nodes.iter().filter(|n| n.capacity > 0).collect();
+    if !active.is_empty()
+        && !active
+            .iter()
+            .any(|n| n.max_request_cores().is_none_or(|max| requested <= max))
+    {
+        let max_avail = active
+            .iter()
+            .filter_map(|n| n.max_request_cores())
+            .max()
+            .unwrap_or(0);
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "requested cpuCount {requested} exceeds every live node's allocatable core budget \
+                 (max {max_avail})"
+            ),
+        ));
+    }
+    Ok(requested)
+}
+
+/// Validate a create request's template, CPU budget feasibility, and optional
+/// sandbox name before entering the admission queue so impossible or malformed
+/// requests never block the FIFO line.
+#[allow(clippy::result_large_err)]
+async fn preflight_admission(
+    control: &ControlPlane,
+    body: &Bytes,
+    principal: Option<&crate::ownership::OwnerId>,
+    team: Option<&crate::ownership::TeamId>,
+) -> Result<(String, u32), Response> {
+    if (principal.is_some() || team.is_some())
+        && control
+            .config
+            .cluster_token
+            .as_ref()
+            .is_none_or(String::is_empty)
+    {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "owner attribution requires authenticated cluster creation",
+        ));
+    }
+    let parsed_body = serde_json::from_slice::<Value>(body).ok();
+    if let Some(val) = parsed_body
+        .as_ref()
+        .and_then(|v| v.get("metadata").and_then(|m| m.get("hm.name")))
+    {
+        match val {
+            Value::String(s) => {
+                if let Err(err) = SandboxName::parse(s) {
+                    return Err(api_error(StatusCode::BAD_REQUEST, err));
+                }
+            }
+            _ => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "hm.name must be a string",
+                ))
+            }
+        }
+    }
+    let nodes = control
+        .store
+        .nodes()
+        .await
+        .map_err(|e| hidden(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let template = parsed_body
+        .as_ref()
+        .and_then(|b| {
+            b.get("templateID")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "base".to_string());
+    let requester = crate::ownership::RequestTeam(team.cloned());
+    let Some(resolved) =
+        requester.resolve_template(&template, |name| nodes.iter().any(|n| n.offers(name)))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            format!("template {template:?} not found on any live node"),
+        ));
+    };
+    let offering: Vec<_> = nodes
+        .into_iter()
+        .filter(|n| n.offers_to(&resolved, &requester))
+        .collect();
+    if offering.is_empty() {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            format!("template {resolved:?} not found on any live node"),
+        ));
+    }
+    let cpus = resolve_create_cpus(parsed_body.as_ref(), &offering, &resolved)?;
+    Ok((resolved, cpus))
+}
+
+/// Order nodes that can fit `cpus` cores and a sandbox slot, least loaded first.
+fn eligible_candidates(nodes: &[crate::model::NodeInfo], cpus: u32) -> Vec<crate::model::NodeInfo> {
+    let mut eligible: Vec<crate::model::NodeInfo> = nodes
+        .iter()
+        .filter(|n| n.has_room_for(cpus))
+        .cloned()
+        .collect();
+    eligible.sort_by(|a, b| {
+        let load = |n: &crate::model::NodeInfo| {
+            let slot_ratio = f64::from(n.running) / f64::from(n.capacity.max(1));
+            let core_ratio = n
+                .allocatable_cores
+                .filter(|c| *c > 0)
+                .map_or(0.0, |c| f64::from(n.cores_used) / f64::from(c));
+            slot_ratio.max(core_ratio)
+        };
+        load(a).total_cmp(&load(b)).then_with(|| a.id.cmp(&b.id))
+    });
+    eligible
+}
+
 /// A create through the admission queue: at once when nobody is in line,
 /// otherwise in turn, waiting up to the queue's limit for room.
 async fn admitted(
@@ -1969,14 +2130,6 @@ async fn admitted(
     team: Option<&crate::ownership::TeamId>,
     ticket: Option<&str>,
 ) -> Response {
-    // Nobody in line and no place to resume: as without a queue, so a
-    // cluster with room pays nothing for having one.
-    if ticket.is_none() && queue.is_empty() {
-        let response = create_inner(control, path, body.clone(), principal, team).await;
-        if response.extensions().get::<NoRoom>().is_none() {
-            return response;
-        }
-    }
     let holder = principal.map_or_else(
         || {
             team.map_or_else(
@@ -1986,6 +2139,32 @@ async fn admitted(
         },
         |p| format!("owner:{}", p.as_str()),
     );
+    if let Some(shared) = control.store.shared_admission() {
+        return admitted_shared(
+            control,
+            queue.config(),
+            &shared,
+            path,
+            body,
+            principal,
+            team,
+            ticket,
+            &holder,
+        )
+        .await;
+    }
+    // Reject impossible/invalid requests before touching the line.
+    if let Err(refused) = preflight_admission(control, &body, principal, team).await {
+        return refused;
+    }
+    // Nobody in line and no place to resume: as without a queue, so a
+    // cluster with room pays nothing for having one.
+    if ticket.is_none() && queue.is_empty() {
+        let response = create_inner(control, path, body.clone(), principal, team, None).await;
+        if response.extensions().get::<NoRoom>().is_none() {
+            return response;
+        }
+    }
     let Ok(place) = queue.join(ticket, &holder) else {
         return api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1998,7 +2177,7 @@ async fn admitted(
         if !place.wait_for_front(deadline).await {
             return still_queued(place);
         }
-        let response = create_inner(control, path, body.clone(), principal, team).await;
+        let response = create_inner(control, path, body.clone(), principal, team, None).await;
         if response.extensions().get::<NoRoom>().is_none() {
             place.finish();
             return response;
@@ -2009,6 +2188,115 @@ async fn admitted(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn admitted_shared(
+    control: &ControlPlane,
+    config: &crate::admission::AdmissionConfig,
+    shared: &crate::admission::shared::SharedAdmission,
+    path: &str,
+    body: Bytes,
+    principal: Option<&crate::ownership::OwnerId>,
+    team: Option<&crate::ownership::TeamId>,
+    ticket: Option<&str>,
+    holder: &str,
+) -> Response {
+    let unavailable = |error| hidden(StatusCode::SERVICE_UNAVAILABLE, error);
+    // Reject missing templates, invalid cpuCount/names, or requests exceeding
+    // every live node's allocatable core budget before queueing.
+    let (template, requested_cpus) =
+        match preflight_admission(control, &body, principal, team).await {
+            Ok(plan) => plan,
+            Err(refused) => return refused,
+        };
+    let mut place = match shared.join(config, ticket, holder).await {
+        Ok(Some(place)) => place,
+        Ok(None) => {
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the admission queue is full",
+            )
+        }
+        Err(error) => return unavailable(error),
+    };
+    control.metrics.creates_queued.inc();
+    let deadline = Instant::now() + config.max_wait;
+    let renew_every = Duration::from_millis((shared.lease_ms() / 3).clamp(200, 4000));
+    let requester = crate::ownership::RequestTeam(team.cloned());
+    loop {
+        let all_nodes = match control.store.nodes().await {
+            Ok(nodes) => nodes,
+            Err(error) => return unavailable(error),
+        };
+        let live_ids: Vec<String> = all_nodes.iter().map(|n| n.id.clone()).collect();
+        let mut offering: Vec<_> = all_nodes
+            .into_iter()
+            .filter(|n| n.offers_to(&template, &requester))
+            .collect();
+        if requested_cpus > 1 && offering.iter().any(|n| !n.wasm) {
+            offering.retain(|n| !n.wasm);
+        }
+        let ordered = eligible_candidates(&offering, requested_cpus);
+        let cand_caps: Vec<crate::admission::shared::CandidateCapacity<'_>> = ordered
+            .iter()
+            .map(|n| crate::admission::shared::CandidateCapacity {
+                id: &n.id,
+                free_slots: n.free_slots(),
+                free_cores: n.free_cores().map_or(-1, i64::from),
+            })
+            .collect();
+
+        let (position, _front, reserved_node) =
+            match place.reserve(&live_ids, &cand_caps, requested_cpus).await {
+                Ok(status) => status,
+                Err(error) => return unavailable(error),
+            };
+        if let Some(node_id) = reserved_node {
+            let create = create_inner(
+                control,
+                path,
+                body.clone(),
+                principal,
+                team,
+                Some(node_id.as_str()),
+            );
+            tokio::pin!(create);
+            let response = loop {
+                tokio::select! {
+                    response = &mut create => break response,
+                    () = tokio::time::sleep(renew_every) => {
+                        match place.poll().await {
+                            Ok((_, true)) => {}
+                            Ok((_, false)) => return api_error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "the admission lease no longer owns placement",
+                            ),
+                            Err(error) => return unavailable(error),
+                        }
+                    }
+                }
+            };
+            if response.extensions().get::<NoRoom>().is_none() {
+                // Release the reservation immediately on completion (success or
+                // definitive refusal) so placed cores are never double-charged.
+                if let Err(error) = place.release(true).await {
+                    tracing::warn!(%error, "could not release completed admission ticket");
+                }
+                return response;
+            }
+            if let Err(error) = place.yield_placement().await {
+                return unavailable(error);
+            }
+        }
+        if Instant::now() >= deadline {
+            return match place.release(false).await {
+                Ok(()) => queued_response(&place.ticket, position),
+                Err(error) => unavailable(error),
+            };
+        }
+        tokio::time::sleep_until(deadline.min(Instant::now() + config.poll).into()).await;
+    }
+}
+
 /// A queued create that ran out of waiting time: 503, with the ticket that
 /// keeps its place for a retry.
 fn still_queued(place: crate::admission::Place) -> Response {
@@ -2016,6 +2304,10 @@ fn still_queued(place: crate::admission::Place) -> Response {
     let position = place.position();
     // Dropping the place keeps it, passed over, for the ticket's lifetime.
     drop(place);
+    queued_response(&ticket, position)
+}
+
+fn queued_response(ticket: &str, position: usize) -> Response {
     let mut response = (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({
@@ -2031,7 +2323,7 @@ fn still_queued(place: crate::admission::Place) -> Response {
     )
         .into_response();
     let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&ticket) {
+    if let Ok(value) = HeaderValue::from_str(ticket) {
         headers.insert(crate::admission::QUEUE_TICKET_HEADER, value);
     }
     headers.insert("retry-after", HeaderValue::from_static("1"));
@@ -2044,6 +2336,7 @@ async fn create_inner(
     body: Bytes,
     principal: Option<&crate::ownership::OwnerId>,
     team: Option<&crate::ownership::TeamId>,
+    pinned_node: Option<&str>,
 ) -> Response {
     if (principal.is_some() || team.is_some())
         && control
@@ -2073,9 +2366,6 @@ async fn create_inner(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "base".to_string());
-    let requested_cpus = parsed_body
-        .as_ref()
-        .and_then(|b| b.get("cpuCount").and_then(Value::as_u64));
     let requester = crate::ownership::RequestTeam(team.cloned());
     // A principal's own build of that name comes before an operator's; a
     // name under another scope is not a template at all.
@@ -2103,12 +2393,23 @@ async fn create_inner(
             format!("template {template:?} not found on any live node"),
         );
     }
+    let requested_cpus = match resolve_create_cpus(parsed_body.as_ref(), &nodes, &template) {
+        Ok(cpus) => cpus,
+        Err(refused) => return refused,
+    };
     // Wasm nodes are strictly single-vCPU: in a mixed cluster, route
     // multi-vCPU requests to non-wasm nodes instead of failing with 400.
-    if requested_cpus.is_some_and(|c| c > 1) && nodes.iter().any(|n| !n.wasm) {
+    if requested_cpus > 1 && nodes.iter().any(|n| !n.wasm) {
         nodes.retain(|n| !n.wasm);
     }
-    let order = candidates(&nodes);
+    let order = match pinned_node {
+        Some(target_id) => nodes
+            .iter()
+            .filter(|n| n.id == target_id && n.has_room_for(requested_cpus))
+            .cloned()
+            .collect(),
+        None => eligible_candidates(&nodes, requested_cpus),
+    };
     if order.is_empty() {
         return no_room(api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3194,9 +3495,11 @@ async fn metrics(State(control): State<Arc<ControlPlane>>) -> Response {
     let m = &control.metrics;
     let mut e = Exposition::new();
     // The cluster as the store sees it -- the same from every instance.
+    let mut live_node_ids: Option<Vec<String>> = None;
     if let (Ok(nodes), Ok(sandboxes)) =
         (control.store.nodes().await, control.store.sandboxes().await)
     {
+        live_node_ids = Some(nodes.iter().map(|n| n.id.clone()).collect());
         e.gauge(
             "hv2_cluster_nodes",
             "Nodes whose heartbeat is current.",
@@ -3225,23 +3528,46 @@ async fn metrics(State(control): State<Arc<ControlPlane>>) -> Response {
             ("error", m.creates_error.get()),
         ],
     );
-    if let Some(queue) = control.admission.read().clone() {
+    let admission = control.admission.read().clone();
+    if let Some(queue) = admission {
         e.counters(
             "hv2_control_creates_queued_total",
-            "Creations that waited in this instance's admission queue.",
+            "Creations this replica sent through admission.",
             "result",
             &[("queued", m.creates_queued.get())],
         );
-        e.gauge(
-            "hv2_control_admission_waiting",
-            "Creations waiting in this instance's admission queue now.",
-            queue.waiting() as f64,
-        );
-        e.gauge(
-            "hv2_control_admission_tickets",
-            "Tickets this instance's admission queue holds, waiting or kept for a retry.",
-            queue.len() as f64,
-        );
+        let stats = match control.store.shared_admission() {
+            Some(shared) => shared.stats(live_node_ids.as_deref()).await,
+            None => Some(queue.stats()),
+        };
+        if let Some(stats) = stats {
+            e.gauge(
+                "hv2_control_admission_waiting",
+                "Active requests in the admission queue.",
+                stats.waiting as f64,
+            );
+            e.gauge(
+                "hv2_control_admission_tickets",
+                "Admission tickets, active or held for a retry.",
+                stats.tickets as f64,
+            );
+            e.gauge(
+                "hv2_control_admission_oldest_seconds",
+                "Age of the oldest active admission ticket.",
+                stats.oldest_ms as f64 / 1000.0,
+            );
+            e.gauge(
+                "hv2_control_admission_reserved_cores",
+                "CPU cores currently reserved for in-flight admitted placements.",
+                stats.reserved_cores as f64,
+            );
+            e.counters(
+                "hv2_control_admission_expired_total",
+                "Admission tickets expired after their retry TTL.",
+                "reason",
+                &[("ttl", stats.expired_total)],
+            );
+        }
     }
     e.histogram(
         "hv2_control_create_seconds",

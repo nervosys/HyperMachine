@@ -6,6 +6,7 @@
 //! or by the node restarting -- so the store says what the node is actually
 //! running rather than what a control plane last asked for.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +40,11 @@ pub struct NodeAgent {
     /// The templates it offers now: set at start from the config, and
     /// again as templates are built while it runs.
     templates: Arc<parking_lot::Mutex<TemplateAdvertisement>>,
+    advertising: Arc<tokio::sync::Mutex<bool>>,
+    /// Allocatable CPU core budget (0 = unbounded/None, >0 = Some(n)).
+    allocatable_cores: Arc<AtomicU32>,
+    /// CPU cores currently committed to running sandboxes on this node.
+    cores_used: Arc<AtomicU32>,
 }
 
 struct TemplateAdvertisement {
@@ -57,7 +63,21 @@ impl NodeAgent {
             store,
             config,
             templates,
+            advertising: Arc::new(tokio::sync::Mutex::new(false)),
+            allocatable_cores: Arc::new(AtomicU32::new(0)),
+            cores_used: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    /// Configure this node's allocatable CPU core budget (`HV2_NODE_CPU_BUDGET`).
+    pub fn set_allocatable_cores(&self, cores: Option<u32>) {
+        self.allocatable_cores
+            .store(cores.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// Update the count of CPU cores currently committed to running sandboxes.
+    pub fn set_cores_used(&self, cores: u32) {
+        self.cores_used.store(cores, Ordering::Relaxed);
     }
 
     /// Offer these templates from the next heartbeat on.
@@ -86,6 +106,7 @@ impl NodeAgent {
 
     fn info(&self, running: u32) -> NodeInfo {
         let templates = self.templates.lock();
+        let budget = self.allocatable_cores.load(Ordering::Relaxed);
         NodeInfo {
             id: self.config.id.clone(),
             api: self.config.api.clone(),
@@ -98,6 +119,8 @@ impl NodeAgent {
             templates: templates.names.clone(),
             template_metadata: templates.metadata.clone(),
             wasm: self.config.wasm,
+            allocatable_cores: (budget > 0).then_some(budget),
+            cores_used: self.cores_used.load(Ordering::Relaxed),
         }
     }
 
@@ -142,11 +165,7 @@ impl NodeAgent {
         let interval = self.config.ttl / 3;
         loop {
             tokio::time::sleep(interval).await;
-            if let Err(e) = self
-                .store
-                .put_node(&self.info(running()), self.config.ttl)
-                .await
-            {
+            if let Err(e) = self.announce(running()).await {
                 tracing::warn!("cluster heartbeat for node {}: {e}", self.config.id);
             }
         }
@@ -163,9 +182,27 @@ impl NodeAgent {
     ///
     /// The store could not be reached.
     pub async fn announce(&self, running: u32) -> crate::store::Result<()> {
-        self.store
-            .put_node(&self.info(running), self.config.ttl)
-            .await
+        let draining = self.advertising.lock().await;
+        self.publish_capacity(running, *draining).await
+    }
+
+    /// Keep existing sandboxes reachable while withdrawing placement capacity.
+    ///
+    /// # Errors
+    ///
+    /// The shared store could not record the withdrawal.
+    pub async fn drain(&self, running: u32) -> crate::store::Result<()> {
+        let mut draining = self.advertising.lock().await;
+        *draining = true;
+        self.publish_capacity(running, true).await
+    }
+
+    async fn publish_capacity(&self, running: u32, draining: bool) -> crate::store::Result<()> {
+        let mut info = self.info(running);
+        if draining {
+            info.capacity = 0;
+        }
+        self.store.put_node(&info, self.config.ttl).await
     }
 
     /// Record a sandbox this node now runs, and that it now runs `running`.

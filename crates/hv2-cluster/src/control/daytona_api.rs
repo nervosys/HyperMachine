@@ -11,7 +11,7 @@
 //! first, which needs the `templates` scope as well.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -20,14 +20,14 @@ use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, head, post};
 use axum::{Extension, Json, Router};
-use parking_lot::Mutex;
 use serde_json::{json, Value};
 
 use super::key_api::KeyCaller;
 use super::{ControlPlane, CreatorPrincipal, CreatorTeam, SandboxAccess, CLUSTER_TOKEN_HEADER};
-use crate::daytona::{self as dt, ApiError, CreatePlan, Source};
+use crate::daytona::{self as dt, ApiError, CreatePlan, Source, StageBase, StagePlan};
+use crate::daytona_contexts::{self, ContextStore, MAX_CONTEXT_BYTES};
 use crate::model::SandboxRecord;
 use crate::ownership::RequestTeam;
 
@@ -35,6 +35,28 @@ use crate::ownership::RequestTeam;
 const BUILD_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Largest toolbox request body: an upload.
 const BODY_LIMIT: usize = 512 * 1024 * 1024;
+/// Largest build context upload request body (plus framing margin).
+const CONTEXT_BODY_LIMIT: usize = MAX_CONTEXT_BYTES + (1 << 20);
+
+/// A 2.x image registered via `POST /api/v2/images`, scoped to one team.
+#[derive(Debug, Clone)]
+pub(super) struct BuiltImage {
+    dockerfile: String,
+    contexts: Vec<String>,
+    created_ms: u64,
+}
+
+/// Public routes mounted outside the API-key check: 0.x S3-compatible context
+/// uploads authenticated by the short-lived `x-amz-security-token` issued by
+/// `GET /api/object-storage/push-access`.
+pub(super) fn public_router() -> Router<Arc<ControlPlane>> {
+    Router::new().route(
+        "/api/object-storage/s3/{bucket}/{*key}",
+        head(s3_head)
+            .put(s3_put)
+            .layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+    )
+}
 
 /// The routes, inside the key check.
 pub(super) fn router() -> Router<Arc<ControlPlane>> {
@@ -44,7 +66,18 @@ pub(super) fn router() -> Router<Arc<ControlPlane>> {
         .route("/api/sandbox/{id}", get(get_v0).delete(delete_v0))
         .route("/api/sandbox/{id}/{action}", any(action_v0))
         .route("/api/sandbox/{id}/{action}/{arg}", any(action_v0_arg))
-        .route("/api/object-storage/push-access", any(push_access))
+        .route(
+            "/api/object-storage/push-access",
+            get(push_access).post(push_access),
+        )
+        .route("/api/snapshots", get(snapshots_v0))
+        .route("/api/snapshots/{id}", get(snapshot_get_v0))
+        .route("/api/volumes", get(volumes_v0).post(volume_create_v0))
+        .route("/api/volumes/by-name/{name}", get(volume_by_name_v0))
+        .route(
+            "/api/volumes/{id}",
+            get(volume_get_v0).delete(volume_delete_v0),
+        )
         .route(
             "/api/toolbox/{id}/{*rest}",
             any(toolbox_v0).layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT)),
@@ -53,6 +86,17 @@ pub(super) fn router() -> Router<Arc<ControlPlane>> {
         .route("/api/v2/sandboxes/search", get(search_v2))
         .route("/api/v2/sandboxes/{id}", get(get_v2).delete(delete_v2))
         .route("/api/v2/sandboxes/{id}/{action}", any(action_v2))
+        .route(
+            "/api/v2/contexts",
+            post(context_create_v2).layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v2/contexts/{id}",
+            get(context_get_v2)
+                .put(context_put_v2)
+                .delete(context_delete_v2)
+                .layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+        )
         .route("/api/v2/images", post(image_create_v2))
         .route("/api/v2/images/{id}", get(image_get_v2))
         .route(
@@ -240,7 +284,7 @@ async fn relay_json(
     id: &str,
     method: Method,
     path: &str,
-    body: &'static str,
+    body: &str,
 ) -> Result<Value, ApiError> {
     let mut headers = HeaderMap::new();
     if !body.is_empty() {
@@ -256,7 +300,7 @@ async fn relay_json(
         method,
         path,
         headers,
-        Bytes::from_static(body.as_bytes()),
+        Bytes::copy_from_slice(body.as_bytes()),
     )
     .await;
     let code = response.status();
@@ -277,11 +321,6 @@ async fn relay_json(
 
 // ------------------------------------------------------------ create
 
-/// Images a 2.x client registered, by id: kept by this control plane, in
-/// memory.
-static IMAGES: LazyLock<Mutex<BTreeMap<String, (String, u64)>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
-
 /// The template a Daytona source names, built on the nodes if it has to be.
 async fn template_for(
     control: &ControlPlane,
@@ -289,6 +328,7 @@ async fn template_for(
     source: &Source,
 ) -> Result<String, ApiError> {
     let requester = RequestTeam(caller.team.clone());
+    let team_scope = ContextStore::scope(caller.team.as_ref());
     // Offered to this caller: an operator's template, or its team's own
     // (or one shared with it), never another team's of the same name.
     let offered = |nodes: &[crate::model::NodeInfo], name: &str| {
@@ -303,22 +343,41 @@ async fn template_for(
             })
     };
     let nodes = control.store.nodes().await.map_err(unavailable)?;
-    let recipe = match source {
+    let (recipe, contexts, context_digests) = match source {
         Source::Snapshot(name) | Source::Image(name) if offered(&nodes, name).is_some() => {
             return Ok(name.clone())
         }
         Source::Snapshot(reference) | Source::Image(reference) => {
-            dt::Recipe::Image(reference.clone())
+            (dt::Recipe::Image(reference.clone()), Vec::new(), Vec::new())
         }
         Source::Built(id) => {
-            let dockerfile = IMAGES
+            let img = control
+                .daytona_images
                 .lock()
-                .get(id)
-                .map(|(d, _)| d.clone())
+                .get(&(team_scope.clone(), id.clone()))
+                .cloned()
                 .ok_or_else(|| ApiError::new(404, format!("image {id} not found")))?;
-            dt::recipe(&dockerfile)?
+            let digests = if img.contexts.is_empty() {
+                Vec::new()
+            } else {
+                control
+                    .daytona_contexts
+                    .resolve_digests(&team_scope, &img.contexts)?
+            };
+            let recipe = dt::recipe_with_contexts(&img.dockerfile, !img.contexts.is_empty())?;
+            (recipe, img.contexts, digests)
         }
-        Source::Dockerfile(dockerfile) => dt::recipe(dockerfile)?,
+        Source::Dockerfile { content, contexts } => {
+            let digests = if contexts.is_empty() {
+                Vec::new()
+            } else {
+                control
+                    .daytona_contexts
+                    .resolve_digests(&team_scope, contexts)?
+            };
+            let recipe = dt::recipe_with_contexts(content, !contexts.is_empty())?;
+            (recipe, contexts.clone(), digests)
+        }
     };
     // `FROM <a template>` with nothing after it is that template.
     if let dt::Recipe::Image(image) = &recipe {
@@ -326,14 +385,14 @@ async fn template_for(
             return Ok(image.clone());
         }
     }
-    let name = recipe.template_name(caller.team.as_ref().map(crate::ownership::TeamId::as_str));
+    let name = recipe.template_name(
+        caller.team.as_ref().map(crate::ownership::TeamId::as_str),
+        &context_digests,
+    );
     if offered(&nodes, &name).is_some() {
         return Ok(name);
     }
-    let what = match &recipe {
-        dt::Recipe::Image(image) => image.clone(),
-        dt::Recipe::Steps { image, .. } => format!("the Dockerfile on {image}"),
-    };
+    let what = recipe.description();
     if !caller.may_build {
         return Err(ApiError::new(
             403,
@@ -349,16 +408,28 @@ async fn template_for(
     let deadline = tokio::time::Instant::now() + BUILD_WAIT;
     match &recipe {
         dt::Recipe::Image(image) => build_on_nodes(control, &nodes, &full, image).await?,
-        dt::Recipe::Steps { image, steps } => {
-            // Steps start from a template of that name, if the caller has one
-            // (`FROM base`), and otherwise from the image.
-            let base = offered(&nodes, image);
-            build_steps_on_a_node(control, caller, &nodes, &full, image, base, steps, deadline)
-                .await?;
+        dt::Recipe::Stages {
+            stages,
+            uses_context,
+        } => {
+            build_stages_on_a_node(
+                control,
+                caller,
+                &requester,
+                &nodes,
+                &team_scope,
+                &name,
+                &full,
+                stages,
+                *uses_context,
+                &contexts,
+                deadline,
+            )
+            .await?;
         }
     }
     loop {
-        // Built: offered once the node's next heartbeat lists it.
+        // Built: offered once the node's next heartbeat or announcement lists it.
         let nodes = control.store.nodes().await.map_err(unavailable)?;
         if offered(&nodes, &name).is_some() {
             return Ok(name);
@@ -377,7 +448,7 @@ async fn template_for(
                 ),
             ));
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -413,30 +484,76 @@ async fn build_call(
     Ok((status, response.json().await.unwrap_or(Value::Null)))
 }
 
-/// Build the template `full` from `image` (or the template `base`) and
-/// `steps`, through one node's E2B build API, and wait for the build to end.
-/// The node is one that has `base`, or else the template's build node, as
-/// for an E2B build.
-#[allow(clippy::too_many_arguments)]
-async fn build_steps_on_a_node(
+/// Upload a merged context tar to `node` under `caller`'s team scope using the
+/// node's `GET/PUT /templates/{template}/files/{hash}` flow.
+async fn upload_context_to_node(
     control: &ControlPlane,
     caller: &Caller,
-    nodes: &[crate::model::NodeInfo],
-    full: &str,
+    node: &crate::model::NodeInfo,
+    template: &str,
+    hash: &str,
+    bytes: Vec<u8>,
+) -> Result<(), ApiError> {
+    let (status, link) = build_call(
+        control,
+        caller,
+        node,
+        reqwest::Method::GET,
+        &["templates", template, "files", hash],
+        None,
+    )
+    .await?;
+    if status != 200 && status != 201 {
+        let message = link["message"].as_str().unwrap_or("upload link refused");
+        return Err(ApiError::new(
+            status.max(400),
+            format!("{} would not accept build context: {message}", node.id),
+        ));
+    }
+    if link["present"].as_bool() == Some(true) {
+        return Ok(());
+    }
+    let given_url = link["url"]
+        .as_str()
+        .ok_or_else(|| ApiError::new(502, format!("{}: upload link missing url", node.id)))?;
+    let given = reqwest::Url::parse(given_url)
+        .map_err(|e| ApiError::new(502, format!("{}: invalid upload url: {e}", node.id)))?;
+    let mut target = reqwest::Url::parse(&node.api)
+        .map_err(|e| ApiError::new(502, format!("{}: invalid node api url: {e}", node.id)))?;
+    target.set_path(given.path());
+    target.set_query(given.query());
+    let sent = control
+        .http
+        .put(target)
+        .timeout(Duration::from_secs(120))
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| ApiError::new(502, format!("{}: uploading build context: {e}", node.id)))?;
+    if !sent.status().is_success() {
+        let code = sent.status().as_u16();
+        let body = sent.text().await.unwrap_or_default();
+        return Err(ApiError::new(
+            code.max(400),
+            format!("{}: uploading build context failed: {body}", node.id),
+        ));
+    }
+    Ok(())
+}
+
+/// Run a single build stage on `node` through its E2B build API and wait until
+/// it finishes.
+#[allow(clippy::too_many_arguments)]
+async fn run_one_stage_on_node(
+    control: &ControlPlane,
+    caller: &Caller,
+    node: &crate::model::NodeInfo,
+    stage_full: &str,
     image: &str,
-    base: Option<String>,
+    base_template: Option<&str>,
     steps: &[Value],
     deadline: tokio::time::Instant,
 ) -> Result<(), ApiError> {
-    let node = match base
-        .as_deref()
-        .and_then(|base| nodes.iter().find(|node| node.offers(base)))
-    {
-        Some(node) => node.clone(),
-        None => super::builder(control, full)
-            .await
-            .map_err(|(status, message)| ApiError::new(status.as_u16(), message))?,
-    };
     let refused = |what: &str, status: u16, answer: &Value| {
         let message = answer["message"].as_str().unwrap_or("no reason given");
         ApiError::new(
@@ -447,10 +564,10 @@ async fn build_steps_on_a_node(
     let (status, made) = build_call(
         control,
         caller,
-        &node,
+        node,
         reqwest::Method::POST,
         &["v3", "templates"],
-        Some(json!({ "name": full })),
+        Some(json!({ "name": stage_full })),
     )
     .await?;
     if status != 202 {
@@ -463,14 +580,14 @@ async fn build_steps_on_a_node(
             format!("{}: no build was made", node.id),
         ));
     };
-    let start = match &base {
+    let start = match base_template {
         Some(base) => json!({ "fromTemplate": base, "steps": steps }),
         None => json!({ "fromImage": image, "steps": steps }),
     };
     let (status, answer) = build_call(
         control,
         caller,
-        &node,
+        node,
         reqwest::Method::POST,
         &["v2", "templates", template, "builds", build],
         Some(start),
@@ -480,11 +597,11 @@ async fn build_steps_on_a_node(
         return Err(refused("run the build", status, &answer));
     }
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let (status, answer) = build_call(
             control,
             caller,
-            &node,
+            node,
             reqwest::Method::GET,
             &["templates", template, "builds", build, "status"],
             None,
@@ -518,6 +635,150 @@ async fn build_steps_on_a_node(
             _ => {}
         }
     }
+}
+
+/// Build all stages of a Daytona Dockerfile on one node, uploading any build
+/// contexts once, extracting `COPY --from` artifacts between stages, and
+/// deleting temporary intermediate stage templates on exit.
+#[allow(clippy::too_many_arguments)]
+async fn build_stages_on_a_node(
+    control: &ControlPlane,
+    caller: &Caller,
+    requester: &RequestTeam,
+    nodes: &[crate::model::NodeInfo],
+    team_scope: &str,
+    short_name: &str,
+    full: &str,
+    stages: &[StagePlan],
+    uses_context: bool,
+    contexts: &[String],
+    deadline: tokio::time::Instant,
+) -> Result<(), ApiError> {
+    let offered = |name: &str| {
+        requester
+            .resolve_template(name, |n| {
+                nodes.iter().any(|node| node.offers_to(n, requester))
+            })
+            .filter(|resolved| nodes.iter().any(|node| node.offers_to(resolved, requester)))
+    };
+    let required_templates: Vec<String> = stages
+        .iter()
+        .filter_map(|stage| match &stage.base {
+            StageBase::Image(img) => offered(img),
+            StageBase::Stage(_) => None,
+        })
+        .collect();
+    let node = match nodes
+        .iter()
+        .find(|n| required_templates.iter().all(|t| n.offers(t)))
+    {
+        Some(node) if !required_templates.is_empty() => node.clone(),
+        _ => super::builder(control, full)
+            .await
+            .map_err(|(status, message)| ApiError::new(status.as_u16(), message))?,
+    };
+
+    let ctx_sha = if uses_context {
+        let (tar_bytes, sha) = control
+            .daytona_contexts
+            .merge_contexts(team_scope, contexts)?;
+        upload_context_to_node(control, caller, &node, full, &sha, tar_bytes).await?;
+        Some(sha)
+    } else {
+        None
+    };
+
+    let last = stages.len() - 1;
+    let mut built_templates: Vec<String> = Vec::with_capacity(stages.len());
+    let mut temp_templates: Vec<String> = Vec::new();
+    let run_id = uuid::Uuid::new_v4().simple().to_string();
+    let outcome: Result<(), ApiError> = async {
+        for (idx, stage) in stages.iter().enumerate() {
+            let is_last = idx == last;
+            let stage_full = if is_last {
+                full.to_string()
+            } else {
+                let raw = format!(
+                    "{}-s{idx}-{}",
+                    &short_name[..short_name.len().min(24)],
+                    &run_id[..6]
+                );
+                requester
+                    .build_template_name(&raw)
+                    .ok_or_else(|| ApiError::new(403, "that template name is reserved"))?
+            };
+            let mut rendered_steps = Vec::with_capacity(stage.steps.len());
+            for step in &stage.steps {
+                let stage_sha = match step.from_stage {
+                    Some(prev) => {
+                        let prev_tpl = &built_templates[prev];
+                        let src = step.args.first().map(String::as_str).unwrap_or("");
+                        let (status, answer) = build_call(
+                            control,
+                            caller,
+                            &node,
+                            reqwest::Method::POST,
+                            &["v2", "templates", prev_tpl, "extract"],
+                            Some(json!({ "path": src })),
+                        )
+                        .await?;
+                        if status != 200 {
+                            let msg = answer["message"]
+                                .as_str()
+                                .unwrap_or("failed to extract files from earlier stage");
+                            return Err(ApiError::new(
+                                status.max(400),
+                                format!("COPY --from stage {prev}: {msg}"),
+                            ));
+                        }
+                        let hash = answer["filesHash"]
+                            .as_str()
+                            .ok_or_else(|| {
+                                ApiError::new(502, "stage extract answer missing filesHash")
+                            })?
+                            .to_string();
+                        Some(hash)
+                    }
+                    None => None,
+                };
+                rendered_steps.push(step.to_json(ctx_sha.as_deref(), stage_sha.as_deref()));
+            }
+            let (base_image, base_template) = match &stage.base {
+                StageBase::Stage(prev) => ("", Some(built_templates[*prev].clone())),
+                StageBase::Image(img) => (img.as_str(), offered(img)),
+            };
+            run_one_stage_on_node(
+                control,
+                caller,
+                &node,
+                &stage_full,
+                base_image,
+                base_template.as_deref(),
+                &rendered_steps,
+                deadline,
+            )
+            .await?;
+            built_templates.push(stage_full.clone());
+            if !is_last {
+                temp_templates.push(stage_full);
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    for temp in temp_templates {
+        let _ = build_call(
+            control,
+            caller,
+            &node,
+            reqwest::Method::DELETE,
+            &["templates", &temp],
+            None,
+        )
+        .await;
+    }
+    outcome
 }
 
 /// Ask every node to build `image` into the template `full`.
@@ -592,49 +853,92 @@ async fn build_failed(
     error
 }
 
-/// Make the sandbox a plan describes, through the E2B create.
+/// Make the sandbox a plan describes, through the E2B create (carrying any
+/// admission ticket across retries).
 async fn create(
     control: &ControlPlane,
     caller: &Caller,
     plan: CreatePlan,
-) -> Result<SandboxRecord, ApiError> {
-    let template = template_for(control, caller, &plan.source).await?;
+    ticket: Option<String>,
+) -> Result<SandboxRecord, (ApiError, Option<(String, Option<u64>)>)> {
+    let template = template_for(control, caller, &plan.source)
+        .await
+        .map_err(|e| (e, None))?;
     let mut body = plan.sandbox;
     body["templateID"] = Value::String(template);
-    let response = super::create(
+    let response = super::create_with_ticket(
         control,
         "/sandboxes",
         Bytes::from(body.to_string()),
         caller.principal.as_ref(),
         caller.team.as_ref(),
+        ticket,
     )
     .await;
     let code = response.status();
+    let ticket_hdr = response
+        .headers()
+        .get(crate::admission::QUEUE_TICKET_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
-        .map_err(|e| ApiError::new(500, format!("create: {e}")))?;
+        .map_err(|e| (ApiError::new(500, format!("create: {e}")), None))?;
     let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     if code != StatusCode::CREATED {
         let message = answer.get("message").and_then(Value::as_str).map_or_else(
             || String::from_utf8_lossy(&bytes).into_owned(),
             str::to_string,
         );
-        return Err(ApiError::new(code.as_u16(), message));
+        let queued = ticket_hdr.map(|t| (t, answer.get("queuePosition").and_then(Value::as_u64)));
+        return Err((ApiError::new(code.as_u16(), message), queued));
     }
     let id = answer
         .get("sandboxID")
         .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::new(500, "create answered with no sandboxID"))?
+        .ok_or_else(|| {
+            (
+                ApiError::new(500, "create answered with no sandboxID"),
+                None,
+            )
+        })?
         .to_string();
     // The node registers it before it answers.
     match control.store.sandbox(&id).await {
         Ok(Some(record)) => Ok(record),
-        Ok(None) => Err(ApiError::new(
-            500,
-            format!("sandbox {id} is not in the store"),
+        Ok(None) => Err((
+            ApiError::new(500, format!("sandbox {id} is not in the store")),
+            None,
         )),
-        Err(e) => Err(unavailable(e)),
+        Err(e) => Err((unavailable(e), None)),
     }
+}
+
+fn attach_queue_ticket(
+    mut body: Value,
+    status_code: u16,
+    queued: Option<(String, Option<u64>)>,
+) -> Response {
+    if let Some((ref ticket, pos)) = queued {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("queueTicket".into(), json!(ticket));
+            if let Some(p) = pos {
+                obj.insert("queuePosition".into(), json!(p));
+            }
+        }
+    }
+    let mut response = (status(status_code), Json(body)).into_response();
+    if let Some((ticket, _)) = queued {
+        if let Ok(val) = HeaderValue::from_str(&ticket) {
+            response
+                .headers_mut()
+                .insert(crate::admission::QUEUE_TICKET_HEADER, val);
+        }
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    }
+    response
 }
 
 // ------------------------------------------------------------ 0.x main API
@@ -660,11 +964,11 @@ async fn create_v0(
         Ok(plan) => plan,
         Err(e) => return v0_error(&e),
     };
-    match create(&control, &caller, plan).await {
+    match create(&control, &caller, plan, super::queue_ticket(&headers)).await {
         Ok(record) => {
             Json(dt::sandbox_v0(&record, &toolbox_v0_url(&headers), None)).into_response()
         }
-        Err(e) => v0_error(&e),
+        Err((e, queued)) => attach_queue_ticket(e.v0(), e.status, queued),
     }
 }
 
@@ -683,12 +987,17 @@ async fn list_v0(
         .iter()
         .map(|r| dt::sandbox_v0(r, &toolbox, None))
         .collect();
-    if uri.path().ends_with("/paginated") {
-        let total = items.len();
-        return Json(json!({ "items": items, "total": total, "page": 1, "totalPages": 1 }))
-            .into_response();
+    match dt::list_v0_body(
+        items,
+        uri.path().ends_with("/paginated"),
+        uri.query(),
+        headers
+            .get("x-daytona-sdk-version")
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        Ok(body) => Json(body).into_response(),
+        Err(e) => v0_error(&e),
     }
-    Json(Value::Array(items)).into_response()
 }
 
 async fn get_v0(
@@ -767,9 +1076,16 @@ async fn action_v0(
     Path((id, action)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let toolbox = toolbox_v0_url(&headers);
     let done = match (method.as_str(), action.as_str()) {
+        ("PUT", "labels") => {
+            return match set_labels(&control, &caller, &id, &body).await {
+                Ok(labels) => Json(labels).into_response(),
+                Err(e) => v0_error(&e),
+            }
+        }
         ("POST", "stop") => stop_or_start(&control, &caller, &id, true).await,
         ("POST", "start") => stop_or_start(&control, &caller, &id, false).await,
         ("GET", "toolbox-proxy-url") => {
@@ -787,6 +1103,256 @@ async fn action_v0(
     };
     match done {
         Ok(r) => Json(dt::sandbox_v0(&r, &toolbox, None)).into_response(),
+        Err(e) => v0_error(&e),
+    }
+}
+
+/// Replace a sandbox's labels in the store, which is what this control
+/// plane answers from; a node keeps no labels of its own in a cluster.
+async fn set_labels(
+    control: &ControlPlane,
+    caller: &Caller,
+    id: &str,
+    body: &[u8],
+) -> Result<Value, ApiError> {
+    let body: Value =
+        serde_json::from_slice(body).map_err(|e| ApiError::new(400, format!("body: {e}")))?;
+    let mut record = visible(control, caller, id).await?;
+    let labels = dt::replace_labels(&mut record, &body)?;
+    control
+        .store
+        .put_sandbox(&record)
+        .await
+        .map_err(unavailable)?;
+    Ok(labels)
+}
+
+// ------------------------------------------------- snapshots and volumes
+
+/// The answer of one of this control plane's own handlers, as JSON, or
+/// its failure as an [`ApiError`].
+async fn answer_of(response: Response) -> Result<Value, ApiError> {
+    let code = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 16 << 20)
+        .await
+        .map_err(|e| ApiError::new(500, e.to_string()))?;
+    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if code.is_success() {
+        return Ok(value);
+    }
+    let message = value.get("message").and_then(Value::as_str).map_or_else(
+        || String::from_utf8_lossy(&bytes).into_owned(),
+        str::to_string,
+    );
+    Err(ApiError::new(code.as_u16(), message))
+}
+
+/// The templates this caller is offered, as Daytona snapshots.
+async fn snapshots(control: &Arc<ControlPlane>, caller: &Caller) -> Result<Vec<Value>, ApiError> {
+    let listed = answer_of(
+        super::templates(
+            State(Arc::clone(control)),
+            Extension(RequestTeam(caller.team.clone())),
+        )
+        .await,
+    )
+    .await?;
+    Ok(listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            // The name a client uses: a team's own without its prefix.
+            let name = t["aliases"][0]
+                .as_str()
+                .or_else(|| t["templateID"].as_str())?;
+            let sizes = t["cpuCount"]
+                .as_u64()
+                .zip(t["memoryMB"].as_u64())
+                .map(|(c, m)| (u32::try_from(c).unwrap_or(u32::MAX), m));
+            Some(dt::snapshot_v0(name, sizes, false, None, 0))
+        })
+        .collect())
+}
+
+async fn snapshots_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    uri: Uri,
+) -> Response {
+    match snapshots(&control, &caller)
+        .await
+        .and_then(|all| dt::snapshots_page(all, uri.query()))
+    {
+        Ok(page) => Json(page).into_response(),
+        Err(e) => v0_error(&e),
+    }
+}
+
+async fn snapshot_get_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    match snapshots(&control, &caller).await {
+        Ok(all) => all
+            .into_iter()
+            .find(|s| s["id"] == id.as_str())
+            .map_or_else(
+                || v0_error(&ApiError::new(404, format!("snapshot {id} not found"))),
+                |s| Json(s).into_response(),
+            ),
+        Err(e) => v0_error(&e),
+    }
+}
+
+/// An E2B volume (`volumeID`, `name`, `teamID`) as Daytona's.
+fn volume_of(e2b: &Value) -> Option<Value> {
+    Some(dt::volume_v0(
+        e2b["volumeID"].as_str()?,
+        e2b["name"].as_str()?,
+        e2b["teamID"].as_str(),
+        0,
+    ))
+}
+
+/// A call to the node holding volume `id` (or, for a create, the one its
+/// name chooses), through this control plane's own volume relay.
+async fn volume_call(
+    control: &Arc<ControlPlane>,
+    caller: &Caller,
+    method: Method,
+    path: &str,
+    body: Value,
+) -> Result<Value, ApiError> {
+    let uri: Uri = path
+        .parse()
+        .map_err(|_| ApiError::new(400, "invalid volume path"))?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let body = if body.is_null() {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(body.to_string())
+    };
+    answer_of(
+        super::to_volume_node(
+            State(Arc::clone(control)),
+            Some(Extension(RequestTeam(caller.team.clone()))),
+            method,
+            uri,
+            headers,
+            body,
+        )
+        .await,
+    )
+    .await
+}
+
+async fn volumes_v0(State(control): State<Arc<ControlPlane>>, caller: Caller) -> Response {
+    let listed = answer_of(
+        super::list_volumes(
+            State(Arc::clone(&control)),
+            Extension(RequestTeam(caller.team.clone())),
+        )
+        .await,
+    )
+    .await;
+    match listed {
+        Ok(all) => Json(
+            all.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(volume_of)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => v0_error(&e),
+    }
+}
+
+async fn volume_create_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    body: Bytes,
+) -> Response {
+    let name = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|b| b.get("name").and_then(Value::as_str).map(str::to_string));
+    let Some(name) = name else {
+        return v0_error(&ApiError::new(400, "give a name"));
+    };
+    match volume_call(
+        &control,
+        &caller,
+        Method::POST,
+        "/volumes",
+        json!({ "name": name }),
+    )
+    .await
+    {
+        Ok(made) => volume_of(&made).map_or_else(
+            || v0_error(&ApiError::new(502, "the node's answer named no volume")),
+            |v| Json(v).into_response(),
+        ),
+        Err(e) => v0_error(&e),
+    }
+}
+
+async fn volume_get(control: &Arc<ControlPlane>, caller: &Caller, id: &str) -> Response {
+    match volume_call(
+        control,
+        caller,
+        Method::GET,
+        &format!("/volumes/{id}"),
+        Value::Null,
+    )
+    .await
+    {
+        Ok(found) => volume_of(&found).map_or_else(
+            || v0_error(&ApiError::new(404, format!("volume {id} not found"))),
+            |v| Json(v).into_response(),
+        ),
+        Err(e) => v0_error(&e),
+    }
+}
+
+async fn volume_get_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    volume_get(&control, &caller, &id).await
+}
+
+async fn volume_by_name_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> Response {
+    // A volume's id follows from its team and name.
+    let id = crate::model::team_volume_id(caller.team.as_ref(), &name);
+    volume_get(&control, &caller, &id).await
+}
+
+async fn volume_delete_v0(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    match volume_call(
+        &control,
+        &caller,
+        Method::DELETE,
+        &format!("/volumes/{id}"),
+        Value::Null,
+    )
+    .await
+    {
+        Ok(_) => StatusCode::OK.into_response(),
         Err(e) => v0_error(&e),
     }
 }
@@ -813,12 +1379,82 @@ async fn action_v0_arg(
     ))
 }
 
-async fn push_access() -> Response {
-    v0_error(&ApiError::new(
-        501,
-        "images with local files (build contexts) are not supported: use a registry image, or \
-         a Dockerfile with no local COPY or ADD",
-    ))
+async fn push_access(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !caller.may_build {
+        return v0_error(&ApiError::new(
+            403,
+            "uploading build contexts needs the `templates` scope as well as `sandboxes`",
+        ));
+    }
+    let team_scope = ContextStore::scope(caller.team.as_ref());
+    let org = ContextStore::org_id(caller.team.as_ref());
+    Json(
+        control
+            .daytona_contexts
+            .issue_push_access(&dt::base_url(&headers), &team_scope, &org),
+    )
+    .into_response()
+}
+
+async fn s3_head(
+    State(control): State<Arc<ControlPlane>>,
+    Path((bucket, key)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let (org, hash) = match daytona_contexts::parse_s3_key(&key) {
+        Ok(pair) => pair,
+        Err(e) => return v0_error(&e),
+    };
+    let team = match control
+        .daytona_contexts
+        .authenticate_s3(&headers, uri.query(), &bucket, org)
+    {
+        Ok(team) => team,
+        Err(e) => return v0_error(&e),
+    };
+    match control.daytona_contexts.ready_meta(&team, hash) {
+        Some((sha, size)) => (
+            StatusCode::OK,
+            [
+                (header::ETAG, format!("\"{sha}\"")),
+                (header::CONTENT_LENGTH, size.to_string()),
+            ],
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn s3_put(
+    State(control): State<Arc<ControlPlane>>,
+    Path((bucket, key)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (org, hash) = match daytona_contexts::parse_s3_key(&key) {
+        Ok(pair) => pair,
+        Err(e) => return v0_error(&e),
+    };
+    let team = match control
+        .daytona_contexts
+        .authenticate_s3(&headers, uri.query(), &bucket, org)
+    {
+        Ok(team) => team,
+        Err(e) => return v0_error(&e),
+    };
+    match control
+        .daytona_contexts
+        .put_s3(&team, hash, &body, &headers)
+    {
+        Ok(sha) => (StatusCode::OK, [(header::ETAG, format!("\"{sha}\""))]).into_response(),
+        Err(e) => v0_error(&e),
+    }
 }
 
 // ------------------------------------------------------------ 2.x main API
@@ -836,9 +1472,9 @@ async fn create_v2(
         Ok(plan) => plan,
         Err(e) => return v2_error(&e),
     };
-    match create(&control, &caller, plan).await {
+    match create(&control, &caller, plan, super::queue_ticket(&headers)).await {
         Ok(record) => Json(dt::sandbox_v2(&record, &toolbox_v2_url(&headers))).into_response(),
-        Err(e) => v2_error(&e),
+        Err((e, queued)) => attach_queue_ticket(e.v2(), e.status, queued),
     }
 }
 
@@ -962,14 +1598,107 @@ async fn action_v2(
     }
 }
 
-async fn image_create_v2(body: Bytes) -> Response {
-    let given: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    if given.get("context_upload_id").is_some_and(|v| !v.is_null()) {
+async fn context_create_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !caller.may_build {
         return v2_error(&ApiError::new(
-            501,
-            "images with local files (build contexts) are not supported",
+            403,
+            "uploading build contexts needs the `templates` scope as well as `sandboxes`",
         ));
     }
+    let team = ContextStore::scope(caller.team.as_ref());
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"));
+    let result = if is_json || body.is_empty() {
+        let parsed: Value = if body.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => return v2_error(&ApiError::new(400, format!("body: {e}"))),
+            }
+        };
+        let expected = match parsed.get("expected_sha256") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return v2_error(&ApiError::new(400, "expected_sha256 must be a string"));
+            }
+        };
+        control
+            .daytona_contexts
+            .create_v2_pending(&dt::base_url(&headers), &team, expected)
+    } else {
+        control
+            .daytona_contexts
+            .create_v2_direct(&team, &body, &headers)
+    };
+    match result {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_get_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    let team = ContextStore::scope(caller.team.as_ref());
+    match control.daytona_contexts.get_v2(&team, &id) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_put_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !caller.may_build {
+        return v2_error(&ApiError::new(
+            403,
+            "uploading build contexts needs the `templates` scope as well as `sandboxes`",
+        ));
+    }
+    let team = ContextStore::scope(caller.team.as_ref());
+    match control.daytona_contexts.put_v2(&team, &id, &body, &headers) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_delete_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    let team = ContextStore::scope(caller.team.as_ref());
+    match control.daytona_contexts.delete_v2(&team, &id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn image_create_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    body: Bytes,
+) -> Response {
+    let given: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let contexts = match daytona_contexts::extract_v2_image_contexts(&given) {
+        Ok(c) => c,
+        Err(e) => return v2_error(&e),
+    };
     let dockerfile = given
         .get("dockerfile")
         .and_then(Value::as_str)
@@ -987,14 +1716,33 @@ async fn image_create_v2(body: Bytes) -> Response {
             "give a dockerfile or a registry source",
         ));
     };
+    let team_scope = ContextStore::scope(caller.team.as_ref());
+    let digests = if contexts.is_empty() {
+        Vec::new()
+    } else {
+        match control
+            .daytona_contexts
+            .resolve_digests(&team_scope, &contexts)
+        {
+            Ok(d) => d,
+            Err(e) => return v2_error(&e),
+        }
+    };
     // Refused now, rather than when a create first builds it.
-    if let Err(e) = dt::recipe(&dockerfile) {
+    if let Err(e) = dt::recipe_with_contexts(&dockerfile, !contexts.is_empty()) {
         return v2_error(&e);
     }
-    let id = dt::image_id(&dockerfile);
+    let id = dt::image_id_with_contexts(&dockerfile, &digests);
     {
-        let mut images = IMAGES.lock();
-        images.insert(id.clone(), (dockerfile, crate::model::now_ms()));
+        let mut images = control.daytona_images.lock();
+        images.insert(
+            (team_scope, id.clone()),
+            BuiltImage {
+                dockerfile,
+                contexts,
+                created_ms: crate::model::now_ms(),
+            },
+        );
         while images.len() > 10_000 {
             images.pop_first();
         }
@@ -1002,9 +1750,14 @@ async fn image_create_v2(body: Bytes) -> Response {
     Json(json!({ "id": id, "status": "ready" })).into_response()
 }
 
-async fn image_get_v2(Path(id): Path<String>) -> Response {
-    match IMAGES.lock().get(&id) {
-        Some((_, created)) => Json(dt::image_v2(&id, *created)).into_response(),
+async fn image_get_v2(
+    State(control): State<Arc<ControlPlane>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
+    let team_scope = ContextStore::scope(caller.team.as_ref());
+    match control.daytona_images.lock().get(&(team_scope, id.clone())) {
+        Some(img) => Json(dt::image_v2(&id, img.created_ms)).into_response(),
         None => v2_error(&ApiError::new(404, format!("image {id} not found"))),
     }
 }
@@ -1039,6 +1792,40 @@ async fn toolbox(
         let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
             return error(&ApiError::new(400, "WebSocket upgrade required"));
         };
+        if parts.uri.path().contains("/process/pty/") && parts.uri.path().ends_with("/connect") {
+            let path = parts.uri.path().to_string();
+            return upgrade.on_upgrade(move |socket| async move {
+                let (control, caller, id, path) = (&control, &caller, id.as_str(), path.as_str());
+                dt::pty_socket(socket, |input| async move {
+                    relay_json(
+                        control,
+                        caller,
+                        id,
+                        Method::POST,
+                        path,
+                        &json!({"input":input}).to_string(),
+                    )
+                    .await
+                })
+                .await;
+            });
+        }
+        if parts.uri.path().ends_with("/process/interpreter/execute") {
+            let path = parts.uri.path().to_string();
+            return upgrade.on_upgrade(move |socket| {
+                dt::interpreter_socket(socket, move |body| async move {
+                    relay_json(
+                        &control,
+                        &caller,
+                        &id,
+                        Method::POST,
+                        &path,
+                        &body.to_string(),
+                    )
+                    .await
+                })
+            });
+        }
         let command = parts.uri.path().trim_end_matches("/logs").to_string();
         return upgrade.on_upgrade(move |socket| logs_v0(socket, control, caller, id, command));
     }

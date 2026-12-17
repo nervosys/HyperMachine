@@ -28,13 +28,8 @@
 //! asks for a template only full nodes offer and a younger one could land
 //! elsewhere. That is the price of an order clients can rely on.
 //!
-//! Scope: the line is this control plane's own, in its memory. With one
-//! control plane it is the cluster's order. With several, each keeps its own
-//! line and the nodes remain the authority on their capacity, as they are
-//! without a queue: two replicas may each admit their head into the same
-//! freed slot, and the node refuses one, which then waits again. A ticket is
-//! known only to the replica that issued it; sent to another, it is a new
-//! arrival there.
+//! The memory queue belongs to one control plane. Redis-backed control
+//! planes use the shared queue and keep placement capacity on the nodes.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -42,6 +37,9 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tokio::sync::Notify;
+
+#[doc(hidden)]
+pub mod shared;
 
 /// The header a create sends to resume its place in line, and that a
 /// create which ran out of waiting time is answered with.
@@ -112,11 +110,28 @@ pub struct AdmissionQueue {
     changed: Notify,
 }
 
+/// Live snapshot of an admission queue (local or Redis-backed) for `/metrics`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdmissionStats {
+    /// Held tickets (active waiters + detached tickets kept for retry).
+    pub tickets: usize,
+    /// Requests currently waiting on an active ticket.
+    pub waiting: usize,
+    /// Age of the oldest active waiter in milliseconds.
+    pub oldest_ms: u64,
+    /// CPU cores currently reserved for in-flight placements.
+    pub reserved_cores: u64,
+    /// Total tickets that expired past their TTL without completing.
+    pub expired_total: u64,
+}
+
 struct State {
     /// The next ticket's number.
     next: u64,
     /// Every held ticket, oldest first.
     tickets: VecDeque<Ticket>,
+    /// Cumulative tickets dropped past `ticket_ttl`.
+    expired_total: u64,
 }
 
 struct Ticket {
@@ -124,6 +139,8 @@ struct Ticket {
     number: u64,
     /// Whose it is, so a ticket sent back by someone else is not theirs.
     holder: String,
+    /// When the ticket first entered the queue.
+    enqueued_at: Instant,
     /// A request is waiting on it now.
     attached: bool,
     /// When its request went, if it has.
@@ -143,6 +160,7 @@ impl AdmissionQueue {
             state: Mutex::new(State {
                 next: 1,
                 tickets: VecDeque::new(),
+                expired_total: 0,
             }),
             changed: Notify::new(),
         })
@@ -171,12 +189,31 @@ impl AdmissionQueue {
     /// How many requests are waiting on their tickets now.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        self.state
-            .lock()
-            .tickets
-            .iter()
-            .filter(|t| t.attached)
-            .count()
+        self.stats().waiting
+    }
+
+    /// Snapshot of queue depth, oldest active wait, and expired tickets.
+    #[must_use]
+    pub fn stats(&self) -> AdmissionStats {
+        let now = Instant::now();
+        let mut state = self.state.lock();
+        self.prune(&mut state, now);
+        let mut waiting = 0usize;
+        let mut oldest_ms = 0u64;
+        for t in &state.tickets {
+            if t.attached {
+                waiting += 1;
+                let age = now.saturating_duration_since(t.enqueued_at).as_millis() as u64;
+                oldest_ms = oldest_ms.max(age);
+            }
+        }
+        AdmissionStats {
+            tickets: state.tickets.len(),
+            waiting,
+            oldest_ms,
+            reserved_cores: 0,
+            expired_total: state.expired_total,
+        }
     }
 
     /// Take a place in line for `holder`: the place `ticket` names, if it is
@@ -214,6 +251,7 @@ impl AdmissionQueue {
             id: id.clone(),
             number,
             holder: holder.to_string(),
+            enqueued_at: Instant::now(),
             attached: true,
             detached_at: None,
         });
@@ -231,7 +269,9 @@ impl AdmissionQueue {
         state
             .tickets
             .retain(|t| t.detached_at.is_none_or(|at| now.duration_since(at) < ttl));
-        if state.tickets.len() != before {
+        let removed = before.saturating_sub(state.tickets.len());
+        if removed > 0 {
+            state.expired_total = state.expired_total.saturating_add(removed as u64);
             self.changed.notify_waiters();
         }
     }

@@ -51,6 +51,8 @@ pub(crate) struct ProcessConfig {
     pub(crate) run_root: PathBuf,
     /// Extra read-only host binds configured by the operator (`--process-bind`).
     pub(crate) binds: Vec<Bind>,
+    /// Set only on the configuration copy used to run a Dockerfile.
+    pub(crate) build_proxy_port: Option<u16>,
     /// Whether this host enforces cgroup v2 memory limits for this user.
     pub(crate) enforce_memory: bool,
     /// Whether it enforces a CPU rate (`cpu.max`): each sandbox is then
@@ -168,6 +170,7 @@ pub(crate) fn init_wasm(
         );
     }
     Ok(ProcessConfig {
+        build_proxy_port: None,
         agent,
         root_dir,
         run_root,
@@ -319,6 +322,7 @@ pub(crate) fn init(
     };
 
     Ok(ProcessConfig {
+        build_proxy_port: None,
         agent,
         root_dir,
         run_root,
@@ -744,6 +748,7 @@ pub(crate) async fn start_sandbox(
     let image = image_dir.to_path_buf();
     let agent = cfg.agent.clone();
     let binds = cfg.binds.clone();
+    let proxy = cfg.build_proxy_port;
     // Where nothing refuses the write past the cap, no one file is let past it.
     let max_file_bytes = cfg.disk_bytes.filter(|_| disk_hold == DiskHold::Measured);
     let memory_bytes = memory_mb.saturating_mul(1024 * 1024);
@@ -781,7 +786,7 @@ pub(crate) async fn start_sandbox(
 
         let mut config = ProcessGuestConfig::new(image, changes, work, agent, run_dir);
         config.binds = binds;
-        config.network = NetworkPolicy::Denied;
+        config.network = proxy.map_or(NetworkPolicy::Denied, |port| NetworkPolicy::Proxy { port });
         config.memory_bytes = enforced_memory;
         config.max_file_bytes = max_file_bytes;
         config.cpu_millicores = enforced_cpu;
@@ -1327,22 +1332,264 @@ pub(crate) fn unpack_oci_image(
     digest_tag: &str,
     image: &Image,
 ) -> Result<PathBuf, String> {
+    install_image(
+        &cfg.root_dir.join("images"),
+        &format!("{name}-{digest_tag}"),
+        image,
+    )
+}
+
+/// Host directory holding a sandbox's overlayfs upper layer (`changes`), if
+/// directly inspectable on the host. Returns `None` if the directory does not
+/// exist or uses a mounted loop image so callers fall back to reading via the
+/// guest agent.
+pub(crate) fn changes_dir(cfg: &ProcessConfig, sandbox_id: &str) -> Option<PathBuf> {
+    let base = sandbox_dir(cfg, sandbox_id);
+    let path = match (cfg.disk_hold, cfg.disk_bytes) {
+        #[cfg(target_os = "linux")]
+        (DiskHold::Quotafs, Some(_)) => base.join("quota").join(hv2_quotafs::UPPER),
+        (DiskHold::Image, Some(_)) => return None,
+        _ => base.join("changes"),
+    };
+    path.is_dir().then_some(path)
+}
+
+/// Create a fresh staging directory inside `<root_dir>/images/` for atomic
+/// image publication.
+pub(crate) fn stage_image_dir(cfg: &ProcessConfig) -> Result<PathBuf, String> {
     let images_dir = cfg.root_dir.join("images");
     std::fs::create_dir_all(&images_dir).map_err(|e| format!("{}: {e}", images_dir.display()))?;
-    let dest = images_dir.join(format!("{name}-{digest_tag}"));
+    let staging = images_dir.join(format!(".unpack-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    Ok(staging)
+}
+
+/// Atomically publish a staged image directory into
+/// `<root_dir>/images/<name>-<digest_tag>/`, cleaning up `staging` on error or
+/// when a concurrent publisher already committed the same key.
+pub(crate) fn commit_staged_image(
+    cfg: &ProcessConfig,
+    name: &str,
+    digest_tag: &str,
+    staging: &Path,
+) -> Result<PathBuf, String> {
+    let images_dir = cfg.root_dir.join("images");
+    std::fs::create_dir_all(&images_dir).map_err(|e| format!("{}: {e}", images_dir.display()))?;
+    let dest = safe_join(&images_dir, &format!("{name}-{digest_tag}"))?;
     if dest.is_dir() {
+        let _ = remove_tree_best_effort(staging);
         return Ok(dest);
+    }
+    match std::fs::rename(staging, &dest) {
+        Ok(()) => Ok(dest),
+        Err(_) if dest.is_dir() => {
+            let _ = remove_tree_best_effort(staging);
+            Ok(dest)
+        }
+        Err(e) => {
+            let _ = remove_tree_best_effort(staging);
+            Err(format!("installing image {}: {e}", dest.display()))
+        }
+    }
+}
+
+/// Completion marker written inside a staged image directory before atomic
+/// rename into the immutable image cache.
+const COMPLETE_MARKER: &str = "etc/hv2/.image-complete";
+/// Age after which a cross-process `.lock-*` file is treated as abandoned by a
+/// dead/crashed puller and reclaimed.
+const STALE_LOCK_AGE: Duration = Duration::from_secs(120);
+/// Age after which abandoned `.unpack-*` / `.broken-*` staging trees are swept.
+const STALE_STAGING_AGE: Duration = Duration::from_secs(600);
+
+fn marker_content(key: &str) -> String {
+    format!("v1\nkey={key}\n")
+}
+
+/// Canonical cache directory key for an immutable shared OCI cache entry.
+/// Accepts only content-addressed `sha256:<64 hex>` digests so mutable tags
+/// never enter the shared cache.
+pub(crate) fn shared_cache_key(digest: &str) -> Option<String> {
+    let hex = digest.strip_prefix("sha256:")?;
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("sha256-{}", hex.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+/// Extract a content-addressed cache key from an image reference pinned with
+/// `@sha256:<64 hex>`, if present.
+pub(crate) fn pinned_image_cache_key(reference: &str) -> Option<String> {
+    let (_, digest) = reference.rsplit_once('@')?;
+    shared_cache_key(digest)
+}
+
+/// Return the verified cached rootfs path if `images_dir/key` exists and holds
+/// a valid completion marker for `key`.
+pub(crate) fn cached_image(images_dir: &Path, key: &str) -> Option<PathBuf> {
+    let dest = safe_join(images_dir, key).ok()?;
+    is_complete_image(&dest, key).then_some(dest)
+}
+
+fn is_complete_image(dir: &Path, key: &str) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let marker = dir.join(COMPLETE_MARKER);
+    if no_link_on_the_way(dir, &marker, true).is_err() {
+        return false;
+    }
+    std::fs::read_to_string(&marker).is_ok_and(|content| content == marker_content(key))
+}
+
+fn write_complete_marker(staging: &Path, key: &str) -> Result<(), String> {
+    let marker = staging.join(COMPLETE_MARKER);
+    if let Some(parent) = marker.parent() {
+        no_link_on_the_way(staging, parent, true)?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    no_link_on_the_way(staging, &marker, true)?;
+    std::fs::write(&marker, marker_content(key))
+        .map_err(|e| format!("writing {}: {e}", marker.display()))?;
+    set_mode(&marker, 0o644)?;
+    Ok(())
+}
+
+fn sweep_stale_staging(images_dir: &Path, stale_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(images_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(".unpack-") && !name.starts_with(".broken-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = modified.elapsed() else {
+            continue;
+        };
+        if age >= stale_age {
+            let _ = remove_tree_best_effort(&path);
+        }
+    }
+}
+
+struct LockFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for LockFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_image_lock(
+    images_dir: &Path,
+    dest: &Path,
+    key: &str,
+    stale_lock_age: Duration,
+) -> Result<Option<LockFileGuard>, String> {
+    let lock_path = safe_join(images_dir, &format!(".lock-{key}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        if is_complete_image(dest, key) {
+            return Ok(None);
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                let _ = writeln!(file, "pid={}", std::process::id());
+                return Ok(Some(LockFileGuard { path: lock_path }));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+                    if meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age >= stale_lock_age)
+                    {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                }
+                if started.elapsed() >= stale_lock_age {
+                    return Err(format!(
+                        "timed out waiting for concurrent image install of {key}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                return Err(format!("locking image cache {}: {e}", lock_path.display()));
+            }
+        }
+    }
+}
+
+/// Publish an immutable image into a trusted, operator-provisioned cache with
+/// cross-process pull coordination, completion-marker verification, and
+/// automatic recovery from interrupted or unmarked entries.
+pub(crate) fn install_image(
+    images_dir: &Path,
+    key: &str,
+    image: &Image,
+) -> Result<PathBuf, String> {
+    install_image_with_timeouts(images_dir, key, image, STALE_LOCK_AGE, STALE_STAGING_AGE)
+}
+
+fn install_image_with_timeouts(
+    images_dir: &Path,
+    key: &str,
+    image: &Image,
+    stale_lock_age: Duration,
+    stale_staging_age: Duration,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(images_dir).map_err(|e| format!("{}: {e}", images_dir.display()))?;
+    let dest = safe_join(images_dir, key)?;
+    if is_complete_image(&dest, key) {
+        return Ok(dest);
+    }
+    sweep_stale_staging(images_dir, stale_staging_age);
+
+    let Some(_lock) = acquire_image_lock(images_dir, &dest, key, stale_lock_age)? else {
+        return Ok(dest);
+    };
+    if is_complete_image(&dest, key) {
+        return Ok(dest);
+    }
+    // Recover from an interrupted or unmarked directory left at `dest`.
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        let broken = images_dir.join(format!(".broken-{}", uuid::Uuid::new_v4().simple()));
+        if std::fs::rename(&dest, &broken).is_ok() {
+            let _ = remove_tree_best_effort(&broken);
+        } else {
+            let _ = remove_tree_best_effort(&dest);
+        }
     }
 
     let staging = images_dir.join(format!(".unpack-{}", uuid::Uuid::new_v4().simple()));
-    if let Err(e) = unpack_into(&staging, image) {
+    if let Err(e) = unpack_into(&staging, image).and_then(|()| write_complete_marker(&staging, key))
+    {
         let _ = remove_tree_best_effort(&staging);
         return Err(e);
     }
     match std::fs::rename(&staging, &dest) {
         Ok(()) => Ok(dest),
-        Err(_) if dest.is_dir() => {
-            // Another concurrent pull finished the same digest first.
+        Err(_) if is_complete_image(&dest, key) => {
             let _ = remove_tree_best_effort(&staging);
             Ok(dest)
         }
@@ -1471,7 +1718,11 @@ fn unpack_into(root: &Path, image: &Image) -> Result<(), String> {
 /// can reach the disk that the resolution never followed; what is on disk is
 /// checked as well. The staging directory is this process's alone, so
 /// nothing changes it between the check and the write.
-fn no_link_on_the_way(root: &Path, path: &Path, include_last: bool) -> Result<(), String> {
+pub(crate) fn no_link_on_the_way(
+    root: &Path,
+    path: &Path,
+    include_last: bool,
+) -> Result<(), String> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| format!("image entry {} is outside the image", path.display()))?;
@@ -1499,7 +1750,7 @@ fn no_link_on_the_way(root: &Path, path: &Path, include_last: bool) -> Result<()
 
 /// Join a relative image entry path onto `root`, refusing absolute paths,
 /// parent traversal (`..`), or NUL bytes.
-fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.starts_with('/') || rel.contains('\0') {
         return Err(format!("invalid image entry path {rel:?}"));
     }
@@ -1515,25 +1766,25 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .map_err(|e| format!("chmod {}: {e}", path.display()))
 }
 
 #[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(unix)]
-fn make_symlink(target: &str, link: &Path) -> Result<(), String> {
+pub(crate) fn make_symlink(target: &str, link: &Path) -> Result<(), String> {
     std::os::unix::fs::symlink(target, link)
         .map_err(|e| format!("symlink {} -> {target}: {e}", link.display()))
 }
 
 #[cfg(not(unix))]
-fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
+pub(crate) fn make_symlink(_target: &str, _link: &Path) -> Result<(), String> {
     Err("unpacked OCI symlinks require Unix".to_string())
 }
 
@@ -1558,7 +1809,7 @@ pub(crate) fn make_owner_only_dir(dir: &Path) -> Result<(), String> {
 
 /// Remove a directory tree, making read-only directories owned by us writable
 /// first without ever following a symbolic link.
-fn remove_tree_best_effort(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_tree_best_effort(path: &Path) -> std::io::Result<()> {
     if !path.exists() && path.symlink_metadata().is_err() {
         return Ok(());
     }
@@ -1641,6 +1892,7 @@ mod tests {
     fn unpack_oci_image_writes_files_links_and_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = ProcessConfig {
+            build_proxy_port: None,
             agent: dir.path().join("agentd"),
             root_dir: dir.path().to_path_buf(),
             run_root: dir.path().join("run"),
@@ -1721,6 +1973,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let cfg = ProcessConfig {
+            build_proxy_port: None,
             agent: dir.path().join("agentd"),
             root_dir: dir.path().to_path_buf(),
             run_root: dir.path().join("run"),
@@ -1774,6 +2027,131 @@ mod tests {
         assert!(
             !outside.path().join("passwd").exists(),
             "the image wrote outside itself"
+        );
+    }
+
+    #[test]
+    fn shared_cache_key_accepts_only_sha256_digests() {
+        let hex = "a".repeat(64);
+        assert_eq!(
+            shared_cache_key(&format!("sha256:{hex}")),
+            Some(format!("sha256-{hex}"))
+        );
+        assert_eq!(
+            pinned_image_cache_key(&format!("docker.io/library/alpine@sha256:{hex}")),
+            Some(format!("sha256-{hex}"))
+        );
+        assert_eq!(shared_cache_key("latest"), None);
+        assert_eq!(shared_cache_key("sha256:short"), None);
+        assert_eq!(shared_cache_key("../escape"), None);
+        assert_eq!(pinned_image_cache_key("alpine:3.20"), None);
+    }
+
+    #[test]
+    fn install_image_writes_completion_marker_and_recovers_interrupted_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = format!("sha256-{}", "1".repeat(64));
+        // Simulate an interrupted entry lacking a completion marker and an old staging dir.
+        let broken = dir.path().join(&key);
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("stale.txt"), b"partial").unwrap();
+        let abandoned = dir.path().join(".unpack-deadbeef");
+        std::fs::create_dir_all(&abandoned).unwrap();
+        std::fs::write(abandoned.join("leftover"), b"tmp").unwrap();
+        assert!(cached_image(dir.path(), &key).is_none());
+
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "etc/ok.txt".to_string(),
+            Entry::File {
+                mode: 0o644,
+                data: b"complete\n".to_vec(),
+            },
+        );
+        let image = Image {
+            entries,
+            digest: format!("sha256:{}", "1".repeat(64)),
+            ..Image::default()
+        };
+        let installed = install_image_with_timeouts(
+            dir.path(),
+            &key,
+            &image,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(installed, broken);
+        assert_eq!(
+            cached_image(dir.path(), &key).as_deref(),
+            Some(installed.as_path())
+        );
+        assert!(
+            !installed.join("stale.txt").exists(),
+            "broken entry replaced"
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed.join("etc/ok.txt")).unwrap(),
+            "complete\n"
+        );
+        assert!(!abandoned.exists(), "abandoned staging dir swept");
+    }
+
+    #[test]
+    fn install_image_coordinates_concurrent_pulls_and_reclaims_stale_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = format!("sha256-{}", "2".repeat(64));
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "bin/hello".to_string(),
+            Entry::File {
+                mode: 0o755,
+                data: b"#!/bin/sh\necho hi\n".to_vec(),
+            },
+        );
+        let image = std::sync::Arc::new(Image {
+            entries,
+            digest: format!("sha256:{}", "2".repeat(64)),
+            ..Image::default()
+        });
+        // Plant an abandoned lock file and wait past stale_lock_age so it is reclaimed.
+        let lock = dir.path().join(format!(".lock-{key}"));
+        std::fs::write(&lock, "pid=999999\n").unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let root = dir.path().to_path_buf();
+            let k = key.clone();
+            let img = std::sync::Arc::clone(&image);
+            handles.push(std::thread::spawn(move || {
+                install_image_with_timeouts(
+                    &root,
+                    &k,
+                    &img,
+                    Duration::from_millis(20),
+                    Duration::from_secs(60),
+                )
+            }));
+        }
+        let paths: Vec<PathBuf> = handles
+            .into_iter()
+            .map(|h| h.join().unwrap().unwrap())
+            .collect();
+        for p in &paths {
+            assert_eq!(p, &dir.path().join(&key));
+            assert!(is_complete_image(p, &key));
+        }
+        assert!(!lock.exists(), "lock removed after install");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no staging/lock leftovers: {leftovers:?}"
         );
     }
 }

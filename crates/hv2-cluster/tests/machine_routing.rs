@@ -89,6 +89,8 @@ async fn node(
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -295,6 +297,8 @@ async fn machines_are_placed_found_and_kept_to_their_team_across_nodes() {
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -371,6 +375,8 @@ async fn a_machine_snapshots_disk_keeps_its_file_name_through_the_control_plane(
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -512,6 +518,8 @@ async fn a_machines_reverse_port_is_carried_to_its_node_as_its_team() {
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )

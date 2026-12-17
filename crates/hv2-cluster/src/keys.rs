@@ -738,7 +738,9 @@ impl ApiKeyPolicy {
             // making a template; everything else is a sandbox's. A create that
             // has to build its image also needs `templates`, which the handler
             // checks.
-            ["api", "v2", "images", ..] | ["api", "object-storage", ..] => ApiScope::Templates,
+            ["api", "v2", "images", ..]
+            | ["api", "v2", "contexts", ..]
+            | ["api", "object-storage", ..] => ApiScope::Templates,
             ["api", ..] => ApiScope::Sandboxes,
             ["v2", "sandboxes", ..] | ["sandboxes" | "sandbox-names", ..] => ApiScope::Sandboxes,
             ["v2" | "v3", "templates", ..] | ["templates" | "snapshots", ..] => ApiScope::Templates,

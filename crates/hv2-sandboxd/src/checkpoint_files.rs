@@ -804,24 +804,34 @@ struct Prefetch {
     on: bool,
     held: HashMap<String, OpResult>,
     held_bytes: usize,
+    max_file: u64,
+    max_bytes: u64,
+    max_held: usize,
 }
 
 impl Prefetch {
     fn new() -> Self {
+        Self::with_limits(BATCH_READ_FILE, BATCH_READ_BYTES, PREFETCH_HELD)
+    }
+
+    fn with_limits(max_file: u64, max_bytes: u64, max_held: usize) -> Self {
         Self {
             on: true,
             held: HashMap::new(),
             held_bytes: 0,
+            max_file,
+            max_bytes,
+            max_held,
         }
     }
 
     /// The operation that reads `entry` at `path` ahead, if it is worth one.
-    fn read_for(path: &str, entry: &DirEntry) -> Option<Operation> {
+    fn read_for(&self, path: &str, entry: &DirEntry) -> Option<Operation> {
         match entry.kind {
-            DirEntryKind::File if entry.size <= BATCH_READ_FILE => Some(Operation::ReadFile {
+            DirEntryKind::File if entry.size <= self.max_file => Some(Operation::ReadFile {
                 path: path.to_string(),
                 offset: 0,
-                length: BATCH_READ_FILE,
+                length: self.max_file,
             }),
             DirEntryKind::Symlink => Some(Operation::ReadLink {
                 path: path.to_string(),
@@ -850,23 +860,23 @@ impl Prefetch {
     ) {
         let mut paths = vec![first.0.to_string()];
         let mut ops: Vec<Operation> = Vec::new();
-        ops.extend(Self::read_for(first.0, first.1));
+        ops.extend(self.read_for(first.0, first.1));
         let mut bytes = first.1.size;
         for (path, _, entry) in stack.iter().rev().take(PREFETCH_LOOKAHEAD) {
             if self.held.contains_key(path) {
                 continue;
             }
-            let Some(op) = Self::read_for(path, entry) else {
+            let Some(op) = self.read_for(path, entry) else {
                 continue;
             };
             // Sizes come from the guest (a symlink's is not capped), so the
             // sums saturate rather than overflow.
             if ops.len() >= BATCH_READ_OPS
-                || bytes.saturating_add(entry.size) > BATCH_READ_BYTES
+                || bytes.saturating_add(entry.size) > self.max_bytes
                 || self
                     .held_bytes
                     .saturating_add((bytes as usize / 3).saturating_mul(4))
-                    > PREFETCH_HELD
+                    > self.max_held
             {
                 break;
             }
@@ -875,7 +885,7 @@ impl Prefetch {
             ops.push(op);
         }
         // `paths` has `first` first whether or not it had an operation.
-        if Self::read_for(first.0, first.1).is_none() {
+        if self.read_for(first.0, first.1).is_none() {
             paths.remove(0);
         }
         if ops.is_empty() {
@@ -908,9 +918,13 @@ impl Prefetch {
 /// A prefetched file read as the walk's own `read` would return it: `None`
 /// if it is not a clean, whole answer within `limit`, and the walk reads
 /// the path itself.
-fn prefetched_file(result: OpResult, limit: u64) -> Option<Result<Vec<u8>, AgentError>> {
+fn prefetched_file(
+    result: OpResult,
+    limit: u64,
+    batch_file: u64,
+) -> Option<Result<Vec<u8>, AgentError>> {
     match result {
-        OpResult::FileData { data, size } if size <= limit.min(BATCH_READ_FILE) => {
+        OpResult::FileData { data, size } if size <= limit.min(batch_file) => {
             let bytes = hv2_guest_agent::b64::decode(&data)?;
             // More than the size it claimed, or than the limit, is not a
             // clean answer: the walk's own read refuses it.
@@ -953,6 +967,470 @@ fn too_big(what: impl std::fmt::Display) -> Refused {
     refused(StatusCode::PAYLOAD_TOO_LARGE, what)
 }
 
+/// Export a quiesced build root directly into a staging directory without
+/// following guest symlinks on the host or buffering a compressed tar in RAM.
+///
+/// When `base_and_changes` supplies the build sandbox's immutable lowerdir and
+/// overlayfs upperdir, entries absent from the upperdir are cloned directly
+/// from the immutable lowerdir without extra guest RPCs.
+pub(crate) async fn export_rootfs_to_dir(
+    vm: &AgentVM,
+    dest: &std::path::Path,
+    base_and_changes: Option<(&std::path::Path, &std::path::Path)>,
+) -> Result<(), String> {
+    freeze_by_agent(vm).await.map_err(|error| match error {
+        FreezeError::Unsupported => "the guest agent cannot quiesce the build".into(),
+        FreezeError::Failed(reason) => reason,
+    })?;
+    let skipped = export_tree_to_dir(
+        vm,
+        dest,
+        base_and_changes,
+        &[".hv2", "proc", "sys", "dev", "run"],
+        2 << 30,
+        256 << 20,
+        Duration::from_secs(300),
+    )
+    .await
+    .map_err(|(_, msg)| msg)?
+    .ok_or("the guest agent does not support filesystem export")?;
+    if skipped > 0 {
+        return Err(format!("could not export {skipped} filesystem entries"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChangesState {
+    Absent,
+    PresentOrUnknown,
+}
+
+/// Check whether `rel` is definitely absent from the overlayfs upperdir
+/// `changes_root`, walking each component with `symlink_metadata` so symlinks
+/// are never followed and unreadable subuid directories fall back safely.
+fn changes_state(changes_root: &std::path::Path, rel: &str) -> ChangesState {
+    let mut cur = changes_root.to_path_buf();
+    let components: Vec<_> = std::path::Path::new(rel).components().collect();
+    for (idx, comp) in components.iter().enumerate() {
+        let std::path::Component::Normal(part) = comp else {
+            return ChangesState::PresentOrUnknown;
+        };
+        cur.push(part);
+        match std::fs::symlink_metadata(&cur) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ChangesState::Absent,
+            Ok(meta) if idx + 1 < components.len() && meta.file_type().is_dir() => {}
+            _ => return ChangesState::PresentOrUnknown,
+        }
+    }
+    ChangesState::PresentOrUnknown
+}
+
+fn hardlink_or_copy(src: &std::path::Path, dst: &std::path::Path, mode: u32) -> Result<(), String> {
+    let _ = std::fs::remove_file(dst);
+    if std::fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst)
+        .map_err(|e| format!("copying {} -> {}: {e}", src.display(), dst.display()))?;
+    crate::process_backend::set_mode(dst, mode & 0o777)
+}
+
+/// Copy a regular file directly from `changes_root` using `O_NOFOLLOW`,
+/// returning `Ok(true)` if copied or `Ok(false)` to fall back to the guest
+/// agent (for example, when a subuid-owned file is unreadable by the host uid).
+#[cfg(unix)]
+fn copy_upper_file_nofollow(
+    changes_root: &std::path::Path,
+    rel: &str,
+    expected_size: u64,
+    mode: u32,
+    dst: &std::path::Path,
+) -> Result<bool, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(upper_path) = crate::process_backend::safe_join(changes_root, rel) else {
+        return Ok(false);
+    };
+    if crate::process_backend::no_link_on_the_way(changes_root, &upper_path, true).is_err() {
+        return Ok(false);
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&upper_path) else {
+        return Ok(false);
+    };
+    if !meta.file_type().is_file() || meta.len() != expected_size {
+        return Ok(false);
+    }
+    let Ok(mut src) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&upper_path)
+    else {
+        return Ok(false);
+    };
+    let Ok(fd_meta) = src.metadata() else {
+        return Ok(false);
+    };
+    if !fd_meta.file_type().is_file() || fd_meta.len() != expected_size {
+        return Ok(false);
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let _ = std::fs::remove_file(dst);
+    let mut out =
+        std::fs::File::create(dst).map_err(|e| format!("creating {}: {e}", dst.display()))?;
+    let copied =
+        std::io::copy(&mut src, &mut out).map_err(|e| format!("copying {}: {e}", dst.display()))?;
+    if copied != expected_size {
+        let _ = std::fs::remove_file(dst);
+        return Ok(false);
+    }
+    crate::process_backend::set_mode(dst, mode & 0o777)?;
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+fn copy_upper_file_nofollow(
+    _changes_root: &std::path::Path,
+    _rel: &str,
+    _expected_size: u64,
+    _mode: u32,
+    _dst: &std::path::Path,
+) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// Clone an untouched subtree from an immutable `base_root` into `dest`,
+/// never following symlinks and enforcing the export's entry and byte caps.
+fn clone_unchanged_subtree(
+    base_root: &std::path::Path,
+    dest_root: &std::path::Path,
+    rel: &str,
+    entries: &mut usize,
+    input: &mut u64,
+    max_input: u64,
+    deferred_dir_modes: &mut Vec<(std::path::PathBuf, u32)>,
+) -> Result<bool, Refused> {
+    let io_err = |msg: String| refused(StatusCode::INTERNAL_SERVER_ERROR, msg);
+    let base_dir = crate::process_backend::safe_join(base_root, rel).map_err(io_err)?;
+    if crate::process_backend::no_link_on_the_way(base_root, &base_dir, true).is_err() {
+        return Ok(false);
+    }
+    let Ok(top_meta) = std::fs::symlink_metadata(&base_dir) else {
+        return Ok(false);
+    };
+    if !top_meta.file_type().is_dir() {
+        return Ok(false);
+    }
+    let mut stack = vec![rel.to_string()];
+    while let Some(cur_rel) = stack.pop() {
+        let src = crate::process_backend::safe_join(base_root, &cur_rel).map_err(io_err)?;
+        let dst = crate::process_backend::safe_join(dest_root, &cur_rel).map_err(io_err)?;
+        crate::process_backend::no_link_on_the_way(dest_root, &dst, true).map_err(io_err)?;
+        let meta = std::fs::symlink_metadata(&src)
+            .map_err(|e| io_err(format!("stat {}: {e}", src.display())))?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o777
+        };
+        #[cfg(not(unix))]
+        let mode = 0o755u32;
+        if meta.file_type().is_dir() {
+            std::fs::create_dir_all(&dst)
+                .map_err(|e| io_err(format!("mkdir {}: {e}", dst.display())))?;
+            deferred_dir_modes.push((dst, mode));
+            let dir_entries = std::fs::read_dir(&src)
+                .map_err(|e| io_err(format!("readdir {}: {e}", src.display())))?;
+            for item in dir_entries {
+                let item = item.map_err(|e| io_err(format!("readdir {}: {e}", src.display())))?;
+                let Some(name) = item.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                *entries += 1;
+                if *entries > MAX_ARCHIVE_ENTRIES {
+                    return Err(too_big(format!(
+                        "root filesystem holds more than {MAX_ARCHIVE_ENTRIES} entries"
+                    )));
+                }
+                stack.push(format!("{cur_rel}/{name}"));
+            }
+        } else if meta.file_type().is_file() {
+            let size = meta.len();
+            if *input + size > max_input {
+                return Err(too_big(format!(
+                    "{cur_rel:?} exceeds the {max_input}-byte export limit"
+                )));
+            }
+            *input += size;
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| io_err(format!("mkdir {}: {e}", parent.display())))?;
+            }
+            hardlink_or_copy(&src, &dst, mode).map_err(io_err)?;
+        } else if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&src)
+                .map_err(|e| io_err(format!("readlink {}: {e}", src.display())))?;
+            let target = target
+                .to_str()
+                .ok_or_else(|| io_err(format!("non-UTF-8 symlink target at {}", src.display())))?;
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| io_err(format!("mkdir {}: {e}", parent.display())))?;
+            }
+            let _ = std::fs::remove_file(&dst);
+            crate::process_backend::make_symlink(target, &dst).map_err(io_err)?;
+        }
+    }
+    Ok(true)
+}
+
+async fn export_tree_to_dir<G: GuestTree>(
+    guest: &G,
+    dest: &std::path::Path,
+    base_and_changes: Option<(&std::path::Path, &std::path::Path)>,
+    skip_at_root: &[&str],
+    max_input: u64,
+    max_file: u64,
+    deadline: Duration,
+) -> Result<Option<u64>, Refused> {
+    let started = std::time::Instant::now();
+    let top = match guest.stat("/").await {
+        Ok(entry) => entry,
+        Err(e) if is_unsupported_op(&e) => return Ok(None),
+        Err(e) => return Err(agent_refusal("/", &e)),
+    };
+    if top.kind != DirEntryKind::Dir {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "guest root is not a directory",
+        ));
+    }
+    let io_err = |msg: String| refused(StatusCode::INTERNAL_SERVER_ERROR, msg);
+    std::fs::create_dir_all(dest).map_err(|e| io_err(format!("{}: {e}", dest.display())))?;
+    let mut stack = vec![(String::new(), String::new(), top)];
+    let mut deferred_dir_modes: Vec<(std::path::PathBuf, u32)> = Vec::new();
+    let (mut entries, mut input, mut skipped) = (0usize, 0u64, 0u64);
+    let mut ahead = Prefetch::new();
+    while let Some((path, name, entry)) = stack.pop() {
+        if started.elapsed() > deadline {
+            return Err(refused(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("exporting the root filesystem took over {deadline:?}"),
+            ));
+        }
+        entries += 1;
+        if entries > MAX_ARCHIVE_ENTRIES {
+            return Err(too_big(format!(
+                "root filesystem holds more than {MAX_ARCHIVE_ENTRIES} entries"
+            )));
+        }
+        let shown = if path.is_empty() { "/" } else { &path };
+        match entry.kind {
+            DirEntryKind::Dir => {
+                if !name.is_empty() {
+                    if let Some((base_root, changes_root)) = base_and_changes {
+                        if changes_state(changes_root, &name) == ChangesState::Absent
+                            && clone_unchanged_subtree(
+                                base_root,
+                                dest,
+                                &name,
+                                &mut entries,
+                                &mut input,
+                                max_input,
+                                &mut deferred_dir_modes,
+                            )?
+                        {
+                            continue;
+                        }
+                    }
+                    let host_path =
+                        crate::process_backend::safe_join(dest, &name).map_err(io_err)?;
+                    crate::process_backend::no_link_on_the_way(dest, &host_path, true)
+                        .map_err(io_err)?;
+                    std::fs::create_dir_all(&host_path)
+                        .map_err(|e| io_err(format!("mkdir {}: {e}", host_path.display())))?;
+                    deferred_dir_modes.push((host_path, entry.mode & 0o777));
+                }
+                let (children, truncated) = match guest.list(shown).await {
+                    Ok(listed) => listed,
+                    Err(e) if is_unsupported_op(&e) => return Ok(None),
+                    Err(e) if is_missing(&e.to_string()) => continue,
+                    Err(e) => return Err(agent_refusal(shown, &e)),
+                };
+                if truncated {
+                    return Err(too_big(format!(
+                        "{shown:?} holds more entries than one listing carries"
+                    )));
+                }
+                for child in children.into_iter().rev() {
+                    if name.is_empty() && skip_at_root.contains(&child.name.as_str()) {
+                        continue;
+                    }
+                    let child_path = format!("{path}/{}", child.name);
+                    let child_name = if name.is_empty() {
+                        child.name.clone()
+                    } else {
+                        format!("{name}/{}", child.name)
+                    };
+                    stack.push((child_path, child_name, child));
+                }
+            }
+            DirEntryKind::File => {
+                let room = max_input.saturating_sub(input);
+                let limit = max_file.min(room);
+                if entry.size > limit {
+                    return Err(too_big(format!(
+                        "{shown:?} is {} bytes; export reads at most {max_file} of \
+                         one file and {max_input} in all",
+                        entry.size
+                    )));
+                }
+                if let Some((base_root, changes_root)) = base_and_changes {
+                    match changes_state(changes_root, &name) {
+                        ChangesState::Absent => {
+                            if let Ok(base_path) =
+                                crate::process_backend::safe_join(base_root, &name)
+                            {
+                                if crate::process_backend::no_link_on_the_way(
+                                    base_root, &base_path, true,
+                                )
+                                .is_ok()
+                                {
+                                    if let Ok(meta) = std::fs::symlink_metadata(&base_path) {
+                                        #[cfg(unix)]
+                                        let mode_ok = {
+                                            use std::os::unix::fs::PermissionsExt;
+                                            (meta.permissions().mode() & 0o777)
+                                                == (entry.mode & 0o777)
+                                        };
+                                        #[cfg(not(unix))]
+                                        let mode_ok = true;
+                                        if meta.file_type().is_file()
+                                            && meta.len() == entry.size
+                                            && mode_ok
+                                        {
+                                            let host_path =
+                                                crate::process_backend::safe_join(dest, &name)
+                                                    .map_err(io_err)?;
+                                            crate::process_backend::no_link_on_the_way(
+                                                dest, &host_path, false,
+                                            )
+                                            .map_err(io_err)?;
+                                            if let Some(parent) = host_path.parent() {
+                                                std::fs::create_dir_all(parent).map_err(|e| {
+                                                    io_err(format!(
+                                                        "mkdir {}: {e}",
+                                                        parent.display()
+                                                    ))
+                                                })?;
+                                            }
+                                            hardlink_or_copy(&base_path, &host_path, entry.mode)
+                                                .map_err(io_err)?;
+                                            input += entry.size;
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ChangesState::PresentOrUnknown => {
+                            let host_path =
+                                crate::process_backend::safe_join(dest, &name).map_err(io_err)?;
+                            crate::process_backend::no_link_on_the_way(dest, &host_path, false)
+                                .map_err(io_err)?;
+                            if copy_upper_file_nofollow(
+                                changes_root,
+                                &name,
+                                entry.size,
+                                entry.mode,
+                                &host_path,
+                            )
+                            .map_err(io_err)?
+                            {
+                                input += entry.size;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if ahead.on && entry.size <= ahead.max_file && !ahead.held.contains_key(shown) {
+                    ahead.fill(guest, (shown, &entry), &stack).await;
+                }
+                let read = match ahead
+                    .take(shown)
+                    .and_then(|r| prefetched_file(r, limit, ahead.max_file))
+                {
+                    Some(read) => read,
+                    None => guest.read(shown, limit).await,
+                };
+                let data = match read {
+                    Ok(data) => data,
+                    Err(e) if is_missing(&e.to_string()) => continue,
+                    Err(AgentError::Script(_)) => {
+                        skipped += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(agent_refusal(shown, &e)),
+                };
+                input += data.len() as u64;
+                let host_path = crate::process_backend::safe_join(dest, &name).map_err(io_err)?;
+                crate::process_backend::no_link_on_the_way(dest, &host_path, false)
+                    .map_err(io_err)?;
+                if let Some(parent) = host_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| io_err(format!("mkdir {}: {e}", parent.display())))?;
+                }
+                let _ = std::fs::remove_file(&host_path);
+                std::fs::write(&host_path, &data)
+                    .map_err(|e| io_err(format!("writing {}: {e}", host_path.display())))?;
+                crate::process_backend::set_mode(&host_path, entry.mode & 0o777).map_err(io_err)?;
+            }
+            DirEntryKind::Symlink => {
+                if ahead.on && !ahead.held.contains_key(shown) {
+                    ahead.fill(guest, (shown, &entry), &stack).await;
+                }
+                let read = match ahead.take(shown).and_then(prefetched_link) {
+                    Some(read) => read,
+                    None => guest.link(shown).await,
+                };
+                let target = match read {
+                    Ok(target) => target,
+                    Err(e) if is_unsupported_op(&e) => return Ok(None),
+                    Err(e) if is_missing(&e.to_string()) => continue,
+                    Err(e) if e.to_string().contains("UTF-8") => {
+                        skipped += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(agent_refusal(shown, &e)),
+                };
+                let host_path = crate::process_backend::safe_join(dest, &name).map_err(io_err)?;
+                crate::process_backend::no_link_on_the_way(dest, &host_path, false)
+                    .map_err(io_err)?;
+                if let Some(parent) = host_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| io_err(format!("mkdir {}: {e}", parent.display())))?;
+                }
+                let _ = std::fs::remove_file(&host_path);
+                crate::process_backend::make_symlink(&target, &host_path).map_err(io_err)?;
+            }
+            DirEntryKind::Other => skipped += 1,
+        }
+    }
+    for dir in ["bin", "sbin", "dev", "proc", "sys", "tmp", "etc", "root"] {
+        let host_path = crate::process_backend::safe_join(dest, dir).map_err(io_err)?;
+        if std::fs::symlink_metadata(&host_path).is_err() {
+            std::fs::create_dir_all(&host_path)
+                .map_err(|e| io_err(format!("mkdir {}: {e}", host_path.display())))?;
+        }
+    }
+    for (dir, mode) in deferred_dir_modes.into_iter().rev() {
+        crate::process_backend::no_link_on_the_way(dest, &dir, true).map_err(io_err)?;
+        crate::process_backend::set_mode(&dir, (mode & 0o777) | 0o700).map_err(io_err)?;
+    }
+    Ok(Some(skipped))
+}
+
 /// Build the gzipped tar of the directory `root` on the host, by walking it
 /// with the agent's `stat`, `list_dir`, `read_file` and `read_link` -- no
 /// shell, `tar` or `gzip` in the guest. Contents are at the top of the tar
@@ -974,6 +1452,27 @@ fn too_big(what: impl std::fmt::Display) -> Refused {
 ///
 /// `Ok(None)` when the agent predates one of the operations: use the shell.
 async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Archived>, Refused> {
+    archive_excluding(
+        guest,
+        root,
+        &SKIPPED_AT_ROOT,
+        MAX_ARCHIVE_INPUT,
+        MAX_ARCHIVE,
+        MAX_ARCHIVE_FILE,
+        ARCHIVE_DEADLINE,
+    )
+    .await
+}
+
+async fn archive_excluding<G: GuestTree>(
+    guest: &G,
+    root: &str,
+    skip_at_root: &[&str],
+    max_input: u64,
+    max_archive: u64,
+    max_file: u64,
+    deadline: Duration,
+) -> Result<Option<Archived>, Refused> {
     let started = std::time::Instant::now();
     let top = match guest.stat(root).await {
         Ok(entry) => entry,
@@ -1008,10 +1507,10 @@ async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Arc
     let (mut entries, mut input, mut skipped) = (0usize, 0u64, 0u64);
     let mut ahead = Prefetch::new();
     while let Some((path, name, entry)) = stack.pop() {
-        if started.elapsed() > ARCHIVE_DEADLINE {
+        if started.elapsed() > deadline {
             return Err(refused(
                 StatusCode::GATEWAY_TIMEOUT,
-                format!("the archive of {root:?} took over {ARCHIVE_DEADLINE:?} to build"),
+                format!("the archive of {root:?} took over {deadline:?} to build"),
             ));
         }
         entries += 1;
@@ -1041,8 +1540,7 @@ async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Arc
                     )));
                 }
                 for child in children.into_iter().rev() {
-                    if at_root && name.is_empty() && SKIPPED_AT_ROOT.contains(&child.name.as_str())
-                    {
+                    if at_root && name.is_empty() && skip_at_root.contains(&child.name.as_str()) {
                         continue;
                     }
                     let child_path = format!("{path}/{}", child.name);
@@ -1055,19 +1553,22 @@ async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Arc
                 }
             }
             DirEntryKind::File => {
-                let room = MAX_ARCHIVE_INPUT.saturating_sub(input);
-                let limit = MAX_ARCHIVE_FILE.min(room);
+                let room = max_input.saturating_sub(input);
+                let limit = max_file.min(room);
                 if entry.size > limit {
                     return Err(too_big(format!(
-                        "{shown:?} is {} bytes; an archive reads at most {MAX_ARCHIVE_FILE} of \
-                         one file and {MAX_ARCHIVE_INPUT} in all",
+                        "{shown:?} is {} bytes; an archive reads at most {max_file} of \
+                         one file and {max_input} in all",
                         entry.size
                     )));
                 }
                 if ahead.on && entry.size <= BATCH_READ_FILE && !ahead.held.contains_key(shown) {
                     ahead.fill(guest, (shown, &entry), &stack).await;
                 }
-                let read = match ahead.take(shown).and_then(|r| prefetched_file(r, limit)) {
+                let read = match ahead
+                    .take(shown)
+                    .and_then(|r| prefetched_file(r, limit, ahead.max_file))
+                {
                     Some(read) => read,
                     None => guest.read(shown, limit).await,
                 };
@@ -1111,9 +1612,9 @@ async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Arc
             }
             DirEntryKind::Other => skipped += 1,
         }
-        if tar.get_ref().get_ref().len() as u64 > MAX_ARCHIVE {
+        if tar.get_ref().get_ref().len() as u64 > max_archive {
             return Err(too_big(format!(
-                "the archive of {root:?} is over {MAX_ARCHIVE} bytes compressed"
+                "the archive of {root:?} is over {max_archive} bytes compressed"
             )));
         }
     }
@@ -1121,9 +1622,9 @@ async fn build_archive<G: GuestTree>(guest: &G, root: &str) -> Result<Option<Arc
         .into_inner()
         .and_then(flate2::write::GzEncoder::finish)
         .map_err(io)?;
-    if bytes.len() as u64 > MAX_ARCHIVE {
+    if bytes.len() as u64 > max_archive {
         return Err(too_big(format!(
-            "the archive of {root:?} is {} bytes; at most {MAX_ARCHIVE} are downloaded",
+            "the archive of {root:?} is {} bytes; at most {max_archive} are downloaded",
             bytes.len()
         )));
     }
@@ -1666,20 +2167,28 @@ mod tests {
             data: hv2_guest_agent::b64::encode(text.as_bytes()),
             size,
         };
-        assert_eq!(prefetched_file(ok(2, "hi"), 100).unwrap().unwrap(), b"hi");
+        assert_eq!(
+            prefetched_file(ok(2, "hi"), 100, BATCH_READ_FILE)
+                .unwrap()
+                .unwrap(),
+            b"hi"
+        );
         // Over the walk's limit: the walk's own read says so.
-        assert!(prefetched_file(ok(2, "hi"), 1).is_none());
+        assert!(prefetched_file(ok(2, "hi"), 1, BATCH_READ_FILE).is_none());
         // The file grew past what was asked for, or less came than its size.
-        assert!(prefetched_file(ok(BATCH_READ_FILE + 1, "hi"), u64::MAX).is_none());
-        assert!(prefetched_file(ok(5, "hi"), 100).is_none());
+        assert!(
+            prefetched_file(ok(BATCH_READ_FILE + 1, "hi"), u64::MAX, BATCH_READ_FILE).is_none()
+        );
+        assert!(prefetched_file(ok(5, "hi"), 100, BATCH_READ_FILE).is_none());
         // A guest claiming a small size and sending more than the limit.
-        assert!(prefetched_file(ok(1, "hello"), 3).is_none());
-        assert!(prefetched_file(OpResult::Acknowledged, 100).is_none());
+        assert!(prefetched_file(ok(1, "hello"), 3, BATCH_READ_FILE).is_none());
+        assert!(prefetched_file(OpResult::Acknowledged, 100, BATCH_READ_FILE).is_none());
         let failed = prefetched_file(
             OpResult::Failed {
                 message: "No such file".into(),
             },
             100,
+            BATCH_READ_FILE,
         )
         .unwrap();
         assert!(failed.unwrap_err().to_string().contains("No such file"));
@@ -1731,5 +2240,120 @@ mod tests {
         assert!(refused_path(&format!("/{}", "a".repeat(4096))).is_some());
         assert!(refused_path("/").is_none());
         assert!(refused_path("/etc/hostname").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn export_tree_to_dir_writes_files_strips_setuid_and_skips_virtual_roots() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut g = Fake {
+            batching: true,
+            ..Default::default()
+        };
+        g.add("/.hv2", DirEntryKind::Dir, 0o755, "");
+        g.add("/.hv2/agent", DirEntryKind::File, 0o755, "secret");
+        g.add("/proc", DirEntryKind::Dir, 0o555, "");
+        g.add("/proc/meminfo", DirEntryKind::File, 0o444, "mem");
+        g.add("/etc", DirEntryKind::Dir, 0o755, "");
+        g.add("/etc/built", DirEntryKind::File, 0o4755, "hello");
+        g.add("/etc/link", DirEntryKind::Symlink, 0o777, "built");
+        let dir = tempfile::tempdir().unwrap();
+        let skipped = export_tree_to_dir(
+            &g,
+            dir.path(),
+            None,
+            &[".hv2", "proc", "sys", "dev", "run"],
+            1 << 20,
+            1 << 20,
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(skipped, 0);
+        assert!(!dir.path().join(".hv2").exists());
+        assert!(!dir.path().join("proc/meminfo").exists());
+        assert!(dir.path().join("proc").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("etc/built")).unwrap(),
+            "hello"
+        );
+        let mode = std::fs::symlink_metadata(dir.path().join("etc/built"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o755, "setuid bit must be stripped");
+        assert_eq!(
+            std::fs::read_link(dir.path().join("etc/link")).unwrap(),
+            std::path::PathBuf::from("built")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn export_tree_to_dir_reuses_unchanged_base_entries_and_reads_modified_ones() {
+        let base = tempfile::tempdir().unwrap();
+        let changes = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        // Untouched subtree in base: /usr/unchanged/file.txt
+        std::fs::create_dir_all(base.path().join("usr/unchanged")).unwrap();
+        std::fs::write(base.path().join("usr/unchanged/file.txt"), "from-base").unwrap();
+        // Modified directory in changes: /etc/keep (unchanged), /etc/changed (overridden), /etc/deleted (removed)
+        std::fs::create_dir_all(base.path().join("etc")).unwrap();
+        std::fs::write(base.path().join("etc/keep"), "keep-me").unwrap();
+        std::fs::write(base.path().join("etc/changed"), "old").unwrap();
+        std::fs::write(base.path().join("etc/deleted"), "gone").unwrap();
+        std::fs::create_dir_all(changes.path().join("etc")).unwrap();
+        std::fs::write(changes.path().join("etc/changed"), "new-from-guest").unwrap();
+
+        let mut g = Fake {
+            batching: true,
+            ..Default::default()
+        };
+        g.add("/usr", DirEntryKind::Dir, 0o755, "");
+        g.add("/usr/unchanged", DirEntryKind::Dir, 0o755, "");
+        // Deliberately omit /usr/unchanged/file.txt from Fake: proving untouched subtree comes from base.
+        g.add("/etc", DirEntryKind::Dir, 0o755, "");
+        // Match mode of /etc/keep on disk.
+        let keep_mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(base.path().join("etc/keep"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        g.add("/etc/keep", DirEntryKind::File, keep_mode, "keep-me");
+        g.add("/etc/changed", DirEntryKind::File, 0o644, "new-from-guest");
+        // /etc/deleted is not listed by guest (whiteout in overlayfs).
+
+        let skipped = export_tree_to_dir(
+            &g,
+            dest.path(),
+            Some((base.path(), changes.path())),
+            &[".hv2", "proc", "sys", "dev", "run"],
+            1 << 20,
+            1 << 20,
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            std::fs::read_to_string(dest.path().join("usr/unchanged/file.txt")).unwrap(),
+            "from-base"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.path().join("etc/keep")).unwrap(),
+            "keep-me"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.path().join("etc/changed")).unwrap(),
+            "new-from-guest"
+        );
+        assert!(!dest.path().join("etc/deleted").exists());
     }
 }

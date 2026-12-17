@@ -913,6 +913,85 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
     Json(listed).into_response()
 }
 
+/// Daytona's view of a volume (`VolumeDto`); made when its directory was.
+fn daytona_view(root: &std::path::Path, meta: &Meta) -> Value {
+    let made_ms = std::fs::metadata(root.join(&meta.id))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    hv2_cluster::daytona::volume_v0(
+        &meta.id,
+        &meta.name,
+        meta.team.as_ref().map(TeamId::as_str),
+        made_ms,
+    )
+}
+
+/// Daytona's `GET /api/volumes`: every volume, for a caller without a team
+/// (the node's Daytona API serves no team; a control plane's does).
+pub(crate) fn daytona_list(state: &AppState) -> Vec<Value> {
+    let root = root(state);
+    all(state).iter().map(|m| daytona_view(&root, m)).collect()
+}
+
+/// The volume with this id, or this name.
+pub(crate) fn daytona_get(state: &AppState, key: &str, named: bool) -> Option<Value> {
+    let meta = if named {
+        by_name(state, None, key)
+    } else {
+        by_id(state, key)
+    }?;
+    Some(daytona_view(&root(state), &meta))
+}
+
+/// The status and message of an answer that is not a success.
+async fn failure(response: Response) -> (u16, String) {
+    let code = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default();
+    let message = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+    (code, message)
+}
+
+/// Daytona's `POST /api/volumes`, through [`create`].
+pub(crate) async fn daytona_create(
+    state: &Arc<AppState>,
+    name: &str,
+) -> Result<Value, (u16, String)> {
+    let response = create(
+        State(Arc::clone(state)),
+        HeaderMap::new(),
+        Json(NewVolume {
+            name: name.to_string(),
+        }),
+    )
+    .await;
+    if response.status() != StatusCode::CREATED {
+        return Err(failure(response).await);
+    }
+    daytona_get(state, name, true).ok_or((500, format!("volume {name} was made and is gone")))
+}
+
+/// Daytona's `DELETE /api/volumes/{id}`, through [`delete`].
+pub(crate) async fn daytona_delete(state: &Arc<AppState>, id: &str) -> Result<(), (u16, String)> {
+    let response = delete(
+        State(Arc::clone(state)),
+        HeaderMap::new(),
+        Path(id.to_string()),
+    )
+    .await;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(failure(response).await)
+    }
+}
+
 /// The volume `id`, if the caller's team may reach it. Another team's is
 /// not there, rather than forbidden.
 // The error is the reply, returned by the handler at once.

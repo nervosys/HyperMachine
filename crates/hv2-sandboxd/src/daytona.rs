@@ -24,16 +24,21 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, head, post};
 use axum::{Json, Router};
 use hv2_agent::AgentVM;
-use hv2_cluster::daytona::{self as dt, ApiError, CreatePlan, Source};
+use hv2_cluster::daytona::{self as dt, ApiError, CreatePlan, Source, StageBase};
+use hv2_cluster::daytona_contexts::{self, ContextStore, MAX_CONTEXT_BYTES};
 use hv2_cluster::model::SandboxRecord;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::{ActivityGuard, AppState};
+
+pub(crate) mod build_job;
+mod pty;
+mod tools;
 
 /// Longest one request holds waiting for a command; the SDK asks again.
 const HOLD_MAX: Duration = Duration::from_secs(25);
@@ -43,10 +48,27 @@ const FS_TIMEOUT: Duration = Duration::from_secs(60);
 const FILE_TIMEOUT: Duration = Duration::from_secs(330);
 /// Largest request body: an upload.
 const BODY_LIMIT: usize = 512 * 1024 * 1024;
+/// Largest build context upload body (plus framing margin).
+const CONTEXT_BODY_LIMIT: usize = MAX_CONTEXT_BYTES + (1 << 20);
 /// Largest file read back.
 const READ_LIMIT: u64 = 512 * 1024 * 1024;
 /// Command records kept, across all sandboxes; the oldest go first.
 const RECORDS_MAX: usize = 20_000;
+
+/// Build contexts uploaded to a standalone node (0.x `push-access` + 2.x `/api/v2/contexts`).
+static CONTEXTS: LazyLock<ContextStore> = LazyLock::new(ContextStore::new);
+
+/// Public routes mounted outside cluster-token auth: 0.x S3-compatible
+/// context uploads authenticated by the short-lived `x-amz-security-token`
+/// issued by `GET /api/object-storage/push-access`.
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new().route(
+        "/api/object-storage/s3/{bucket}/{*key}",
+        head(s3_head)
+            .put(s3_put)
+            .layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+    )
+}
 
 /// The routes, under `/api` (0.x) and `/api/v2` (2.x).
 pub(crate) fn router() -> Router<Arc<AppState>> {
@@ -56,11 +78,33 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/api/sandbox/{id}", get(get_v0).delete(delete_v0))
         .route("/api/sandbox/{id}/{action}", any(action_v0))
         .route("/api/sandbox/{id}/{action}/{arg}", any(action_v0_arg))
-        .route("/api/object-storage/push-access", any(push_access))
+        .route(
+            "/api/object-storage/push-access",
+            get(push_access).post(push_access),
+        )
+        .route("/api/snapshots", get(snapshots_v0))
+        .route("/api/snapshots/{id}", get(snapshot_get_v0))
+        .route("/api/volumes", get(volumes_v0).post(volume_create_v0))
+        .route("/api/volumes/by-name/{name}", get(volume_by_name_v0))
+        .route(
+            "/api/volumes/{id}",
+            get(volume_get_v0).delete(volume_delete_v0),
+        )
         .route("/api/v2/sandboxes", post(create_v2).get(list_v2))
         .route("/api/v2/sandboxes/search", get(search_v2))
         .route("/api/v2/sandboxes/{id}", get(get_v2).delete(delete_v2))
         .route("/api/v2/sandboxes/{id}/{action}", any(action_v2))
+        .route(
+            "/api/v2/contexts",
+            post(context_create_v2).layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v2/contexts/{id}",
+            get(context_get_v2)
+                .put(context_put_v2)
+                .delete(context_delete_v2)
+                .layer(axum::extract::DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)),
+        )
         .route("/api/v2/images", post(image_create_v2))
         .route("/api/v2/images/{id}", get(image_get_v2))
         .layer(axum::middleware::from_fn(no_team));
@@ -189,48 +233,179 @@ static RECIPE_BUILDS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The template a Daytona source names, built here if it has to be.
-async fn template_for(state: &Arc<AppState>, source: &Source) -> Result<String, ApiError> {
-    let recipe = match source {
+async fn template_for(
+    state: &Arc<AppState>,
+    source: &Source,
+    log: Option<Arc<build_job::BuildLog>>,
+) -> Result<String, ApiError> {
+    let (recipe, contexts, context_digests) = match source {
         // A name this node has a template for is that template, whether
         // given as a 0.x snapshot or a 2.x image.
         Source::Snapshot(name) | Source::Image(name) if has_template(state, name) => {
             return Ok(name.clone())
         }
         Source::Snapshot(reference) | Source::Image(reference) => {
-            dt::Recipe::Image(reference.clone())
+            (dt::Recipe::Image(reference.clone()), Vec::new(), Vec::new())
         }
         Source::Built(id) => {
-            let dockerfile = IMAGES
+            let img = IMAGES
                 .lock()
                 .get(id)
-                .map(|(d, _)| d.clone())
+                .cloned()
                 .ok_or_else(|| ApiError::new(404, format!("image {id} not found")))?;
-            dt::recipe(&dockerfile)?
+            let digests = if img.contexts.is_empty() {
+                Vec::new()
+            } else {
+                CONTEXTS.resolve_digests("", &img.contexts)?
+            };
+            let recipe = dt::recipe_with_contexts(&img.dockerfile, !img.contexts.is_empty())?;
+            (recipe, img.contexts, digests)
         }
-        Source::Dockerfile(dockerfile) => dt::recipe(dockerfile)?,
+        Source::Dockerfile { content, contexts } => {
+            let digests = if contexts.is_empty() {
+                Vec::new()
+            } else {
+                CONTEXTS.resolve_digests("", contexts)?
+            };
+            let recipe = dt::recipe_with_contexts(content, !contexts.is_empty())?;
+            (recipe, contexts.clone(), digests)
+        }
     };
-    let (image, steps) = match recipe {
-        dt::Recipe::Image(image) if has_template(state, &image) => return Ok(image),
-        dt::Recipe::Image(image) => return image_template(state, &image).await,
-        dt::Recipe::Steps {
-            ref image,
-            ref steps,
-        } => (image.clone(), steps.clone()),
+    let (stages, uses_context) = match &recipe {
+        dt::Recipe::Image(image) if has_template(state, image) => {
+            if let Some(log) = log {
+                log.push(&format!("Using existing image {image}"));
+            }
+            return Ok(image.clone());
+        }
+        dt::Recipe::Image(image) => {
+            if let Some(log) = &log {
+                log.push(&format!("Pulling {image}"));
+            }
+            let built = match &log {
+                Some(log) => {
+                    tokio::select! {
+                        result = image_template(state, image) => result?,
+                        () = log.wait_canceled() => return Err(ApiError::new(499, "build canceled")),
+                    }
+                }
+                None => image_template(state, image).await?,
+            };
+            if let Some(log) = log {
+                log.push(&format!("Image {image} ready"));
+            }
+            return Ok(built);
+        }
+        dt::Recipe::Stages {
+            stages,
+            uses_context,
+        } => (stages.clone(), *uses_context),
     };
-    let name = recipe.template_name(None);
+    let name = recipe.template_name(None, &context_digests);
     let lock = Arc::clone(RECIPE_BUILDS.lock().entry(name.clone()).or_default());
-    let _building = lock.lock().await;
-    if has_template(state, &name) {
-        return Ok(name);
-    }
-    // The steps start from a template of that name if there is one (`FROM
-    // base`), and otherwise from the image's own template, so a second
-    // recipe on one image pulls it once.
-    let from_template = has_template(state, &image);
-    crate::builds::build_steps(state, &name, &image, from_template, steps)
-        .await
-        .map_err(|error| ApiError::new(400, format!("building the Dockerfile: {error}")))?;
-    Ok(name)
+    let state = Arc::clone(state);
+    // Keep the recipe lock through publication and cleanup even if the
+    // requester disconnects. A retry can then reuse the finished template.
+    tokio::spawn(async move {
+        let _building = lock.lock().await;
+        if log.as_ref().is_some_and(|l| l.is_canceled()) {
+            return Err(ApiError::new(499, "build canceled"));
+        }
+        if has_template(&state, &name) {
+            if let Some(log) = log {
+                log.push("Using the existing template");
+            }
+            return Ok(name);
+        }
+        let ctx_sha = if uses_context {
+            let (tar_bytes, sha) = CONTEXTS.merge_contexts("", &contexts)?;
+            crate::builds::store_context_tar(&state, "", &sha, &tar_bytes)
+                .await
+                .map_err(|e| ApiError::new(500, format!("storing build context: {e}")))?;
+            Some(sha)
+        } else {
+            None
+        };
+        let last = stages.len() - 1;
+        let run_id = uuid::Uuid::new_v4().simple().to_string();
+        let mut built_templates: Vec<String> = Vec::with_capacity(stages.len());
+        let mut temp_templates: Vec<String> = Vec::new();
+        let outcome: Result<(), ApiError> = async {
+            for (idx, stage) in stages.iter().enumerate() {
+                if log.as_ref().is_some_and(|l| l.is_canceled()) {
+                    return Err(ApiError::new(499, "build canceled"));
+                }
+                let is_last = idx == last;
+                let stage_tpl = if is_last {
+                    name.clone()
+                } else {
+                    format!(
+                        "{}-s{idx}-{}",
+                        &name[..name.len().min(24)],
+                        &run_id[..6]
+                    )
+                };
+                if stages.len() > 1 {
+                    if let Some(log) = &log {
+                        log.push(&format!("Building stage {}/{}", idx + 1, stages.len()));
+                    }
+                }
+                let mut rendered_steps = Vec::with_capacity(stage.steps.len());
+                for step in &stage.steps {
+                    let stage_sha = match step.from_stage {
+                        Some(prev) => {
+                            let prev_tpl = &built_templates[prev];
+                            let src = step.args.first().map(String::as_str).unwrap_or("");
+                            if let Some(log) = &log {
+                                log.push(&format!("Copying {src} from stage {}", prev + 1));
+                            }
+                            let extracted = match &log {
+                                Some(log) => tokio::select! {
+                                    res = crate::builds::extract_from_template(&state, prev_tpl, src, "") => res,
+                                    () = log.wait_canceled() => return Err(ApiError::new(499, "build canceled")),
+                                },
+                                None => {
+                                    crate::builds::extract_from_template(&state, prev_tpl, src, "")
+                                        .await
+                                }
+                            }
+                            .map_err(|e| ApiError::new(400, format!("building the Dockerfile: {e}")))?;
+                            Some(extracted)
+                        }
+                        None => None,
+                    };
+                    rendered_steps.push(step.to_json(ctx_sha.as_deref(), stage_sha.as_deref()));
+                }
+                let (base, from_template) = match &stage.base {
+                    StageBase::Stage(prev) => (built_templates[*prev].clone(), true),
+                    StageBase::Image(img) => (img.clone(), has_template(&state, img)),
+                };
+                crate::builds::build_steps(
+                    &state,
+                    &stage_tpl,
+                    &base,
+                    from_template,
+                    rendered_steps,
+                    log.clone(),
+                )
+                .await
+                .map_err(|error| ApiError::new(400, format!("building the Dockerfile: {error}")))?;
+                built_templates.push(stage_tpl.clone());
+                if !is_last {
+                    temp_templates.push(stage_tpl);
+                }
+            }
+            Ok(())
+        }
+        .await;
+        for temp in temp_templates {
+            crate::builds::remove_built_template(&state, &temp).await;
+        }
+        outcome?;
+        Ok(name)
+    })
+    .await
+    .map_err(|error| ApiError::new(500, format!("Dockerfile build task: {error}")))?
 }
 
 /// The template built from `image`, building it if this node has none.
@@ -303,13 +478,45 @@ async fn image_template(state: &Arc<AppState>, image: &str) -> Result<String, Ap
 
 /// Make the sandbox a plan describes.
 async fn create(state: &Arc<AppState>, plan: CreatePlan) -> Result<SandboxRecord, ApiError> {
-    let template = template_for(state, &plan.source).await?;
+    create_with_log(state, plan, crate::new_sandbox_id(), None).await
+}
+
+async fn create_with_log(
+    state: &Arc<AppState>,
+    plan: CreatePlan,
+    id: String,
+    log: Option<Arc<build_job::BuildLog>>,
+) -> Result<SandboxRecord, ApiError> {
+    let template = template_for(state, &plan.source, log.clone()).await?;
+    if log.as_ref().is_some_and(|l| l.is_canceled()) {
+        return Err(ApiError::new(499, "build canceled"));
+    }
     let mut body = plan.sandbox;
     body["templateID"] = Value::String(template);
+    // A process sandbox's disk is what the node holds it to.
+    let cap = state
+        .process
+        .as_ref()
+        .filter(|p| p.wasm.is_none())
+        .and_then(|p| p.disk_bytes);
+    if let (Some(bytes), Some(metadata)) =
+        (cap, body.get_mut("metadata").and_then(Value::as_object_mut))
+    {
+        metadata.insert(
+            dt::DISK_KEY.to_string(),
+            Value::String(bytes.div_ceil(1 << 30).to_string()),
+        );
+    }
     let req: crate::NewSandbox =
         serde_json::from_value(body).map_err(|e| ApiError::new(400, format!("create: {e}")))?;
-    let response =
-        crate::create_sandbox(Arc::clone(state), req, dt::LIFETIME_SECS, HeaderMap::new()).await;
+    let response = crate::create_sandbox_with_id(
+        Arc::clone(state),
+        req,
+        dt::LIFETIME_SECS,
+        HeaderMap::new(),
+        id,
+    )
+    .await;
     let code = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
@@ -370,6 +577,26 @@ async fn create_v0(
         Ok(plan) => plan,
         Err(e) => return v0_error(&e),
     };
+    if headers.contains_key("x-daytona-sdk-version") {
+        if let Source::Dockerfile {
+            ref content,
+            ref contexts,
+        } = plan.source
+        {
+            if !contexts.is_empty() {
+                if let Err(e) = CONTEXTS.resolve_digests("", contexts) {
+                    return v0_error(&e);
+                }
+            }
+            if let Err(e) = dt::recipe_with_contexts(content, !contexts.is_empty()) {
+                return v0_error(&e);
+            }
+            return match build_job::start(state, plan, &toolbox) {
+                Ok(pending) => ok(pending),
+                Err(error) => v0_error(&error),
+            };
+        }
+    }
     match create(&state, plan).await {
         Ok(record) => ok(dt::sandbox_v0(&record, &toolbox, None)),
         Err(e) => v0_error(&e),
@@ -388,11 +615,18 @@ async fn list_v0(State(state): State<Arc<AppState>>, request: Request) -> Respon
         .filter(|r| dt::has_labels(r, &wanted))
         .map(|r| dt::sandbox_v0(r, &toolbox, None))
         .collect();
-    if request.uri().path().ends_with("/paginated") {
-        let total = items.len();
-        return ok(json!({ "items": items, "total": total, "page": 1, "totalPages": 1 }));
+    match dt::list_v0_body(
+        items,
+        request.uri().path().ends_with("/paginated"),
+        request.uri().query(),
+        request
+            .headers()
+            .get("x-daytona-sdk-version")
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        Ok(body) => ok(body),
+        Err(e) => v0_error(&e),
     }
-    ok(Value::Array(items))
 }
 
 async fn get_v0(
@@ -403,7 +637,7 @@ async fn get_v0(
     let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     match record(&state, &id) {
         Some(r) => ok(dt::sandbox_v0(&r, &toolbox, None)),
-        None => v0_error(&not_found(&id)),
+        None => build_job::descriptor(&id, &toolbox).map_or_else(|| v0_error(&not_found(&id)), ok),
     }
 }
 
@@ -413,6 +647,9 @@ async fn delete_v0(
     headers: HeaderMap,
 ) -> Response {
     let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
+    if let Some(response) = build_job::cancel(&id, &toolbox) {
+        return ok(response);
+    }
     match delete(&state, &id).await {
         Ok(r) => ok(dt::sandbox_v0(&r, &toolbox, Some("destroyed"))),
         Err(e) => v0_error(&e),
@@ -424,9 +661,26 @@ async fn action_v0(
     Path((id, action)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let toolbox = format!("{}/api/toolbox", dt::base_url(&headers));
     let done = match (method.as_str(), action.as_str()) {
+        ("GET", "build-logs-url") => {
+            return if build_job::has_logs(&id) {
+                ok(
+                    json!({"url": format!("{}/api/sandbox/{id}/build-logs", dt::base_url(&headers))}),
+                )
+            } else {
+                v0_error(&not_found(&id))
+            };
+        }
+        ("GET", "build-logs") => return build_job::logs(&id),
+        ("PUT", "labels") => {
+            return match set_labels(&state, &id, &body) {
+                Ok(labels) => ok(labels),
+                Err(e) => v0_error(&e),
+            }
+        }
         ("POST", "stop") => stop(&state, &id).await,
         ("POST", "start") => start(&state, &id).await,
         ("GET", "toolbox-proxy-url") => {
@@ -445,6 +699,102 @@ async fn action_v0(
     match done.and_then(|()| record(&state, &id).ok_or_else(|| not_found(&id))) {
         Ok(r) => ok(dt::sandbox_v0(&r, &toolbox, None)),
         Err(e) => v0_error(&e),
+    }
+}
+
+/// Replace a sandbox's labels, running or paused.
+fn set_labels(state: &AppState, id: &str, body: &[u8]) -> Result<Value, ApiError> {
+    let body: Value =
+        serde_json::from_slice(body).map_err(|e| ApiError::new(400, format!("body: {e}")))?;
+    if let Some(live) = state.sandboxes.lock().get_mut(id) {
+        return dt::replace_labels(&mut live.record, &body);
+    }
+    if let Some(paused) = state.paused.lock().get_mut(id) {
+        return dt::replace_labels(&mut paused.record, &body);
+    }
+    Err(not_found(id))
+}
+
+// ------------------------------------------------- snapshots and volumes
+
+/// The node's templates as Daytona snapshots: each one it can start, and
+/// each build in progress or failed.
+fn snapshots(state: &AppState) -> Vec<Value> {
+    let mut all: Vec<Value> = state
+        .initrds
+        .read()
+        .keys()
+        .map(|name| {
+            let sizes = crate::sizes_of(state, name);
+            dt::snapshot_v0(name, Some((sizes.cpus, sizes.memory_mb)), false, None, 0)
+        })
+        .collect();
+    for (name, build) in state.builds.lock().iter() {
+        all.push(match build {
+            crate::TemplateBuild::Building { .. } => dt::snapshot_v0(name, None, true, None, 0),
+            crate::TemplateBuild::Failed { error, .. } => {
+                dt::snapshot_v0(name, None, false, Some(error), 0)
+            }
+        });
+    }
+    all
+}
+
+async fn snapshots_v0(State(state): State<Arc<AppState>>, uri: axum::http::Uri) -> Response {
+    match dt::snapshots_page(snapshots(&state), uri.query()) {
+        Ok(page) => ok(page),
+        Err(e) => v0_error(&e),
+    }
+}
+
+async fn snapshot_get_v0(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    snapshots(&state)
+        .into_iter()
+        .find(|s| s["id"] == id.as_str())
+        .map_or_else(
+            || v0_error(&ApiError::new(404, format!("snapshot {id} not found"))),
+            ok,
+        )
+}
+
+async fn volumes_v0(State(state): State<Arc<AppState>>) -> Response {
+    ok(Value::Array(crate::volumes::daytona_list(&state)))
+}
+
+async fn volume_create_v0(State(state): State<Arc<AppState>>, body: axum::body::Bytes) -> Response {
+    let name = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|b| b.get("name").and_then(Value::as_str).map(str::to_string));
+    let Some(name) = name else {
+        return v0_error(&ApiError::new(400, "give a name"));
+    };
+    match crate::volumes::daytona_create(&state, &name).await {
+        Ok(volume) => ok(volume),
+        Err((code, message)) => v0_error(&ApiError::new(code, message)),
+    }
+}
+
+async fn volume_by_name_v0(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Response {
+    crate::volumes::daytona_get(&state, &name, true).map_or_else(
+        || v0_error(&ApiError::new(404, format!("volume {name} not found"))),
+        ok,
+    )
+}
+
+async fn volume_get_v0(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    crate::volumes::daytona_get(&state, &id, false).map_or_else(
+        || v0_error(&ApiError::new(404, format!("volume {id} not found"))),
+        ok,
+    )
+}
+
+async fn volume_delete_v0(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match crate::volumes::daytona_delete(&state, &id).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err((code, message)) => v0_error(&ApiError::new(code, message)),
     }
 }
 
@@ -472,12 +822,54 @@ async fn action_v0_arg(
     ))
 }
 
-async fn push_access() -> Response {
-    v0_error(&ApiError::new(
-        501,
-        "images with local files (build contexts) are not supported: use a registry image, or \
-         a Dockerfile with no local COPY or ADD",
-    ))
+async fn push_access(headers: HeaderMap) -> Response {
+    ok(CONTEXTS.issue_push_access(&dt::base_url(&headers), "", "hypermachine"))
+}
+
+async fn s3_head(
+    Path((bucket, key)): Path<(String, String)>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    let (org, hash) = match daytona_contexts::parse_s3_key(&key) {
+        Ok(pair) => pair,
+        Err(e) => return v0_error(&e),
+    };
+    let team = match CONTEXTS.authenticate_s3(&headers, uri.query(), &bucket, org) {
+        Ok(team) => team,
+        Err(e) => return v0_error(&e),
+    };
+    match CONTEXTS.ready_meta(&team, hash) {
+        Some((sha, size)) => (
+            StatusCode::OK,
+            [
+                (header::ETAG, format!("\"{sha}\"")),
+                (header::CONTENT_LENGTH, size.to_string()),
+            ],
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn s3_put(
+    Path((bucket, key)): Path<(String, String)>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (org, hash) = match daytona_contexts::parse_s3_key(&key) {
+        Ok(pair) => pair,
+        Err(e) => return v0_error(&e),
+    };
+    let team = match CONTEXTS.authenticate_s3(&headers, uri.query(), &bucket, org) {
+        Ok(team) => team,
+        Err(e) => return v0_error(&e),
+    };
+    match CONTEXTS.put_s3(&team, hash, &body, &headers) {
+        Ok(sha) => (StatusCode::OK, [(header::ETAG, format!("\"{sha}\""))]).into_response(),
+        Err(e) => v0_error(&e),
+    }
 }
 
 // ------------------------------------------------------------ 2.x main API
@@ -603,19 +995,80 @@ async fn action_v2(
     }
 }
 
-/// Images a 2.x client "built": the Dockerfile, kept until a sandbox uses
-/// it, by id.
-static IMAGES: LazyLock<Mutex<BTreeMap<String, (String, u64)>>> =
+async fn context_create_v2(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"));
+    let result = if is_json || body.is_empty() {
+        let parsed: Value = if body.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => return v2_error(&ApiError::new(400, format!("body: {e}"))),
+            }
+        };
+        let expected = match parsed.get("expected_sha256") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return v2_error(&ApiError::new(400, "expected_sha256 must be a string"));
+            }
+        };
+        CONTEXTS.create_v2_pending(&dt::base_url(&headers), "", expected)
+    } else {
+        CONTEXTS.create_v2_direct("", &body, &headers)
+    };
+    match result {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_get_v2(Path(id): Path<String>) -> Response {
+    match CONTEXTS.get_v2("", &id) {
+        Ok(v) => ok(v),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_put_v2(
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    match CONTEXTS.put_v2("", &id, &body, &headers) {
+        Ok(v) => ok(v),
+        Err(e) => v2_error(&e),
+    }
+}
+
+async fn context_delete_v2(Path(id): Path<String>) -> Response {
+    match CONTEXTS.delete_v2("", &id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => v2_error(&e),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BuiltImage {
+    dockerfile: String,
+    contexts: Vec<String>,
+    created_ms: u64,
+}
+
+/// Images a 2.x client "built": the Dockerfile and optional context IDs, kept
+/// until a sandbox uses it, by id.
+static IMAGES: LazyLock<Mutex<BTreeMap<String, BuiltImage>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 async fn image_create_v2(body: axum::body::Bytes) -> Response {
     let given: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    if given.get("context_upload_id").is_some_and(|v| !v.is_null()) {
-        return v2_error(&ApiError::new(
-            501,
-            "images with local files (build contexts) are not supported",
-        ));
-    }
+    let contexts = match daytona_contexts::extract_v2_image_contexts(&given) {
+        Ok(c) => c,
+        Err(e) => return v2_error(&e),
+    };
     let dockerfile = given
         .get("dockerfile")
         .and_then(Value::as_str)
@@ -633,14 +1086,29 @@ async fn image_create_v2(body: axum::body::Bytes) -> Response {
             "give a dockerfile or a registry source",
         ));
     };
+    let digests = if contexts.is_empty() {
+        Vec::new()
+    } else {
+        match CONTEXTS.resolve_digests("", &contexts) {
+            Ok(d) => d,
+            Err(e) => return v2_error(&e),
+        }
+    };
     // Refused now, rather than when a create first builds it.
-    if let Err(e) = dt::recipe(&dockerfile) {
+    if let Err(e) = dt::recipe_with_contexts(&dockerfile, !contexts.is_empty()) {
         return v2_error(&e);
     }
-    let id = dt::image_id(&dockerfile);
+    let id = dt::image_id_with_contexts(&dockerfile, &digests);
     {
         let mut images = IMAGES.lock();
-        images.insert(id.clone(), (dockerfile, crate::now_ms()));
+        images.insert(
+            id.clone(),
+            BuiltImage {
+                dockerfile,
+                contexts,
+                created_ms: crate::now_ms(),
+            },
+        );
         while images.len() > 10_000 {
             images.pop_first();
         }
@@ -650,7 +1118,7 @@ async fn image_create_v2(body: axum::body::Bytes) -> Response {
 
 async fn image_get_v2(Path(id): Path<String>) -> Response {
     match IMAGES.lock().get(&id) {
-        Some((_, created)) => ok(dt::image_v2(&id, *created)),
+        Some(img) => ok(dt::image_v2(&id, img.created_ms)),
         None => v2_error(&ApiError::new(404, format!("image {id} not found"))),
     }
 }
@@ -832,6 +1300,7 @@ fn forget_sandbox(sandbox: &str) {
         records.order.retain(|(s, _)| s != sandbox);
     }
     FACTS.lock().remove(sandbox);
+    pty::forget(sandbox);
     SESSIONS_V0.lock().remove(sandbox);
     SESSIONS_V2.lock().retain(|(s, _), _| s != sandbox);
 }
@@ -1267,7 +1736,21 @@ async fn toolbox_v0_call(state: &AppState, id: &str, call: Call) -> Result<Respo
 
     let (vm, active) = guest(state, id)?;
     let facts = facts(&vm, id).await?;
+    if parts.starts_with(&["process", "pty"]) {
+        return pty::route(id, vm, active, &facts, call).await;
+    }
     match (method, parts.as_slice()) {
+        ("GET", ["process", "interpreter", "execute"]) => {
+            let upgrade = call
+                .upgrade
+                .ok_or_else(|| ApiError::new(400, "WebSocket upgrade required"))?;
+            Ok(upgrade.on_upgrade(move |socket| {
+                dt::interpreter_socket(socket, move |body| async move {
+                    let _active = active;
+                    tools::interpreter(&vm, &facts, "execute", body).await
+                })
+            }))
+        }
         ("POST", ["process", "execute"]) => {
             let body = json_body(&call)?;
             let command = body
@@ -1392,6 +1875,9 @@ async fn toolbox_v0_call(state: &AppState, id: &str, call: Call) -> Result<Respo
         }
         ("GET", ["work-dir"]) => Ok(ok(json!({ "dir": facts.workdir }))),
         ("GET", ["user-home-dir"]) => Ok(ok(json!({ "dir": facts.home }))),
+        (method, parts) if tools::handles(method, parts) => {
+            tools::call_v0(&vm, &facts, &call).await
+        }
         _ => Err(unsupported_v0(&call)),
     }
 }

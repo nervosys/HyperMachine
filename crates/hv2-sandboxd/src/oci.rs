@@ -732,6 +732,15 @@ fn apply_layer(
     layer: impl Read,
     unpacked: &mut u64,
 ) -> Result<(), String> {
+    read_layer(entries, layer, unpacked, true)
+}
+
+fn read_layer(
+    entries: &mut BTreeMap<String, Entry>,
+    layer: impl Read,
+    unpacked: &mut u64,
+    whiteouts: bool,
+) -> Result<(), String> {
     let mut archive = tar::Archive::new(Capped::new(layer, unpacked));
     let mut seen = 0usize;
     for entry in archive.entries().map_err(|e| e.to_string())? {
@@ -752,12 +761,12 @@ fn apply_layer(
             Some((dir, name)) => (Some(dir), name),
             None => (None, path.as_str()),
         };
-        if name == ".wh..wh..opq" {
+        if whiteouts && name == ".wh..wh..opq" {
             let prefix = dir.map_or(String::new(), |d| format!("{d}/"));
             remove_under(entries, &prefix);
             continue;
         }
-        if let Some(hidden) = name.strip_prefix(".wh.") {
+        if let Some(hidden) = name.strip_prefix(".wh.").filter(|_| whiteouts) {
             let gone = dir.map_or(hidden.to_string(), |d| format!("{d}/{hidden}"));
             entries.remove(&gone);
             remove_under(entries, &format!("{gone}/"));

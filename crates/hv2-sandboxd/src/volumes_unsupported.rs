@@ -88,3 +88,24 @@ pub(crate) async fn update() -> Response {
 pub(crate) async fn remove_path() -> Response {
     refused()
 }
+
+/// Daytona's volume API: no volumes here.
+pub(crate) fn daytona_list(_state: &AppState) -> Vec<serde_json::Value> {
+    Vec::new()
+}
+pub(crate) fn daytona_get(
+    _state: &AppState,
+    _key: &str,
+    _by_name: bool,
+) -> Option<serde_json::Value> {
+    None
+}
+pub(crate) async fn daytona_create(
+    _state: &Arc<AppState>,
+    _name: &str,
+) -> Result<serde_json::Value, (u16, String)> {
+    Err((501, UNSUPPORTED.to_string()))
+}
+pub(crate) async fn daytona_delete(_state: &Arc<AppState>, _id: &str) -> Result<(), (u16, String)> {
+    Err((501, UNSUPPORTED.to_string()))
+}

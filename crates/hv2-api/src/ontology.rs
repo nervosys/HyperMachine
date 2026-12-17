@@ -8986,6 +8986,7 @@ mod tests {
             "schedule-receipts-trust-the-operator",
             "daytona-node-main-api-is-every-tenants",
             "daytona-records-and-lifecycle",
+            "daytona-git-credentials-enter-the-guest",
             "process-backend-shares-the-host-kernel",
             "wasm-backend-is-software-isolation",
             "varstore-erase-and-import-are-operator-only",
