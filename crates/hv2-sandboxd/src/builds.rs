@@ -911,7 +911,14 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
     } else {
         let requested = spec.from_template.as_deref().unwrap_or_default();
         let name = snapshots::untagged(requested);
+        let caller = hv2_cluster::ownership::RequestTeam(build.team.clone());
+        if !caller.may_name_template(name) {
+            return Err(base_step(format!("no template {requested:?}")));
+        }
         match snapshots::lookup(state, name) {
+            Some(snapshot) if !snapshots::usable_by(&snapshot, build.team.as_ref()) => {
+                return Err(base_step(format!("no template {requested:?}")));
+            }
             Some(snapshot) if snapshot.sizes.is_some() => {
                 return Err(base_step(format!(
                     "{requested:?} is a size of its own, and a template built on it would be too; \
@@ -919,7 +926,14 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
                 )));
             }
             Some(snapshot) => (snapshot.base.clone(), Some(snapshot)),
-            None if state.initrds.read().contains_key(name) => (name.to_string(), None),
+            None if state.initrds.read().contains_key(name) => {
+                if let Some(Some(owner)) = state.built_process_templates.read().get(name) {
+                    if build.team.as_ref() != Some(owner) {
+                        return Err(base_step(format!("no template {requested:?}")));
+                    }
+                }
+                (name.to_string(), None)
+            }
             None => return Err(base_step(format!("no template {requested:?}"))),
         }
     };
@@ -1029,7 +1043,7 @@ async fn run_process(
     let _slot = reserve(state, create_park(state), sizes.cpus)
         .await
         .map_err(&base_error)?;
-    let sandbox = format!("build-{}", build.build_id);
+    let sandbox = format!("build-{}", &build.build_id[..8]);
     let mut config = process.clone();
     // A runtime mount must not become part of a published image.
     config.binds.clear();
@@ -1104,7 +1118,8 @@ async fn process_build_proxy() -> Result<Option<hv2_net::forward_proxy::ForwardP
         return Ok(None);
     }
     let policy = NetworkPolicy::from_e2b(Some(false), &hosts, &[], &[], Verdict::Deny)
-        .map_err(|error| format!("HV2_PROCESS_BUILD_EGRESS: {error}"))?;
+        .map_err(|error| format!("HV2_PROCESS_BUILD_EGRESS: {error}"))?
+        .with_host_addresses(&hv2_net::network_policy::host_interface_addresses());
     hv2_net::forward_proxy::ForwardProxy::start(policy, None)
         .await
         .map(Some)
@@ -1412,19 +1427,27 @@ async fn finalize(
                 .await
                 .map_err(&finalize)?;
         }
-        let staging = crate::process_backend::stage_image_dir(process).map_err(&finalize)?;
+        struct StagingGuard(Option<std::path::PathBuf>);
+        impl Drop for StagingGuard {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = crate::process_backend::remove_tree_best_effort(&dir);
+                }
+            }
+        }
+        let mut staging_guard = StagingGuard(Some(
+            crate::process_backend::stage_image_dir(process).map_err(&finalize)?,
+        ));
+        let staging = staging_guard.0.as_ref().expect("staging path set").clone();
         let base_root = state.initrds.read().get(base).map(std::path::PathBuf::from);
         let changes_root = crate::process_backend::changes_dir(process, sandbox_id);
         let base_and_changes = base_root
             .as_deref()
             .filter(|dir| dir.is_dir())
             .zip(changes_root.as_deref());
-        if let Err(error) =
-            crate::checkpoint_files::export_rootfs_to_dir(vm, &staging, base_and_changes).await
-        {
-            let _ = crate::process_backend::remove_tree_best_effort(&staging);
-            return Err(finalize(error));
-        }
+        crate::checkpoint_files::export_rootfs_to_dir(vm, &staging, base_and_changes)
+            .await
+            .map_err(&finalize)?;
         let root = crate::process_backend::commit_staged_image(
             process,
             &build.template,
@@ -1432,10 +1455,38 @@ async fn finalize(
             &staging,
         )
         .map_err(&finalize)?;
-        state
-            .built_process_templates
-            .write()
-            .insert(build.template.clone(), build.owner());
+        // Ownership transferred from `staging` to `root`; guard `root` until publication succeeds.
+        staging_guard.0 = Some(root.clone());
+        {
+            let mut owners = state.built_process_templates.write();
+            let initrds = state.initrds.read();
+            let is_built_process = owners.contains_key(&build.template);
+            if initrds.contains_key(&build.template) && !is_built_process {
+                return Err(finalize(format!(
+                    "{} is a template built from an image; build under another name",
+                    build.template
+                )));
+            }
+            if let Some(owner) = build.owner() {
+                if snapshots::lookup(state, &build.template)
+                    .is_some_and(|existing| snapshots::held_by_other(&existing, &owner))
+                {
+                    return Err(finalize(format!(
+                        "the template name {} is taken",
+                        build.template
+                    )));
+                }
+                if let Some(existing_owner) = owners.get(&build.template) {
+                    if existing_owner.as_ref() != Some(&owner) {
+                        return Err(finalize(format!(
+                            "the template name {} is taken",
+                            build.template
+                        )));
+                    }
+                }
+            }
+            owners.insert(build.template.clone(), build.owner());
+        }
         super::offer(
             state,
             &build.template,
@@ -1444,6 +1495,7 @@ async fn finalize(
         )
         .await
         .map_err(&finalize)?;
+        staging_guard.0 = None;
         snapshots::announce(state).await;
         build.log(
             "info",
@@ -1782,10 +1834,11 @@ async fn ensure_user(
     }
     tracing::debug!("USER {user}: not in /etc/passwd, falling back to shell");
     let u = quote(user);
+    let home = quote(&format!("/home/{user}"));
     let script = format!(
         "id -u {u} >/dev/null 2>&1 || {{ \
            if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/sh {u}; \
-           else /bin/busybox adduser -D -h /home/{user} -s /bin/sh {u}; fi; }}"
+           else /bin/busybox adduser -D -h {home} -s /bin/sh {u}; fi; }}"
     );
     run_command(vm, build, step, &script, "root", context)
         .await
@@ -2617,6 +2670,9 @@ pub(crate) async fn extract_route(
         Err(refused) => return refused,
     };
     let name = snapshots::untagged(&template);
+    if !hv2_cluster::ownership::RequestTeam(team.clone()).may_name_template(name) {
+        return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
+    }
     if let Some(snap) = snapshots::lookup(&state, name) {
         if !snapshots::usable_by(&snap, team.as_ref()) {
             return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
@@ -2818,6 +2874,7 @@ fn extract_from_process_rootfs(root: &std::path::Path, norm: &str) -> Result<Vec
     let is_glob = norm.contains(['*', '?', '[']);
     let mut entries = Vec::new();
     let mut total_bytes = 0u64;
+    let mut visited = 0usize;
 
     if !is_glob && !norm.is_empty() {
         let target = crate::process_backend::safe_join(root, norm)?;
@@ -2832,6 +2889,7 @@ fn extract_from_process_rootfs(root: &std::path::Path, norm: &str) -> Result<Vec
             &meta,
             &mut entries,
             &mut total_bytes,
+            &mut visited,
             None,
         )?;
         return encode_extracted_tar(entries, norm);
@@ -2862,11 +2920,14 @@ fn extract_from_process_rootfs(root: &std::path::Path, norm: &str) -> Result<Vec
             &walk_rel,
             &mut entries,
             &mut total_bytes,
+            &mut visited,
             filter,
         )?;
     }
     encode_extracted_tar(entries, norm)
 }
+
+const MAX_STAGE_EXTRACT_VISITED: usize = 200_000;
 
 fn collect_host_path(
     root: &std::path::Path,
@@ -2875,10 +2936,17 @@ fn collect_host_path(
     meta: &std::fs::Metadata,
     entries: &mut Vec<ExtractedEntry>,
     total_bytes: &mut u64,
+    visited: &mut usize,
     filter: Option<&str>,
 ) -> Result<(), String> {
     if is_virtual_top(rel) {
         return Ok(());
+    }
+    *visited += 1;
+    if *visited > MAX_STAGE_EXTRACT_VISITED {
+        return Err(format!(
+            "COPY --from scanned more than {MAX_STAGE_EXTRACT_VISITED} entries"
+        ));
     }
     let matched = filter.is_none_or(|pat| glob_matches_or_descendant(pat, rel));
     let ft = meta.file_type();
@@ -2912,7 +2980,7 @@ fn collect_host_path(
                 mode: file_mode(meta),
             });
         }
-        walk_host_dir(root, abs, rel, entries, total_bytes, filter)?;
+        walk_host_dir(root, abs, rel, entries, total_bytes, visited, filter)?;
         return Ok(());
     }
     if ft.is_file() && matched {
@@ -2939,6 +3007,7 @@ fn walk_host_dir(
     rel_prefix: &str,
     entries: &mut Vec<ExtractedEntry>,
     total_bytes: &mut u64,
+    visited: &mut usize,
     filter: Option<&str>,
 ) -> Result<(), String> {
     let mut children: Vec<_> = std::fs::read_dir(dir)
@@ -2964,6 +3033,7 @@ fn walk_host_dir(
             &meta,
             entries,
             total_bytes,
+            visited,
             filter,
         )?;
     }
@@ -3030,9 +3100,16 @@ async fn collect_guest_extract(vm: &AgentVM, norm: &str) -> Result<Vec<u8>, Stri
         format!("/{start_rel}")
     };
     let mut stack: Vec<(String, String)> = vec![(guest_start, start_rel)];
+    let mut visited = 0usize;
     while let Some((guest_path, rel)) = stack.pop() {
         if !rel.is_empty() && is_virtual_top(&rel) {
             continue;
+        }
+        visited += 1;
+        if visited > MAX_STAGE_EXTRACT_VISITED {
+            return Err(format!(
+                "COPY --from scanned more than {MAX_STAGE_EXTRACT_VISITED} entries"
+            ));
         }
         let stat = match vm.stat_in_guest(&guest_path, false, AGENT_TIMEOUT).await {
             Ok(s) => s,

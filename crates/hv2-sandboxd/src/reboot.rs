@@ -276,6 +276,30 @@ pub(crate) async fn reboot(
         ));
     }
 
+    // Reserve any additional CPU budget permits BEFORE stopping the running guest.
+    let mut extra_cores = None;
+    if let (Some(new_size), Some((budget, sem))) = (size, &state.core_slots) {
+        if new_size.cpus > *budget {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "this node has a {budget}-core budget and the guest needs {} cores",
+                    new_size.cpus
+                ),
+            ));
+        }
+        if new_size.cpus > record.cpu_count {
+            let delta = new_size.cpus - record.cpu_count;
+            let permit = sem.clone().try_acquire_many_owned(delta).map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not enough free CPU budget on this node to resize".into(),
+                )
+            })?;
+            extra_cores = Some(permit);
+        }
+    }
+
     let started = Instant::now();
     // Unroutable while it is down, and its guest gone before another starts.
     forwards::stop(state, sandbox_id);
@@ -320,10 +344,11 @@ pub(crate) async fn reboot(
     .map_err(|(status, e)| (status, format!("rebooting {sandbox_id}: {e}")))?;
 
     // The swap, still under the transition lock.
-    let Some(old) = state.sandboxes.lock().remove(sandbox_id) else {
+    let Some(mut old) = state.sandboxes.lock().remove(sandbox_id) else {
         let _ = running.vm.stop().await;
         return Ok(false);
     };
+    let old_cpus = old.record.cpu_count;
     let _ = old.process_shutdown.send(());
     if let Some(network) = old.network {
         network.bridge.abort();
@@ -337,6 +362,18 @@ pub(crate) async fn reboot(
     if let Some(size) = resized {
         record.cpu_count = size.cpus;
         record.memory_mb = size.memory_mb;
+        if let Some(extra) = extra_cores.take() {
+            if let Some(held_cores) = old._slot._cores.as_mut() {
+                held_cores.merge(extra);
+            } else {
+                old._slot._cores = Some(extra);
+            }
+        } else if size.cpus < old_cpus {
+            if let Some(held_cores) = old._slot._cores.as_mut() {
+                let release = (old_cpus - size.cpus) as usize;
+                let _ = held_cores.split(release);
+            }
+        }
     }
     register(
         state,

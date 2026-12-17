@@ -439,9 +439,29 @@ async fn image_template(state: &Arc<AppState>, image: &str) -> Result<String, Ap
         }
     };
     if start {
+        // Guard against cancellation or client disconnect dropping this future
+        // mid-build so `state.builds[name]` is never left permanently `Building`.
+        struct BuildSlotGuard {
+            state: Arc<AppState>,
+            name: String,
+            armed: bool,
+        }
+        impl Drop for BuildSlotGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.state.builds.lock().remove(&self.name);
+                }
+            }
+        }
+        let mut guard = BuildSlotGuard {
+            state: Arc::clone(state),
+            name: name.clone(),
+            armed: true,
+        };
         let sizes = crate::Sizes::of(&state.opts);
         let outcome = crate::build_from_image(state, &name, image, None, sizes).await;
         let mut builds = state.builds.lock();
+        guard.armed = false;
         match outcome {
             Ok(()) => {
                 builds.remove(&name);
@@ -1789,23 +1809,42 @@ async fn toolbox_v0_call(state: &AppState, id: &str, call: Call) -> Result<Respo
             Ok(ok(json!({})))
         }
         ("POST", ["files", "bulk-download"]) => {
+            const MAX_BULK_DOWNLOAD_PATHS: usize = 256;
             let body = json_body(&call)?;
-            let mut out = Vec::new();
-            for path in body
+            let paths: Vec<&str> = body
                 .get("paths")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-            {
+                .collect();
+            if paths.len() > MAX_BULK_DOWNLOAD_PATHS {
+                return Err(ApiError::new(
+                    400,
+                    format!("bulk-download accepts at most {MAX_BULK_DOWNLOAD_PATHS} paths"),
+                ));
+            }
+            let mut out = Vec::with_capacity(paths.len());
+            let mut total_bytes: u64 = 0;
+            for path in paths {
+                let remaining = READ_LIMIT.saturating_sub(total_bytes);
+                if remaining == 0 {
+                    return Err(ApiError::new(
+                        413,
+                        format!("bulk-download exceeds {READ_LIMIT} byte total limit"),
+                    ));
+                }
                 let full = guest_path(&facts, path);
-                match vm.read_file_in_guest(&full, READ_LIMIT, FILE_TIMEOUT).await {
-                    Ok(data) => out.push((
-                        "file".to_string(),
-                        Some(path.to_string()),
-                        "application/octet-stream".to_string(),
-                        data,
-                    )),
+                match vm.read_file_in_guest(&full, remaining, FILE_TIMEOUT).await {
+                    Ok(data) => {
+                        total_bytes = total_bytes.saturating_add(data.len() as u64);
+                        out.push((
+                            "file".to_string(),
+                            Some(path.to_string()),
+                            "application/octet-stream".to_string(),
+                            data,
+                        ));
+                    }
                     Err(_) => out.push((
                         "error".to_string(),
                         Some(path.to_string()),

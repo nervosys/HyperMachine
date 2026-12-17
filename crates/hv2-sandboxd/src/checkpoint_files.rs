@@ -1060,9 +1060,9 @@ fn copy_upper_file_nofollow(
     if !meta.file_type().is_file() || meta.len() != expected_size {
         return Ok(false);
     }
-    let Ok(mut src) = std::fs::OpenOptions::new()
+    let Ok(src) = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&upper_path)
     else {
         return Ok(false);
@@ -1079,8 +1079,9 @@ fn copy_upper_file_nofollow(
     let _ = std::fs::remove_file(dst);
     let mut out =
         std::fs::File::create(dst).map_err(|e| format!("creating {}: {e}", dst.display()))?;
-    let copied =
-        std::io::copy(&mut src, &mut out).map_err(|e| format!("copying {}: {e}", dst.display()))?;
+    let mut limited = std::io::Read::take(src, expected_size.saturating_add(1));
+    let copied = std::io::copy(&mut limited, &mut out)
+        .map_err(|e| format!("copying {}: {e}", dst.display()))?;
     if copied != expected_size {
         let _ = std::fs::remove_file(dst);
         return Ok(false);

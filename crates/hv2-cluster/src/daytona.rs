@@ -233,6 +233,39 @@ fn int(body: &Value, key: &str) -> Option<u64> {
     }
 }
 
+/// Strictly parse an optional positive CPU count so negative, zero, fractional,
+/// or wrong-type values return `400` instead of silently falling back to defaults.
+fn optional_positive_cpu(body: &Value, key: &str) -> Result<Option<u64>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let valid = n.as_u64().or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f > 0.0 && *f <= 1024.0)
+                    .map(|f| f.ceil() as u64)
+            });
+            match valid {
+                Some(v) if v > 0 => Ok(Some(v)),
+                _ => Err(ApiError::new(
+                    400,
+                    format!("{key} must be a positive number"),
+                )),
+            }
+        }
+        Some(Value::String(s)) => match s.trim().parse::<u64>() {
+            Ok(v) if v > 0 => Ok(Some(v)),
+            _ => Err(ApiError::new(
+                400,
+                format!("{key} must be a positive number"),
+            )),
+        },
+        Some(_) => Err(ApiError::new(
+            400,
+            format!("{key} must be a positive number"),
+        )),
+    }
+}
+
 fn string_map(body: &Value, key: &str) -> Result<BTreeMap<String, String>, ApiError> {
     match body.get(key) {
         None | Some(Value::Null) => Ok(BTreeMap::new()),
@@ -389,8 +422,9 @@ pub fn plan_v0(body: &Value) -> Result<CreatePlan, ApiError> {
     };
     // autoStopInterval: minutes idle before it stops; 0 is never.
     let stop = int(body, "autoStopInterval").unwrap_or(DEFAULT_AUTO_STOP_MINUTES);
+    let cpu = optional_positive_cpu(body, "cpu")?;
     let sandbox = new_sandbox(
-        int(body, "cpu"),
+        cpu,
         int(body, "memory").map(|gib| gib.saturating_mul(1024)),
         string_map(body, "env")?,
         create_labels(body)?,
@@ -422,7 +456,10 @@ pub fn plan_v2(body: &Value) -> Result<CreatePlan, ApiError> {
         Source::Image(image.to_string())
     };
     let memory_mib = int(body, "memory_mib").or_else(|| int(body, "memory_max_mib"));
-    let cpu = int(body, "cpu").or_else(|| int(body, "cores_max"));
+    let cpu = match optional_positive_cpu(body, "cpu")? {
+        Some(v) => Some(v),
+        None => optional_positive_cpu(body, "cores_max")?,
+    };
     let block_all = body
         .get("network_policy")
         .and_then(|p| p.get("block_all"))
@@ -699,7 +736,7 @@ pub fn snapshots_page(mut items: Vec<Value>, query: Option<&str>) -> Result<Valu
     let pages = total.div_ceil(limit).max(1);
     let shown: Vec<Value> = items
         .into_iter()
-        .skip((page - 1) * limit)
+        .skip((page - 1).saturating_mul(limit))
         .take(limit)
         .collect();
     Ok(json!({ "items": shown, "total": total, "page": page, "totalPages": pages }))
@@ -892,7 +929,33 @@ pub fn recipe(dockerfile: &str) -> Result<Recipe, ApiError> {
 ///
 /// 400 for a Dockerfile the parser refuses, an invalid `COPY --from` stage
 /// reference, or local `COPY`/`ADD` when `has_contexts` is false.
+/// Maximum Dockerfile size and stage count accepted by Daytona builds so
+/// adversarial multi-stage inputs cannot cause quadratic parsing allocations.
+pub const MAX_DOCKERFILE_BYTES: usize = 256 * 1024;
+const MAX_DOCKERFILE_STAGES: usize = 64;
+
 pub fn recipe_with_contexts(dockerfile: &str, has_contexts: bool) -> Result<Recipe, ApiError> {
+    if dockerfile.len() > MAX_DOCKERFILE_BYTES {
+        return Err(ApiError::new(
+            400,
+            format!("Dockerfile exceeds {MAX_DOCKERFILE_BYTES} byte limit"),
+        ));
+    }
+    let from_count = dockerfile
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.len() >= 5
+                && trimmed[..4].eq_ignore_ascii_case("FROM")
+                && trimmed.as_bytes()[4].is_ascii_whitespace()
+        })
+        .count();
+    if from_count > MAX_DOCKERFILE_STAGES {
+        return Err(ApiError::new(
+            400,
+            format!("Dockerfile exceeds maximum of {MAX_DOCKERFILE_STAGES} stages"),
+        ));
+    }
     let plans = hv2_dockerfile::parse_stages(dockerfile, &BTreeMap::new())
         .map_err(|e| ApiError::new(400, format!("Dockerfile: {e}")))?;
     let last = plans.len() - 1;
@@ -1190,7 +1253,10 @@ pub fn session_script(
     merge_stderr: bool,
 ) -> String {
     let dir = sh_quote(&session_dir(session));
-    let init = preamble(init_cwd, init_env).replace(" || exit 1", " 2>/dev/null");
+    let mut init = preamble(None, init_env);
+    if let Some(cwd) = init_cwd.filter(|c| !c.is_empty()) {
+        init.push_str(&format!("cd -- {} 2>/dev/null\n", sh_quote(cwd)));
+    }
     let merge = if merge_stderr { "exec 2>&1\n" } else { "" };
     format!(
         "__hm_d={dir}\n\
@@ -1865,6 +1931,39 @@ Content-Type: application/octet-stream\r\n\r\nhello\r\n--XyZ--\r\n";
             let _ = std::fs::remove_dir_all(session_dir(&session));
             let _ = std::fs::remove_dir_all(&home);
         }
+    }
+
+    #[test]
+    fn snapshots_page_handles_huge_page_without_overflow() {
+        let query = format!("page={}&limit=10", usize::MAX);
+        let page = snapshots_page(vec![json!({ "name": "base" })], Some(&query)).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 0);
+        assert_eq!(page["total"], 1);
+    }
+
+    #[test]
+    fn create_plans_reject_invalid_cpu_and_oversized_dockerfiles() {
+        assert_eq!(plan_v0(&json!({ "cpu": -2 })).unwrap_err().status, 400);
+        assert_eq!(plan_v0(&json!({ "cpu": 0 })).unwrap_err().status, 400);
+        assert_eq!(plan_v0(&json!({ "cpu": "abc" })).unwrap_err().status, 400);
+        assert_eq!(plan_v2(&json!({ "cpu": -1 })).unwrap_err().status, 400);
+        assert_eq!(plan_v2(&json!({ "cores_max": 0 })).unwrap_err().status, 400);
+        let many_stages = "FROM alpine\n".repeat(65);
+        assert_eq!(
+            recipe_with_contexts(&many_stages, false)
+                .unwrap_err()
+                .status,
+            400
+        );
+    }
+
+    #[test]
+    fn session_script_preserves_env_values_containing_or_exit() {
+        let mut env = BTreeMap::new();
+        env.insert("CMD_TEXT".to_string(), "foo || exit 1".to_string());
+        let script = session_script("echo ok", "s1", Some("/tmp"), &env, false);
+        assert!(script.contains("'foo || exit 1'"), "{script}");
+        assert!(script.contains("cd -- '/tmp' 2>/dev/null"), "{script}");
     }
 
     #[cfg(unix)]

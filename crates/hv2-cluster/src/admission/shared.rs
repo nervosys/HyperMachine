@@ -217,11 +217,11 @@ impl SharedPlace {
         Ok(())
     }
 
-    pub(crate) async fn release(&mut self, finished: bool) -> Result<()> {
+    pub(crate) async fn release(&mut self, finished: bool) -> Result<bool> {
         let action = if finished { "finish" } else { "detach" };
-        self.command(action, "", 0, "", "", 0).await?;
+        let (_, position, _, _) = self.command(action, "", 0, "", "", 0).await?;
         self.attached = false;
-        Ok(())
+        Ok(position > 0)
     }
 
     /// Drop this handle WITHOUT notifying Redis, simulating an abrupt `SIGKILL`

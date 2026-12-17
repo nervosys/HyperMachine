@@ -4609,6 +4609,24 @@ async fn resume_sandbox(
         return Err((StatusCode::NOT_FOUND, format!("no sandbox {sandbox_id}")));
     }
     let started = std::time::Instant::now();
+    // Validate requested resize bounds before reserving core_slots so invalid
+    // cpuCount values return 400 BAD_REQUEST instead of 503 SERVICE_UNAVAILABLE.
+    if resize != (None, None) {
+        let fallback = state
+            .paused
+            .lock()
+            .get(sandbox_id)
+            .map(|p| Sizes {
+                cpus: p.record.cpu_count,
+                memory_mb: p.record.memory_mb,
+            })
+            .unwrap_or(Sizes {
+                cpus: state.opts.cpu_cores,
+                memory_mb: state.opts.memory_mb,
+            });
+        Sizes::requested(resize.0, resize.1, fallback)
+            .map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+    }
     tracing::debug!("resume {sandbox_id}: waiting for a slot");
     let cpus = if state.core_slots.is_some() {
         // CPU budgets are supported on process nodes, whose paused records
@@ -7042,6 +7060,13 @@ async fn build_from_image(
         return Ok(());
     }
     if let Some(proc_cfg) = &state.process {
+        let oci_policy = oci::Policy::new(
+            state.opts.allow_private_registries,
+            state.opts.registry_allow.clone(),
+        );
+        // Validate the image reference and --registry-allow before consulting
+        // the shared cache so disallowed registries can never hit cached entries.
+        oci_policy.check_reference(image)?;
         // Authenticated pulls and local builds keep their own files so private
         // credentials and writable layers never touch the shared cache.
         let shared = credentials
@@ -7059,15 +7084,7 @@ async fn build_from_image(
                 return Ok(());
             }
         }
-        let pulled = oci::pull(
-            &oci::Policy::new(
-                state.opts.allow_private_registries,
-                state.opts.registry_allow.clone(),
-            ),
-            image,
-            credentials,
-        )
-        .await?;
+        let pulled = oci::pull(&oci_policy, image, credentials).await?;
         let digest = pulled.digest.clone();
         let tag = image_file_tag(&digest);
         let cfg = proc_cfg.clone();
@@ -8206,7 +8223,7 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
     // Release capacity & CPU-budget permits before publishing the updated load.
     let record = live.record;
     drop(live._slot);
-    ended(state, sandbox_id, Some(&record), kind, running).await;
+    ended(state, sandbox_id, Some(&record), kind, state.running()).await;
     true
 }
 

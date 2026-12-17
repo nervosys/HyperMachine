@@ -124,18 +124,24 @@ replica, or run one control plane.
 
 ## Rollout, rollback and Redis outages
 
-- **Rolling upgrade:** `shared.lua` decodes both the legacy ticket-array
-  JSON format and the `{tickets, reservations, expired}` object format, so
-  replicas can be upgraded in place one at a time. Run matching
-  `--admission-wait`, `--admission-queue-max` and `--admission-ticket-ttl`
-  flags across replicas.
+- **Upgrade:** `shared.lua` decodes both the legacy ticket-array JSON
+  format and the `{tickets, reservations, expired}` object format, and
+  writes the object format on mutation. Drain or upgrade all replicas
+  together (or clear the namespace's `hv2:<namespace>:admission:v1` key
+  between versions) so an older array-only replica does not read the new
+  object format. Run matching `--admission-wait`, `--admission-queue-max`
+  and `--admission-ticket-ttl` flags across replicas, and ensure per-role
+  Redis ACLs are updated from `tools/redis-acl.py` (which grants
+  `hv2-control-plane` access to `admission:v1` and `+time`).
 - **Rollback:** Disabling `--admission-wait` immediately restores direct
   503-on-full placement without touching Redis. If rolling back to an older
   control-plane binary that expects the legacy array format, clear the
-  namespace's `:admission:queue` Redis key after draining new replicas.
+  namespace's `hv2:<namespace>:admission:v1` Redis key after draining new
+  replicas.
 - **Shared-store outage:** Admission fails closed when Redis is unreachable:
-  queued creates return `503` instead of admitting uncoordinated bursts.
-  `/metrics` falls back to local queue counters until Redis recovers.
+  queued creates return `503` instead of admitting uncoordinated bursts,
+  and `/metrics` omits the shared `hv2_control_admission_*` gauges until
+  Redis responds again.
 
 ## Metrics
 

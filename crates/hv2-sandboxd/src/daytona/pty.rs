@@ -177,9 +177,9 @@ pub(super) async fn route(
         ("GET", []) => Ok(ok(terminal.info)),
         ("DELETE", []) => {
             if let Some(pid) = pid {
-                vm.signal_in_guest(pid, 9, FS_TIMEOUT)
-                    .await
-                    .map_err(|e| guest_error("ending terminal", &e))?;
+                if let Err(e) = vm.signal_in_guest(pid, 9, FS_TIMEOUT).await {
+                    tracing::debug!("signaling pty pid {pid} on delete: {e}");
+                }
             }
             remove(&key, pid);
             Ok(StatusCode::NO_CONTENT.into_response())

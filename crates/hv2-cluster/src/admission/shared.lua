@@ -65,12 +65,20 @@ end
 
 local kept_res = {}
 local reserved_cores = 0
+local lost_tokens = {}
 for _, res in ipairs(res_in) do
     local alive_node = (live_set == nil) or (live_set[res.node] == true)
     if res.expires > now and active_tokens[res.token] and alive_node then
         table.insert(kept_res, res)
         reserved_cores = reserved_cores + (tonumber(res.cpus) or 0)
     else
+        lost_tokens[res.token] = true
+        changed = true
+    end
+end
+for _, row in ipairs(kept) do
+    if row.dispatch and lost_tokens[row.token] then
+        row.dispatch = false
         changed = true
     end
 end
@@ -116,6 +124,13 @@ if action == 'join' then
     mine.token = token
     mine.dispatch = false
     drop_my_reservations()
+elseif action == 'finish' then
+    -- Token match alone proves exclusive ownership (retries allocate a fresh
+    -- token), so a completed create can always clean up its ticket even after
+    -- a transient lease lapse.
+    if not mine or mine.token ~= token then
+        return {'', 0, 0, ''}
+    end
 elseif not mine or mine.token ~= token or mine.active <= now then
     return {'', 0, 0, ''}
 end

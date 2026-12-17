@@ -13,7 +13,7 @@
 //! - Contexts are strictly keyed by team scope, expire after [`CONTEXT_TTL`],
 //!   and have their backing files swept on expiry or deletion.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -37,8 +37,12 @@ pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_TOTAL_BYTES: usize = 512 << 20;
 /// Maximum number of live contexts held by one store.
 pub const MAX_CONTEXTS: usize = 256;
+/// Maximum number of live contexts held by a single team.
+const MAX_CONTEXTS_PER_TEAM: usize = 64;
 /// Maximum live push-access grants.
 const MAX_GRANTS: usize = 1024;
+/// Maximum live push-access grants per team.
+const MAX_GRANTS_PER_TEAM: usize = 128;
 /// How long a build context (uploaded or pending) lives before sweep.
 pub const CONTEXT_TTL: Duration = Duration::from_secs(3600);
 /// How long a 0.x push-access session token remains valid.
@@ -103,6 +107,21 @@ impl Inner {
         let existing_count = usize::from(replacing.is_some_and(|k| self.contexts.contains_key(k)));
         let projected_count = self.contexts.len().saturating_sub(existing_count) + 1;
         let projected_bytes = self.total_bytes.saturating_sub(existing_bytes) + incoming;
+        if let Some((team, _)) = replacing {
+            let team_count = self
+                .contexts
+                .keys()
+                .filter(|(t, _)| t == team)
+                .count()
+                .saturating_sub(existing_count)
+                + 1;
+            if team_count > MAX_CONTEXTS_PER_TEAM {
+                return Err(ApiError::new(
+                    507,
+                    "per-team build context storage limit reached; delete or wait for expiry",
+                ));
+            }
+        }
         if projected_count > MAX_CONTEXTS || projected_bytes > MAX_TOTAL_BYTES {
             return Err(ApiError::new(
                 507,
@@ -174,6 +193,12 @@ impl ContextStore {
         let now = Instant::now();
         let mut inner = self.inner.lock();
         inner.sweep(now);
+        let team_grants = inner.grants.iter().filter(|g| g.team == team).count();
+        if team_grants >= MAX_GRANTS_PER_TEAM {
+            if let Some(pos) = inner.grants.iter().position(|g| g.team == team) {
+                inner.grants.remove(pos);
+            }
+        }
         if inner.grants.len() >= MAX_GRANTS {
             inner.grants.remove(0);
         }
@@ -558,15 +583,14 @@ impl ContextStore {
         let expires_ms = created_ms.saturating_add(CONTEXT_TTL.as_millis() as u64);
         let key = (team.to_string(), id.to_string());
 
-        let (dir, old_file) = {
+        let dir = {
             let mut inner = self.inner.lock();
             inner.sweep(now);
             if require_existing && !inner.contexts.contains_key(&key) {
                 return Err(ApiError::new(404, format!("context {id} not found")));
             }
             inner.ensure_room(size, Some(&key))?;
-            let old = inner.contexts.get(&key).and_then(|c| c.file.clone());
-            (inner.dir.clone(), old)
+            inner.dir.clone()
         };
 
         create_private_dir(&dir)
@@ -575,25 +599,40 @@ impl ContextStore {
         std::fs::write(&file, &normalized)
             .map_err(|e| ApiError::new(500, format!("storing build context: {e}")))?;
 
-        let mut inner = self.inner.lock();
-        if let Some(prev) = inner.contexts.insert(
-            key,
-            StoredContext {
-                file: Some(file),
-                sha256: Some(norm_sha.clone()),
-                expected_sha256: expected_sha256.map(str::to_string),
-                size,
-                created_ms,
-                expires_ms,
-                expires: now + CONTEXT_TTL,
-                ready: true,
-            },
-        ) {
-            inner.total_bytes = inner.total_bytes.saturating_sub(prev.size);
-        }
-        inner.total_bytes += size;
-        drop(inner);
-        if let Some(old) = old_file {
+        let prev_file = {
+            let mut inner = self.inner.lock();
+            inner.sweep(now);
+            if require_existing && !inner.contexts.contains_key(&key) {
+                drop(inner);
+                let _ = std::fs::remove_file(&file);
+                return Err(ApiError::new(404, format!("context {id} not found")));
+            }
+            if let Err(err) = inner.ensure_room(size, Some(&key)) {
+                drop(inner);
+                let _ = std::fs::remove_file(&file);
+                return Err(err);
+            }
+            let prev = inner.contexts.insert(
+                key,
+                StoredContext {
+                    file: Some(file),
+                    sha256: Some(norm_sha.clone()),
+                    expected_sha256: expected_sha256.map(str::to_string),
+                    size,
+                    created_ms,
+                    expires_ms,
+                    expires: now + CONTEXT_TTL,
+                    ready: true,
+                },
+            );
+            let old = prev.as_ref().and_then(|p| p.file.clone());
+            if let Some(prev) = prev {
+                inner.total_bytes = inner.total_bytes.saturating_sub(prev.size);
+            }
+            inner.total_bytes += size;
+            old
+        };
+        if let Some(old) = prev_file {
             let _ = std::fs::remove_file(old);
         }
         Ok((norm_sha, (size, created_ms, expires_ms)))
@@ -749,25 +788,79 @@ pub fn validate_and_normalize_tar(raw: &[u8]) -> Result<(Vec<u8>, String), ApiEr
     Ok((normalized, digest))
 }
 
+/// Reader that aborts with `InvalidData` once more than `limit` decompressed
+/// bytes have been read, preventing gzip/PAX header tar bombs from OOMing before
+/// entry iteration begins.
+struct CappedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> Read for CappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? > 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "decompressed archive exceeds size limit",
+                ));
+            }
+            return Ok(0);
+        }
+        let max_read = (buf.len() as u64).min(self.remaining) as usize;
+        let n = self.inner.read(&mut buf[..max_read])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
+fn has_symlink_ancestor(path: &str, symlinks: &HashSet<String>) -> bool {
+    let mut cur = path;
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if symlinks.contains(parent) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
 fn append_validated_tar(
     raw: &[u8],
     out: &mut tar::Builder<Vec<u8>>,
     total_unpacked: &mut u64,
     total_entries: &mut usize,
 ) -> Result<(), ApiError> {
+    let stream_limit = MAX_UNPACKED_BYTES
+        .saturating_sub(*total_unpacked)
+        .saturating_add(16 << 20);
     let is_gzip = raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
     let reader: Box<dyn Read + '_> = if is_gzip {
-        Box::new(flate2::read::GzDecoder::new(raw))
+        Box::new(CappedReader {
+            inner: flate2::read::GzDecoder::new(raw),
+            remaining: stream_limit,
+        })
     } else {
-        Box::new(raw)
+        Box::new(CappedReader {
+            inner: raw,
+            remaining: stream_limit,
+        })
     };
     let mut archive = tar::Archive::new(reader);
     let entries = archive
         .entries()
         .map_err(|e| ApiError::new(400, format!("invalid context tar archive: {e}")))?;
+    let mut symlinks: HashSet<String> = HashSet::new();
     for entry in entries {
-        let mut entry =
-            entry.map_err(|e| ApiError::new(400, format!("invalid context tar entry: {e}")))?;
+        let mut entry = entry.map_err(|e| {
+            let code = if e.to_string().contains("exceeds size limit") {
+                413
+            } else {
+                400
+            };
+            ApiError::new(code, format!("invalid context tar entry: {e}"))
+        })?;
         *total_entries += 1;
         if *total_entries > MAX_ENTRIES {
             return Err(ApiError::new(
@@ -784,6 +877,20 @@ fn append_validated_tar(
         let Some(clean) = clean else {
             continue;
         };
+        if has_symlink_ancestor(&clean, &symlinks) {
+            return Err(ApiError::new(
+                400,
+                format!("context entry {clean:?} traverses through an earlier symlink"),
+            ));
+        }
+        let meta_cost = 512u64.saturating_add(clean.len() as u64);
+        if total_unpacked.saturating_add(meta_cost) > MAX_UNPACKED_BYTES {
+            return Err(ApiError::new(
+                413,
+                format!("build context unpacks past {MAX_UNPACKED_BYTES} bytes"),
+            ));
+        }
+        *total_unpacked += meta_cost;
         let kind = entry.header().entry_type();
         let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
         match kind {
@@ -805,7 +912,12 @@ fn append_validated_tar(
                     .take(room.saturating_add(1))
                     .read_to_end(&mut data)
                     .map_err(|e| {
-                        ApiError::new(400, format!("reading context file {clean}: {e}"))
+                        let code = if e.to_string().contains("exceeds size limit") {
+                            413
+                        } else {
+                            400
+                        };
+                        ApiError::new(code, format!("reading context file {clean}: {e}"))
                     })?;
                 if data.len() as u64 > room {
                     return Err(ApiError::new(
@@ -831,6 +943,15 @@ fn append_validated_tar(
                     .map(|l| l.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 validate_symlink_target(&clean, &target)?;
+                let target_cost = target.len() as u64;
+                if total_unpacked.saturating_add(target_cost) > MAX_UNPACKED_BYTES {
+                    return Err(ApiError::new(
+                        413,
+                        format!("build context unpacks past {MAX_UNPACKED_BYTES} bytes"),
+                    ));
+                }
+                *total_unpacked += target_cost;
+                symlinks.insert(clean.clone());
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Symlink);
                 header.set_mode(0o777);
@@ -850,6 +971,16 @@ fn append_validated_tar(
                 let target_clean = sanitize_tar_path(&target)?.ok_or_else(|| {
                     ApiError::new(400, format!("invalid hard link target {target:?}"))
                 })?;
+                if has_symlink_ancestor(&target_clean, &symlinks)
+                    || symlinks.contains(&target_clean)
+                {
+                    return Err(ApiError::new(
+                        400,
+                        format!(
+                            "context hard link {clean:?} targets symlink path {target_clean:?}"
+                        ),
+                    ));
+                }
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Link);
                 header.set_mode(mode);
@@ -870,6 +1001,12 @@ fn append_validated_tar(
                     format!("unsupported entry type {other:?} in build context at {clean:?}"),
                 ));
             }
+        }
+        if out.get_ref().len() as u64 > MAX_UNPACKED_BYTES {
+            return Err(ApiError::new(
+                413,
+                format!("normalized build context exceeds {MAX_UNPACKED_BYTES} bytes"),
+            ));
         }
     }
     Ok(())
@@ -1137,6 +1274,28 @@ mod tests {
         }
         assert_eq!(
             validate_and_normalize_tar(&sym_tar).unwrap_err().status,
+            400
+        );
+
+        // Chained symlink traversal (`a/b/up -> ../..`, then `a/b/up/escape -> ../../etc/passwd`).
+        let mut chain_tar = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut chain_tar);
+            let mut h1 = tar::Header::new_gnu();
+            h1.set_entry_type(tar::EntryType::Symlink);
+            h1.set_size(0);
+            h1.set_mode(0o777);
+            b.append_link(&mut h1, "a/b/up", "../..").unwrap();
+            let mut h2 = tar::Header::new_gnu();
+            h2.set_entry_type(tar::EntryType::Symlink);
+            h2.set_size(0);
+            h2.set_mode(0o777);
+            b.append_link(&mut h2, "a/b/up/escape", "../../etc/passwd")
+                .unwrap();
+            b.finish().unwrap();
+        }
+        assert_eq!(
+            validate_and_normalize_tar(&chain_tar).unwrap_err().status,
             400
         );
     }

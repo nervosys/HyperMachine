@@ -1456,10 +1456,28 @@ fn write_complete_marker(staging: &Path, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn fs_now(dir: &Path) -> std::time::SystemTime {
+    let probe = dir.join(format!(".now-{}", uuid::Uuid::new_v4().simple()));
+    let now = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|f| f.metadata())
+        .and_then(|m| m.modified())
+        .unwrap_or_else(|_| std::time::SystemTime::now());
+    let _ = std::fs::remove_file(&probe);
+    now
+}
+
+fn elapsed_on_fs(modified: std::time::SystemTime, now: std::time::SystemTime) -> Duration {
+    now.duration_since(modified).unwrap_or(Duration::ZERO)
+}
+
 fn sweep_stale_staging(images_dir: &Path, stale_age: Duration) {
     let Ok(entries) = std::fs::read_dir(images_dir) else {
         return;
     };
+    let now = fs_now(images_dir);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -1467,16 +1485,14 @@ fn sweep_stale_staging(images_dir: &Path, stale_age: Duration) {
             continue;
         }
         let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        let modified = std::fs::symlink_metadata(path.join(".active"))
+            .or_else(|_| std::fs::symlink_metadata(&path))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let Some(modified) = modified else {
             continue;
         };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let Ok(age) = modified.elapsed() else {
-            continue;
-        };
-        if age >= stale_age {
+        if elapsed_on_fs(modified, now) >= stale_age {
             let _ = remove_tree_best_effort(&path);
         }
     }
@@ -1484,12 +1500,99 @@ fn sweep_stale_staging(images_dir: &Path, stale_age: Duration) {
 
 struct LockFileGuard {
     path: PathBuf,
+    file: std::fs::File,
+    token: String,
+    #[cfg(unix)]
+    id: Option<(u64, u64)>,
+}
+
+impl LockFileGuard {
+    fn open_new(path: PathBuf) -> Result<Self, std::io::Error> {
+        use std::io::Write;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let _ = writeln!(file, "pid={}\ntoken={token}", std::process::id());
+        let _ = file.flush();
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            file.metadata().ok().map(|m| (m.dev(), m.ino()))
+        };
+        Ok(Self {
+            path,
+            file,
+            token,
+            #[cfg(unix)]
+            id,
+        })
+    }
+
+    fn refresh(&self) {
+        let _ = self.file.set_modified(std::time::SystemTime::now());
+    }
+
+    fn still_owns_path(&self) -> bool {
+        #[cfg(unix)]
+        if let Some((dev, ino)) = self.id {
+            use std::os::unix::fs::MetadataExt;
+            return std::fs::symlink_metadata(&self.path)
+                .is_ok_and(|m| m.dev() == dev && m.ino() == ino);
+        }
+        std::fs::read_to_string(&self.path)
+            .is_ok_and(|body| body.contains(&format!("token={}", self.token)))
+    }
 }
 
 impl Drop for LockFileGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if self.still_owns_path() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+fn try_reclaim_stale_lock(
+    images_dir: &Path,
+    lock_path: &Path,
+    key: &str,
+    stale_lock_age: Duration,
+) {
+    let Ok(reclaim_path) = safe_join(images_dir, &format!(".reclaim-{key}")) else {
+        return;
+    };
+    let reclaim_guard = match LockFileGuard::open_new(reclaim_path.clone()) {
+        Ok(g) => g,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(meta) = std::fs::symlink_metadata(&reclaim_path) {
+                let now = fs_now(images_dir);
+                if meta
+                    .modified()
+                    .ok()
+                    .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
+                {
+                    let _ = std::fs::remove_file(&reclaim_path);
+                }
+            }
+            return;
+        }
+        Err(_) => return,
+    };
+    // Re-check staleness inside the reclaim guard against filesystem time so
+    // two waiters never delete a newly acquired lock.
+    let now = fs_now(images_dir);
+    if let Ok(meta) = std::fs::symlink_metadata(lock_path) {
+        if meta
+            .modified()
+            .ok()
+            .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
+        {
+            let _ = std::fs::remove_file(lock_path);
+        }
+    }
+    drop(reclaim_guard);
 }
 
 fn acquire_image_lock(
@@ -1504,25 +1607,17 @@ fn acquire_image_lock(
         if is_complete_image(dest, key) {
             return Ok(None);
         }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                let _ = writeln!(file, "pid={}", std::process::id());
-                return Ok(Some(LockFileGuard { path: lock_path }));
-            }
+        match LockFileGuard::open_new(lock_path.clone()) {
+            Ok(guard) => return Ok(Some(guard)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+                    let now = fs_now(images_dir);
                     if meta
                         .modified()
                         .ok()
-                        .and_then(|m| m.elapsed().ok())
-                        .is_some_and(|age| age >= stale_lock_age)
+                        .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
                     {
-                        let _ = std::fs::remove_file(&lock_path);
+                        try_reclaim_stale_lock(images_dir, &lock_path, key, stale_lock_age);
                         continue;
                     }
                 }
@@ -1563,11 +1658,11 @@ fn install_image_with_timeouts(
     if is_complete_image(&dest, key) {
         return Ok(dest);
     }
-    sweep_stale_staging(images_dir, stale_staging_age);
 
-    let Some(_lock) = acquire_image_lock(images_dir, &dest, key, stale_lock_age)? else {
+    let Some(lock) = acquire_image_lock(images_dir, &dest, key, stale_lock_age)? else {
         return Ok(dest);
     };
+    sweep_stale_staging(images_dir, stale_staging_age);
     if is_complete_image(&dest, key) {
         return Ok(dest);
     }
@@ -1582,8 +1677,13 @@ fn install_image_with_timeouts(
     }
 
     let staging = images_dir.join(format!(".unpack-{}", uuid::Uuid::new_v4().simple()));
-    if let Err(e) = unpack_into(&staging, image).and_then(|()| write_complete_marker(&staging, key))
-    {
+    let active_marker = staging.join(".active");
+    let res = unpack_into_with_heartbeat(&staging, image, Some(&lock), Some(&active_marker))
+        .and_then(|()| {
+            let _ = std::fs::remove_file(&active_marker);
+            write_complete_marker(&staging, key)
+        });
+    if let Err(e) = res {
         let _ = remove_tree_best_effort(&staging);
         return Err(e);
     }
@@ -1600,8 +1700,34 @@ fn install_image_with_timeouts(
     }
 }
 
-fn unpack_into(root: &Path, image: &Image) -> Result<(), String> {
+fn touch_heartbeat(
+    lock: Option<&LockFileGuard>,
+    active_marker: Option<&Path>,
+    last: &mut std::time::Instant,
+) {
+    if last.elapsed() < Duration::from_secs(5) {
+        return;
+    }
+    *last = std::time::Instant::now();
+    if let Some(guard) = lock {
+        guard.refresh();
+    }
+    if let Some(marker) = active_marker {
+        let _ = std::fs::write(marker, b"");
+    }
+}
+
+fn unpack_into_with_heartbeat(
+    root: &Path,
+    image: &Image,
+    lock: Option<&LockFileGuard>,
+    active_marker: Option<&Path>,
+) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if let Some(marker) = active_marker {
+        let _ = std::fs::write(marker, b"");
+    }
+    let mut last_beat = std::time::Instant::now();
     let mut entries = crate::initramfs::through_links(&image.entries);
     for dir in ["bin", "sbin", "dev", "proc", "sys", "tmp", "etc", "root"] {
         entries
@@ -1651,7 +1777,10 @@ fn unpack_into(root: &Path, image: &Image) -> Result<(), String> {
 
     // Pass 2: regular files and symlinks.
     let mut deferred_links: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (rel, entry) in &entries {
+    for (idx, (rel, entry)) in entries.iter().enumerate() {
+        if idx % 128 == 0 {
+            touch_heartbeat(lock, active_marker, &mut last_beat);
+        }
         let path = safe_join(root, rel)?;
         no_link_on_the_way(root, &path, false)?;
         if let Some(parent) = path.parent() {
@@ -1681,11 +1810,11 @@ fn unpack_into(root: &Path, image: &Image) -> Result<(), String> {
 
     // Pass 3: hard links (after all regular files exist).
     for (target, link) in deferred_links {
-        no_link_on_the_way(root, &target, false)?;
+        no_link_on_the_way(root, &target, true)?;
         no_link_on_the_way(root, &link, false)?;
-        if !target.exists() {
+        if !std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
             return Err(format!(
-                "image hard link {} points to missing target {}",
+                "image hard link {} points to missing or non-regular target {}",
                 link.display(),
                 target.display()
             ));

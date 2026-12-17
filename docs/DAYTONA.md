@@ -133,7 +133,7 @@ ends. It is not streamed while the command runs:
 ### Declarative builds, build contexts and multi-stage Dockerfiles
 
 Both 0.x (`buildInfo.dockerfileContent` + optional `buildInfo.contextHashes`)
-and 2.x (`POST /api/v2/images` with optional `context_upload_id` or `contexts`)
+and 2.x (`POST /api/v2/images` with optional `context_upload_id` or `context_upload_ids`)
 support single-stage and multi-stage Dockerfiles (`FROM ... AS`,
 `COPY --from=<stage>`, `FROM <stage>`, and local `COPY`/`ADD`) on standalone
 nodes and through the control plane.
@@ -159,14 +159,16 @@ nodes and through the control plane.
   the team scope, context content digests, stage bases and steps, so
   changing a local file invalidates the cached template even when the
   Dockerfile text is unchanged.
-- **0.x build logs and build-only egress:** On a standalone process node,
-  creating a sandbox from `buildInfo` returns immediately in `creating`
-  state while building asynchronously, streams real step output over
-  `GET /api/sandbox/{id}/{action}` (`action = build-logs`, `follow=true`),
+- **0.x build logs and build-only egress:** On a standalone node when the
+  request sends `X-Daytona-SDK-Version`, creating a sandbox from `buildInfo`
+  returns immediately in `pending_build` state (moving to
+  `building_snapshot` while building asynchronously), streams real step
+  output over `GET /api/sandbox/{id}/{action}` (`action = build-logs`),
   cleans up partial builds on cancellation or failure, and publishes the
   finished filesystem atomically. Setting `HV2_PROCESS_BUILD_EGRESS` grants
-  build-only HTTPS access to an explicit allowlist of package hosts (such
-  as PyPI) without enabling internet access for ordinary runtime sandboxes.
+  build-only egress to an explicit allowlist of package hosts (such as
+  PyPI or Debian mirrors, blocking host interface and private addresses)
+  without enabling internet access for ordinary runtime sandboxes.
 
 ## Not supported
 
@@ -187,7 +189,9 @@ end a sandbox by deleting it.
 
 - The key goes in `x-api-key`, or in `Authorization: Bearer`, which is how
   the SDKs send it. A signed-in member's session bearer works too.
-- The key needs the `sandboxes` scope.
+- The key needs the `sandboxes` scope for sandbox and toolbox routes,
+  `templates` for `/api/object-storage/*`, `/api/v2/contexts*`, and
+  `/api/v2/images*`, and `volumes` for `/api/volumes*`.
 - Registering a 2.x image, or a create that has to build its image, also
   needs the `templates` scope. Without it the create answers 403 before
   anything is built.

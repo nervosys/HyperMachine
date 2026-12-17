@@ -670,7 +670,7 @@ async fn build_stages_on_a_node(
         .collect();
     let node = match nodes
         .iter()
-        .find(|n| required_templates.iter().all(|t| n.offers(t)))
+        .find(|n| required_templates.iter().all(|t| n.offers_to(t, requester)))
     {
         Some(node) if !required_templates.is_empty() => node.clone(),
         _ => super::builder(control, full)
@@ -688,9 +688,52 @@ async fn build_stages_on_a_node(
         None
     };
 
+    struct TempStageGuard {
+        http: reqwest::Client,
+        node_api: String,
+        team: Option<String>,
+        cluster_token: Option<String>,
+        temps: Vec<String>,
+    }
+    impl Drop for TempStageGuard {
+        fn drop(&mut self) {
+            if self.temps.is_empty() {
+                return;
+            }
+            let temps = std::mem::take(&mut self.temps);
+            let http = self.http.clone();
+            let node_api = self.node_api.clone();
+            let team = self.team.clone();
+            let cluster_token = self.cluster_token.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for temp in temps {
+                        let Ok(url) = super::node_url(&node_api, &["templates", &temp]) else {
+                            continue;
+                        };
+                        let mut req = http.delete(url).timeout(Duration::from_secs(30));
+                        if let Some(t) = &team {
+                            req = req.header(crate::ownership::TEAM_HEADER, t);
+                        }
+                        if let Some(tok) = &cluster_token {
+                            req = req.header(CLUSTER_TOKEN_HEADER, tok);
+                        }
+                        let _ = req.send().await;
+                    }
+                });
+            }
+        }
+    }
+
     let last = stages.len() - 1;
     let mut built_templates: Vec<String> = Vec::with_capacity(stages.len());
-    let mut temp_templates: Vec<String> = Vec::new();
+    let mut temp_guard = TempStageGuard {
+        http: control.http.clone(),
+        node_api: node.api.clone(),
+        team: caller.team.as_ref().map(|t| t.as_str().to_string()),
+        cluster_token: control.config.cluster_token.clone(),
+        temps: Vec::new(),
+    };
     let run_id = uuid::Uuid::new_v4().simple().to_string();
     let outcome: Result<(), ApiError> = async {
         for (idx, stage) in stages.iter().enumerate() {
@@ -760,14 +803,14 @@ async fn build_stages_on_a_node(
             .await?;
             built_templates.push(stage_full.clone());
             if !is_last {
-                temp_templates.push(stage_full);
+                temp_guard.temps.push(stage_full);
             }
         }
         Ok(())
     }
     .await;
 
-    for temp in temp_templates {
+    for temp in std::mem::take(&mut temp_guard.temps) {
         let _ = build_call(
             control,
             caller,
@@ -861,6 +904,44 @@ async fn create(
     plan: CreatePlan,
     ticket: Option<String>,
 ) -> Result<SandboxRecord, (ApiError, Option<(String, Option<u64>)>)> {
+    // Reject invalid or over-budget CPU requests BEFORE triggering image pulls
+    // or multi-stage Dockerfile builds in `template_for`.
+    if let Some(raw_cpu) = plan.sandbox.get("cpuCount").and_then(Value::as_u64) {
+        if raw_cpu == 0 || raw_cpu > u64::from(super::MAX_REQUEST_CPUS) {
+            return Err((
+                ApiError::new(
+                    400,
+                    format!("cpuCount must be between 1 and {}", super::MAX_REQUEST_CPUS),
+                ),
+                None,
+            ));
+        }
+        let requested = u32::try_from(raw_cpu).unwrap_or(super::MAX_REQUEST_CPUS);
+        if let Ok(nodes) = control.store.nodes().await {
+            let active: Vec<_> = nodes.iter().filter(|n| n.capacity > 0).collect();
+            if !active.is_empty()
+                && !active
+                    .iter()
+                    .any(|n| n.max_request_cores().is_none_or(|max| requested <= max))
+            {
+                let max_avail = active
+                    .iter()
+                    .filter_map(|n| n.max_request_cores())
+                    .max()
+                    .unwrap_or(0);
+                return Err((
+                    ApiError::new(
+                        422,
+                        format!(
+                            "requested cpuCount {requested} exceeds every live node's allocatable \
+                             core budget (max {max_avail})"
+                        ),
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
     let template = template_for(control, caller, &plan.source)
         .await
         .map_err(|e| (e, None))?;
@@ -1734,17 +1815,36 @@ async fn image_create_v2(
     }
     let id = dt::image_id_with_contexts(&dockerfile, &digests);
     {
+        const MAX_IMAGES_PER_TEAM: usize = 500;
         let mut images = control.daytona_images.lock();
         images.insert(
-            (team_scope, id.clone()),
+            (team_scope.clone(), id.clone()),
             BuiltImage {
                 dockerfile,
                 contexts,
                 created_ms: crate::model::now_ms(),
             },
         );
+        let team_keys: Vec<_> = images
+            .iter()
+            .filter(|((t, _), _)| t == &team_scope)
+            .map(|(k, v)| (v.created_ms, k.clone()))
+            .collect();
+        if team_keys.len() > MAX_IMAGES_PER_TEAM {
+            if let Some((_, oldest)) = team_keys.into_iter().min_by_key(|(ts, _)| *ts) {
+                images.remove(&oldest);
+            }
+        }
         while images.len() > 10_000 {
-            images.pop_first();
+            if let Some(oldest) = images
+                .iter()
+                .min_by_key(|(_, v)| v.created_ms)
+                .map(|(k, _)| k.clone())
+            {
+                images.remove(&oldest);
+            } else {
+                break;
+            }
         }
     }
     Json(json!({ "id": id, "status": "ready" })).into_response()
@@ -1826,7 +1926,13 @@ async fn toolbox(
                 })
             });
         }
-        let command = parts.uri.path().trim_end_matches("/logs").to_string();
+        let Some(command) = parts.uri.path().strip_suffix("/logs") else {
+            return error(&ApiError::new(
+                400,
+                "WebSocket upgrade is only supported on PTY, interpreter, and command log routes",
+            ));
+        };
+        let command = command.to_string();
         return upgrade.on_upgrade(move |socket| logs_v0(socket, control, caller, id, command));
     }
     let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
@@ -1879,7 +1985,21 @@ async fn logs_v0(
     loop {
         match relay_json(&control, &caller, &id, Method::GET, &command, "").await {
             Ok(c) if !c["exitCode"].is_null() => break,
-            Ok(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            Ok(c) if c.get("exitCode").is_none() && c.get("command").is_none() => {
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+            Ok(_) => {
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    incoming = socket.recv() => {
+                        match incoming {
+                            None | Some(Ok(Message::Close(_))) | Some(Err(_)) => return,
+                            Some(Ok(_)) => {}
+                        }
+                    }
+                }
+            }
             Err(_) => {
                 let _ = socket.send(Message::Close(None)).await;
                 return;

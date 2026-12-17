@@ -34,7 +34,15 @@ capacity=$((cpu_slots < memory_slots ? cpu_slots : memory_slots))
 ((capacity > 0)) || fail 'The allocation cannot hold a guest and the daemon'
 
 host=${SLURMD_NODENAME:-$(hostname -s)}
-address=${HV2_SLURM_ADVERTISE_IP:-$(getent ahostsv4 "$host" | awk 'NR == 1 { ip = $1 } END { print ip }')}
+if [[ -n ${HV2_SLURM_ADVERTISE_IP:-} ]]; then
+    address=$HV2_SLURM_ADVERTISE_IP
+else
+    address=$(
+        getent ahostsv4 "$host" 2>/dev/null \
+            | awk '$1 !~ /^127\./ && $1 != "0.0.0.0" { print $1; exit }' \
+            || true
+    )
+fi
 [[ $address =~ ^[0-9]+(\.[0-9]+){3}$ && $address != 127.* && $address != 0.0.0.0 ]] ||
     fail 'Set HV2_SLURM_ADVERTISE_IP to a reachable IPv4 address'
 api_port=${HV2_SLURM_API_PORT:-3980}
@@ -43,8 +51,20 @@ positive "$api_port" && positive "$proxy_port" &&
     ((api_port <= 65535 && proxy_port <= 65535 && api_port != proxy_port)) ||
     fail 'Set distinct valid API and proxy ports'
 
+pid=""
+signaled=0
+scratch=""
+cleanup() {
+    [[ -n $scratch ]] && rm -rf -- "$scratch"
+}
+forward_term() {
+    signaled=1
+    [[ -n $pid ]] && kill -TERM "$pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap forward_term TERM INT
+
 scratch=$(mktemp -d "${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/hv2-pilot.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
 export HV2_NODE_CPU_BUDGET=$SLURM_CPUS_PER_TASK
 if [[ -n ${HV2_SLURM_IMAGE_CACHE:-} ]]; then
     export HV2_PROCESS_IMAGE_CACHE="$HV2_SLURM_IMAGE_CACHE"
@@ -59,10 +79,17 @@ daemon=${HV2_SLURM_DAEMON:-hv2-sandboxd}
     --node-id "slurm-${SLURM_JOB_ID}-${SLURM_RESTART_COUNT:-0}-$host" \
     --advertise-api "http://$address:$api_port" --advertise-proxy "$address:$proxy_port" "$@" &
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null || true' TERM INT
-# wait can be interrupted by a signal before the daemon finishes draining.
+if ((signaled)); then
+    kill -TERM "$pid" 2>/dev/null || true
+fi
+# Re-enter wait when interrupted by a trapped signal so bash collects the
+# daemon's true exit status (0 on clean drain) rather than 128+SIGTERM.
 while :; do
+    signaled=0
     status=0
     wait "$pid" || status=$?
-    kill -0 "$pid" 2>/dev/null || exit "$status"
+    if ((signaled)); then
+        continue
+    fi
+    exit "$status"
 done

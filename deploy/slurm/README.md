@@ -31,16 +31,19 @@ control-plane route. Defaults are 3980 for the API and 3981 for the proxy.
 Set `HV2_SLURM_API_PORT` and `HV2_SLURM_PROXY_PORT` if other jobs use those
 ports on the same host.
 
-The cache publishes unpacked OCI images keyed strictly by `sha256:<hex>`
-digest using a completion marker (`etc/hv2/.image-complete`), cross-process
-lock files (`.lock-<key>`) to coordinate concurrent pulls, automatic
-recovery of stale locks or interrupted staging directories, and atomic
-directory renames. Pinned digest references (`@sha256:...`) reuse a verified
-cached directory without re-pulling layers; unpinned tags still resolve the
-manifest digest before reusing or populating the cache. Pilots sharing the
-cache need a common trusted writer identity and a filesystem with atomic
-directory renames. Local builds, authenticated pulls and guest changes use
-node-local scratch.
+The cache publishes unpacked OCI images keyed strictly by the verified
+`sha256:<hex>` SHA-256 digest of the fetched platform manifest bytes, using
+a completion marker (`etc/hv2/.image-complete`), cross-process lock files
+(`.lock-<key>`) with periodic lock/staging heartbeats and inode-verified
+cleanup to coordinate concurrent unpacks, clock-skew-safe recovery of stale
+locks or interrupted staging directories, and atomic directory renames.
+References pinned to a platform manifest digest (`@sha256:...`) reuse a
+verified cached directory after checking `--registry-allow` without
+re-pulling layers; unpinned tags and multi-arch index digests verify the
+platform manifest digest before reusing or populating the unpacked cache
+directory. Pilots sharing the cache need a common trusted writer identity
+and a filesystem with atomic directory renames. Local builds, authenticated
+pulls and guest changes use node-local scratch.
 
 On SIGTERM the daemon closes admissions, advertises zero placement
 capacity and shuts down its listeners before ending process guests. Process

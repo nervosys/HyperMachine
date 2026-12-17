@@ -741,6 +741,7 @@ impl ApiKeyPolicy {
             ["api", "v2", "images", ..]
             | ["api", "v2", "contexts", ..]
             | ["api", "object-storage", ..] => ApiScope::Templates,
+            ["api", "volumes", ..] => ApiScope::Volumes,
             ["api", ..] => ApiScope::Sandboxes,
             ["v2", "sandboxes", ..] | ["sandboxes" | "sandbox-names", ..] => ApiScope::Sandboxes,
             ["v2" | "v3", "templates", ..] | ["templates" | "snapshots", ..] => ApiScope::Templates,

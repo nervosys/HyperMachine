@@ -19,9 +19,16 @@ ROOT = Path("/tmp/.hm-daytona/interpreters")
 def execute(scope, request):
     stdout, stderr = io.StringIO(), io.StringIO()
     frames = []
-    env = request.get("envs") or {}
-    previous = {key: os.environ.get(key) for key in env}
+    previous = {}
     try:
+        raw_env = request.get("envs")
+        if raw_env is None:
+            env = {}
+        elif isinstance(raw_env, dict):
+            env = {str(k): str(v) for k, v in raw_env.items()}
+        else:
+            raise TypeError("envs must be a mapping")
+        previous = {key: os.environ.get(key) for key in env}
         os.environ.update(env)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             exec(compile(request["code"], "<daytona>", "exec"), scope)

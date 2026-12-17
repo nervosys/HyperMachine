@@ -563,14 +563,14 @@ pub(crate) async fn delete(
     // Checked and removed under one lock, so nothing changes between.
     let removed = {
         let mut snapshots = state.snapshots.write();
-        if caller.is_some()
-            && !snapshots
-                .get(&name)
-                .is_some_and(|s| deletable_by(&name, s.team.as_ref(), caller.as_ref()))
-        {
-            return api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"));
+        if let Some(existing) = snapshots.get(&name) {
+            if caller.is_some() && !deletable_by(&name, existing.team.as_ref(), caller.as_ref()) {
+                return api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"));
+            }
+            snapshots.remove(&name)
+        } else {
+            None
         }
-        snapshots.remove(&name)
     };
     let Some(removed) = removed else {
         let removed_process = {

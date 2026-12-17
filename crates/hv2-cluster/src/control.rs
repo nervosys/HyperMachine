@@ -2203,6 +2203,11 @@ async fn admitted_shared(
     let unavailable = |error| hidden(StatusCode::SERVICE_UNAVAILABLE, error);
     // Reject missing templates, invalid cpuCount/names, or requests exceeding
     // every live node's allocatable core budget before queueing.
+    let parsed_body = serde_json::from_slice::<Value>(&body).ok();
+    let explicit_cpu = parsed_body
+        .as_ref()
+        .and_then(|b| b.get("cpuCount"))
+        .is_some_and(|v| !v.is_null());
     let (template, requested_cpus) =
         match preflight_admission(control, &body, principal, team).await {
             Ok(plan) => plan,
@@ -2222,6 +2227,7 @@ async fn admitted_shared(
     let deadline = Instant::now() + config.max_wait;
     let renew_every = Duration::from_millis((shared.lease_ms() / 3).clamp(200, 4000));
     let requester = crate::ownership::RequestTeam(team.cloned());
+    let mut refused_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         let all_nodes = match control.store.nodes().await {
             Ok(nodes) => nodes,
@@ -2235,7 +2241,59 @@ async fn admitted_shared(
         if requested_cpus > 1 && offering.iter().any(|n| !n.wasm) {
             offering.retain(|n| !n.wasm);
         }
-        let ordered = eligible_candidates(&offering, requested_cpus);
+        // Fail fast if all offering or capable live nodes disappeared while waiting.
+        if !live_ids.is_empty() && offering.is_empty() {
+            let _ = place.release(true).await;
+            return api_error(
+                StatusCode::NOT_FOUND,
+                format!("template {template:?} not found on any live node"),
+            );
+        }
+        let active_offering: Vec<&crate::model::NodeInfo> =
+            offering.iter().filter(|n| n.capacity > 0).collect();
+        let node_cpus_for = |n: &crate::model::NodeInfo| -> u32 {
+            if explicit_cpu {
+                requested_cpus
+            } else {
+                n.template_metadata
+                    .get(&template)
+                    .map_or(requested_cpus, |m| m.cpu_count.max(1))
+            }
+        };
+        if !active_offering.is_empty()
+            && !active_offering.iter().any(|n| {
+                n.max_request_cores()
+                    .is_none_or(|max| node_cpus_for(n) <= max)
+            })
+        {
+            let max_avail = active_offering
+                .iter()
+                .filter_map(|n| n.max_request_cores())
+                .max()
+                .unwrap_or(0);
+            let _ = place.release(true).await;
+            return api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "requested cpuCount {requested_cpus} exceeds every live node's allocatable \
+                     core budget (max {max_avail})"
+                ),
+            );
+        }
+        let mut ordered: Vec<crate::model::NodeInfo> =
+            eligible_candidates(&offering, requested_cpus)
+                .into_iter()
+                .filter(|n| n.has_room_for(node_cpus_for(n)))
+                .collect();
+        // Deprioritize nodes that already returned NoRoom on this create attempt
+        // so one unhealthy/saturated node cannot livelock the FIFO head.
+        if !refused_nodes.is_empty() {
+            if ordered.iter().all(|n| refused_nodes.contains(&n.id)) {
+                refused_nodes.clear();
+            } else {
+                ordered.sort_by_key(|n| refused_nodes.contains(&n.id));
+            }
+        }
         let cand_caps: Vec<crate::admission::shared::CandidateCapacity<'_>> = ordered
             .iter()
             .map(|n| crate::admission::shared::CandidateCapacity {
@@ -2251,26 +2309,42 @@ async fn admitted_shared(
                 Err(error) => return unavailable(error),
             };
         if let Some(node_id) = reserved_node {
-            let create = create_inner(
-                control,
-                path,
-                body.clone(),
-                principal,
-                team,
-                Some(node_id.as_str()),
-            );
-            tokio::pin!(create);
-            let response = loop {
-                tokio::select! {
-                    response = &mut create => break response,
-                    () = tokio::time::sleep(renew_every) => {
-                        match place.poll().await {
-                            Ok((_, true)) => {}
-                            Ok((_, false)) => return api_error(
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                "the admission lease no longer owns placement",
-                            ),
-                            Err(error) => return unavailable(error),
+            let response = {
+                let create = create_inner(
+                    control,
+                    path,
+                    body.clone(),
+                    principal,
+                    team,
+                    Some(node_id.as_str()),
+                );
+                tokio::pin!(create);
+                // Keep renewing our placement lease while the node create runs, but
+                // never abort an in-flight create_inner on a transient Redis error
+                // (which could orphan a running sandbox or wedge a NameReservation).
+                let mut renew_active = true;
+                loop {
+                    tokio::select! {
+                        response = &mut create => break response,
+                        () = tokio::time::sleep(renew_every), if renew_active => {
+                            match place.poll().await {
+                                Ok((_, true)) => {}
+                                Ok((_, false)) => {
+                                    tracing::warn!(
+                                        node = %node_id,
+                                        "admission lease lost while create was in flight; letting node call settle"
+                                    );
+                                    renew_active = false;
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        node = %node_id,
+                                        %error,
+                                        "admission lease renewal failed while create was in flight; letting node call settle"
+                                    );
+                                    renew_active = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -2283,13 +2357,18 @@ async fn admitted_shared(
                 }
                 return response;
             }
+            refused_nodes.insert(node_id);
             if let Err(error) = place.yield_placement().await {
                 return unavailable(error);
             }
         }
         if Instant::now() >= deadline {
             return match place.release(false).await {
-                Ok(()) => queued_response(&place.ticket, position),
+                Ok(true) => queued_response(&place.ticket, position),
+                Ok(false) => api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "no node has room right now and the admission ticket expired",
+                ),
                 Err(error) => unavailable(error),
             };
         }
@@ -4140,7 +4219,7 @@ async fn to_builder(
                 forwarded = Some(match parsed["fromTemplate"].as_str() {
                     Some(base) => {
                         match team.resolve_template(base, |name| {
-                            nodes.iter().any(|node| node.offers(name))
+                            nodes.iter().any(|node| node.offers_to(name, team))
                         }) {
                             Some(resolved) => {
                                 headers.remove("content-length");

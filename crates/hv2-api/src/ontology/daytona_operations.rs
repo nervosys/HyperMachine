@@ -9,6 +9,7 @@
 //! control plane makes for a team is refused there. The toolbox serves a
 //! team's request only for that team's sandbox.
 
+use super::network_operations::control_plane_gate;
 use super::spec::{capability, fail, ok, path_param, plain, query_param, Spec};
 use super::{
     Capability, Guardrail, GuardrailSeverity, HyperMachineOntology, Operation, OperationResponse,
@@ -74,19 +75,28 @@ fn labels_query() -> super::Parameter {
     )
 }
 
-/// Who may use the main API, on a node or on the control plane.
-fn main_api(node: bool) -> &'static str {
+/// Who may use the main API for a given control-plane scope (`sandboxes`,
+/// `templates`, or `volumes`), on a node or on the control plane.
+fn main_api_scoped(node: bool, scope: &str, resource: &str) -> String {
     if node {
-        "Main API of a node used alone: it acts on every tenant's sandboxes on the node, \
+        "Main API of a node used alone: it acts on every tenant's resources on the node, \
          behind only the node's cluster token (a node started with no token answers \
          everyone). A request carrying the control plane's team header is refused (403): in \
          a cluster, use the control plane."
+            .to_string()
     } else {
-        "Needs an API key with the `sandboxes` scope, as `x-api-key` or as \
-         `Authorization: Bearer <key>` (which the SDKs send); a signed-in member's session \
-         bearer works too. A caller sees and reaches only its team's sandboxes (or, for a \
-         key with a principal and no team, its own); another's reads as 404."
+        format!(
+            "Needs an API key with the `{scope}` scope, as `x-api-key` or as \
+             `Authorization: Bearer <key>` (which the SDKs send); a signed-in member's session \
+             bearer works too. A caller sees and reaches only its team's {resource} (or, for a \
+             key with a principal and no team, its own); another's reads as 404."
+        )
     }
+}
+
+/// Who may use the main API, on a node or on the control plane.
+fn main_api(node: bool) -> String {
+    main_api_scoped(node, "sandboxes", "sandboxes")
 }
 
 /// Where a create's sandbox comes from.
@@ -169,6 +179,20 @@ impl HyperMachineOntology {
     #[allow(clippy::too_many_lines)]
     fn daytona_specs(node: bool) -> Vec<Spec> {
         let gate = || Self::sandbox_access_responses(node, false);
+        let template_gate = || {
+            if node {
+                Self::sandbox_access_responses(true, false)
+            } else {
+                control_plane_gate("templates", false)
+            }
+        };
+        let volume_gate = || {
+            if node {
+                Self::sandbox_access_responses(true, false)
+            } else {
+                control_plane_gate("volumes", false)
+            }
+        };
         let only_node = |r: Vec<OperationResponse>| if node { r } else { vec![] };
         let only_control = |r: Vec<OperationResponse>| if node { vec![] } else { r };
         let refused_team_v0 = || {
@@ -204,6 +228,8 @@ impl HyperMachineOntology {
             ])
         };
         let main = main_api(node);
+        let main_templates = main_api_scoped(node, "templates", "build contexts and images");
+        let main_volumes = main_api_scoped(node, "volumes", "volumes");
         let sources = create_sources(node);
         let tools = toolbox_note(node);
         let on = if node {
@@ -220,7 +246,7 @@ impl HyperMachineOntology {
                 "/api/sandbox",
             )
             .about(format!(
-                "Make a sandbox from a Daytona 0.x CreateSandbox body: `snapshot`, `image` or \
+                "Make a sandbox from a Daytona 0.x CreateSandbox body: `snapshot` or \
                  `buildInfo` (`dockerfileContent` plus optional `contextHashes` uploaded via \
                  `push-access`; defaults to snapshot `base` if omitted). \
                  Options include `cpu`, `memory` (GiB), `env`, `labels` \
@@ -233,7 +259,7 @@ impl HyperMachineOntology {
             ))
             .takes(
                 json!({ "type": "object", "properties": {
-                    "snapshot": { "type": "string" }, "image": { "type": "string" },
+                    "snapshot": { "type": "string" },
                     "buildInfo": { "type": "object", "properties": {
                         "dockerfileContent": { "type": "string" },
                         "contextHashes": { "type": "array", "items": { "type": "string" } } } },
@@ -350,19 +376,32 @@ impl HyperMachineOntology {
                 "`POST stop` pauses the sandbox (its memory and disk kept, its processes \
                  frozen; in a store when the node has one), `POST start` resumes it; either \
                  on a sandbox already so is a no-op. `GET toolbox-proxy-url` answers \
-                 `{{url}}`, the toolbox's base. `GET build-logs-url` and `GET build-logs` \
-                 return and stream live build output for an async Dockerfile build on a node. \
-                 `PUT labels` (`{{labels}}`, an object of \
+                 `{{url}}`, the toolbox's base. {}`PUT labels` (`{{labels}}`, an object of \
                  strings) replaces every label the sandbox has and answers `{{labels}}`; \
                  keys under `daytona.` are the server's and refused. Any other action or \
-                 method is 501. {main}"
+                 method is 501. {main}",
+                if node {
+                    "`GET build-logs-url` and `GET build-logs` return and stream live build \
+                     output for an async Dockerfile build on this node. "
+                } else {
+                    ""
+                }
             ))
             .with(sandbox_id())
             .with(path_param(
                 "action",
-                "`stop`, `start`, `labels`, `toolbox-proxy-url`, `build-logs-url` or `build-logs`",
-                json!({ "type": "string",
-                        "enum": ["stop", "start", "labels", "toolbox-proxy-url", "build-logs-url", "build-logs"] }),
+                if node {
+                    "`stop`, `start`, `labels`, `toolbox-proxy-url`, `build-logs-url` or `build-logs`"
+                } else {
+                    "`stop`, `start`, `labels`, or `toolbox-proxy-url`"
+                },
+                if node {
+                    json!({ "type": "string",
+                            "enum": ["stop", "start", "labels", "toolbox-proxy-url", "build-logs-url", "build-logs"] })
+                } else {
+                    json!({ "type": "string",
+                            "enum": ["stop", "start", "labels", "toolbox-proxy-url"] })
+                },
             ))
             .answers(ok(
                 200,
@@ -421,8 +460,8 @@ impl HyperMachineOntology {
                 "Issue short-lived S3-compatible push credentials (`storageUrl`, `accessKey`, \
                  `secret`, `sessionToken`, `bucket`, `organizationId`) scoped to the caller's \
                  team for uploading 0.x build context tarballs to \
-                 `/api/object-storage/s3/{{bucket}}/{{org}}/{{hash}}/context.tar`. Needs the \
-                 `templates` scope on the control plane. {main}"
+                 `/api/object-storage/s3/{{bucket}}/{{org}}/{{hash}}/context.tar`. \
+                 {main_templates}"
             ))
             .answers(ok(
                 200,
@@ -435,12 +474,8 @@ impl HyperMachineOntology {
                     "bucket": { "type": "string" },
                     "organizationId": { "type": "string" } } })),
             ))
-            .answers_all(only_control(vec![v0_error(
-                403,
-                "caller lacks the `templates` scope",
-            )]))
             .answers_all(refused_team_v0())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_push_access_post",
@@ -450,8 +485,8 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "POST alias for `daytona_push_access` returning the same short-lived \
-                 team-scoped S3 push credentials for uploading 0.x build contexts. Needs the \
-                 `templates` scope on the control plane. {main}"
+                 team-scoped S3 push credentials for uploading 0.x build contexts. \
+                 {main_templates}"
             ))
             .answers(ok(
                 200,
@@ -464,12 +499,8 @@ impl HyperMachineOntology {
                     "bucket": { "type": "string" },
                     "organizationId": { "type": "string" } } })),
             ))
-            .answers_all(only_control(vec![v0_error(
-                403,
-                "caller lacks the `templates` scope",
-            )]))
             .answers_all(refused_team_v0())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_s3_context_head",
@@ -594,7 +625,7 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "HyperMachine's volumes (E2B's, the same ones), as Daytona's `{{id, name, \
-                 organizationId, state, createdAt, ...}}`, every one `ready`. {} {main} \
+                 organizationId, state, createdAt, ...}}`, every one `ready`. {} {main_volumes} \
                  Read-only. Mounting one at create (`volumes`) is not supported yet: 400.",
                 if node {
                     "Every volume on this node (Linux only; none elsewhere)."
@@ -606,7 +637,7 @@ impl HyperMachineOntology {
             .answers(ok(200, "The volumes.", None))
             .answers_all(only_control(vec![v0_error(503, "no live node answered")]))
             .answers_all(refused_team_v0())
-            .answers_all(gate())
+            .answers_all(volume_gate())
             .repeatable(),
             Spec::new(
                 "daytona_create_volume",
@@ -617,14 +648,14 @@ impl HyperMachineOntology {
             .about(format!(
                 "Make a volume `{{name}}` (letters, digits, `_` and `-`), as E2B's \
                  `POST /volumes` does, and answer it as Daytona's; its content token \
-                 is not shown here (E2B's `GET /volumes/{{id}}` shows it). {main}"
+                 is not shown here (E2B's `GET /volumes/{{id}}` shows it). {main_volumes}"
             ))
             .answers(ok(200, "The volume, ready.", None))
             .answers(v0_error(400, "no name, or one with other characters"))
             .answers(v0_error(409, "a volume of that name exists"))
             .answers_all(only_node(vec![v0_error(501, "the node is not Linux")]))
             .answers_all(refused_team_v0())
-            .answers_all(gate()),
+            .answers_all(volume_gate()),
             Spec::new(
                 "daytona_get_volume_by_name",
                 "Get A Volume By Name (Daytona 0.x)",
@@ -633,13 +664,13 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "One volume, by name: the SDK's `volume.get(name, create=True)` asks this \
-                 first and creates on 404. {main} Read-only."
+                 first and creates on 404. {main_volumes} Read-only."
             ))
             .with(path_param("name", "The volume's name", json!({ "type": "string" })))
             .answers(ok(200, "The volume.", None))
             .answers(v0_error(404, "no such volume (or another team's)"))
             .answers_all(refused_team_v0())
-            .answers_all(gate())
+            .answers_all(volume_gate())
             .repeatable(),
             Spec::new(
                 "daytona_get_volume",
@@ -647,12 +678,12 @@ impl HyperMachineOntology {
                 "GET",
                 "/api/volumes/{id}",
             )
-            .about(format!("One volume, by id. {main} Read-only."))
+            .about(format!("One volume, by id. {main_volumes} Read-only."))
             .with(path_param("id", "The volume's id", json!({ "type": "string" })))
             .answers(ok(200, "The volume.", None))
             .answers(v0_error(404, "no such volume (or another team's)"))
             .answers_all(refused_team_v0())
-            .answers_all(gate())
+            .answers_all(volume_gate())
             .repeatable(),
             Spec::new(
                 "daytona_delete_volume",
@@ -663,7 +694,7 @@ impl HyperMachineOntology {
             .about(format!(
                 "Delete a volume and every file in it, as E2B's `DELETE /volumes/{{id}}`. \
                  IRREVERSIBLE, and sandboxes still mounting it see an empty directory \
-                 from then on. {main}"
+                 from then on. {main_volumes}"
             ))
             .with(path_param("id", "The volume's id", json!({ "type": "string" })))
             .answers(plain(200, "Deleted."))
@@ -671,7 +702,7 @@ impl HyperMachineOntology {
             .answers(v0_error(500, "deleted, but not every file could be removed"))
             .answers_all(only_node(vec![v0_error(501, "the node is not Linux")]))
             .answers_all(refused_team_v0())
-            .answers_all(gate()),
+            .answers_all(volume_gate()),
             Spec::new(
                 "daytona_toolbox",
                 "Use A Sandbox's Toolbox (Daytona 0.x)",
@@ -904,20 +935,16 @@ impl HyperMachineOntology {
                  and optional pinned `expected_sha256`) or upload a tar/tar.gz directly as a \
                  binary body (returning `status: \"ready\"` with `sha256` and `size`). \
                  Enforces 64 MiB compressed, 256 MiB unpacked, 100k entry, and 1-hour expiry \
-                 limits, and rejects path/symlink escapes and digest mismatches (422). Needs \
-                 the `templates` scope on the control plane. {main}"
+                 limits, and rejects path/symlink escapes and digest mismatches (422). \
+                 {main_templates}"
             ))
             .answers(ok(201, "The created pending or ready build context.", None))
             .answers(v2_error(400, "malformed body or unsafe tar archive"))
             .answers(v2_error(413, "context exceeds archive or unpacked size/entry limits"))
             .answers(v2_error(422, "uploaded bytes do not match expected SHA-256"))
             .answers(v2_error(507, "build context storage quota exhausted"))
-            .answers_all(only_control(vec![v2_error(
-                403,
-                "caller lacks the `templates` scope",
-            )]))
             .answers_all(refused_team_v2())
-            .answers_all(gate()),
+            .answers_all(template_gate()),
             Spec::new(
                 "daytona_v2_get_context",
                 "Get A Build Context (Daytona 2.x)",
@@ -926,8 +953,8 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "Inspect a team-owned 2.x build context (`status`, `sha256`, `size`, \
-                 `created_at`, `expires_at`). Another team's context reads as 404. {main} \
-                 Read-only."
+                 `created_at`, `expires_at`). Another team's context reads as 404. \
+                 {main_templates} Read-only."
             ))
             .with(path_param(
                 "id",
@@ -937,7 +964,7 @@ impl HyperMachineOntology {
             .answers(ok(200, "The context metadata.", None))
             .answers(v2_error(404, "no such context for this team, or expired"))
             .answers_all(refused_team_v2())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_v2_upload_context",
@@ -948,7 +975,7 @@ impl HyperMachineOntology {
             .about(format!(
                 "Upload tar/tar.gz bytes into a pending team-owned 2.x build context slot, \
                  verifying any pinned or header SHA-256 (422 on mismatch) and rejecting \
-                 escaping paths, symlinks or oversized archives. {main}"
+                 escaping paths, symlinks or oversized archives. {main_templates}"
             ))
             .with(path_param(
                 "id",
@@ -962,7 +989,7 @@ impl HyperMachineOntology {
             .answers(v2_error(422, "uploaded bytes do not match pinned/header SHA-256"))
             .answers(v2_error(507, "build context storage quota exhausted"))
             .answers_all(refused_team_v2())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_v2_delete_context",
@@ -972,7 +999,7 @@ impl HyperMachineOntology {
             )
             .about(format!(
                 "Delete a team-owned 2.x build context and remove its backing file (204). \
-                 Another team's context reads as 404. {main}"
+                 Another team's context reads as 404. {main_templates}"
             ))
             .with(path_param(
                 "id",
@@ -982,7 +1009,7 @@ impl HyperMachineOntology {
             .answers(plain(204, "Deleted."))
             .answers(v2_error(404, "no such context for this team, or expired"))
             .answers_all(refused_team_v2())
-            .answers_all(gate()),
+            .answers_all(template_gate()),
             Spec::new(
                 "daytona_v2_create_image",
                 "Register An Image (Daytona 2.x)",
@@ -997,7 +1024,7 @@ impl HyperMachineOntology {
                  context references are validated here (400 if invalid or missing context for \
                  local COPY/ADD; 404 if a context upload is missing, pending, expired, or \
                  another team's), while the build runs at first create. Kept per team in \
-                 memory (newest 10000). {main} Idempotent."
+                 memory (newest 500 per team, 10000 total). {main_templates} Idempotent."
             ))
             .takes(
                 json!({ "type": "object", "properties": {
@@ -1022,7 +1049,7 @@ impl HyperMachineOntology {
                 "a context_upload_id that is missing, pending, expired, or belongs to another team",
             ))
             .answers_all(refused_team_v2())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_v2_get_image",
@@ -1031,7 +1058,7 @@ impl HyperMachineOntology {
                 "/api/v2/images/{id}",
             )
             .about(format!(
-                "An image registered here, always `ready`. {main} Read-only."
+                "An image registered here, always `ready`. {main_templates} Read-only."
             ))
             .with(path_param(
                 "id",
@@ -1041,7 +1068,7 @@ impl HyperMachineOntology {
             .answers(ok(200, "The image.", None))
             .answers(v2_error(404, "no such image registered with this server"))
             .answers_all(refused_team_v2())
-            .answers_all(gate())
+            .answers_all(template_gate())
             .repeatable(),
             Spec::new(
                 "daytona_v2_toolbox",

@@ -266,10 +266,13 @@ async fn replace(vm: &AgentVM, facts: &Facts, call: &Call) -> Result<Response, A
         let outcome = match vm.read_file_in_guest(&path, READ_LIMIT, FILE_TIMEOUT).await {
             Err(e) => Err(format!("open {file}: {e}")),
             Ok(data) => {
-                let replaced = replace_all(&data, pattern.as_bytes(), new_value.as_bytes());
-                vm.write_file_in_guest(&path, replaced, FILE_TIMEOUT)
-                    .await
-                    .map_err(|e| format!("write {file}: {e}"))
+                match replace_all(&data, pattern.as_bytes(), new_value.as_bytes(), READ_LIMIT) {
+                    Err(e) => Err(format!("replace {file}: {e}")),
+                    Ok(replaced) => vm
+                        .write_file_in_guest(&path, replaced, FILE_TIMEOUT)
+                        .await
+                        .map_err(|e| format!("write {file}: {e}")),
+                }
             }
         };
         results.push(match outcome {
@@ -280,19 +283,31 @@ async fn replace(vm: &AgentVM, facts: &Facts, call: &Call) -> Result<Response, A
     Ok(ok(Value::Array(results)))
 }
 
-fn replace_all(data: &[u8], pattern: &[u8], with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
+fn replace_all(
+    data: &[u8],
+    pattern: &[u8],
+    with: &[u8],
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(data.len().min(cap));
     let mut i = 0;
     while i < data.len() {
         if data[i..].starts_with(pattern) {
+            if out.len().saturating_add(with.len()) > cap {
+                return Err(format!("replacement output exceeds {max_bytes} byte limit"));
+            }
             out.extend_from_slice(with);
             i += pattern.len();
         } else {
+            if out.len().saturating_add(1) > cap {
+                return Err(format!("replacement output exceeds {max_bytes} byte limit"));
+            }
             out.push(data[i]);
             i += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 /// `POST /files/permissions?path=&mode=&owner=&group=`: `mode` octal (`644`
@@ -931,12 +946,18 @@ mod tests {
 
     #[test]
     fn every_occurrence_is_replaced_and_nothing_else() {
-        assert_eq!(replace_all(b"aXbXXc", b"X", b"yy"), b"ayybyyyyc");
         assert_eq!(
-            replace_all(b"old_value here", b"old_value", b"new_value"),
+            replace_all(b"aXbXXc", b"X", b"yy", READ_LIMIT).unwrap(),
+            b"ayybyyyyc"
+        );
+        assert_eq!(
+            replace_all(b"old_value here", b"old_value", b"new_value", READ_LIMIT).unwrap(),
             b"new_value here"
         );
-        assert_eq!(replace_all(b"none", b"zz", b"q"), b"none");
+        assert_eq!(
+            replace_all(b"none", b"zz", b"q", READ_LIMIT).unwrap(),
+            b"none"
+        );
     }
 
     #[test]
@@ -992,5 +1013,15 @@ mod tests {
             409
         );
         assert_eq!(git_status_of("something else"), 500);
+    }
+
+    #[test]
+    fn replace_all_enforces_output_cap() {
+        let data = b"aaaa";
+        assert_eq!(
+            replace_all(data, b"a", b"bb", 8).unwrap(),
+            b"bbbbbbbb".to_vec()
+        );
+        assert!(replace_all(data, b"a", b"bbb", 8).is_err());
     }
 }
