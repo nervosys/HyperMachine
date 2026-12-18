@@ -1,20 +1,23 @@
 # Open-Daytona completion plan
 
-Baseline recorded on 2026-12-16 (updated 2026-12-17 at working tree on
-`process-quotafs-wire`, base `67cf81c1`). This plan covers gaps 1–4 in the
+Baseline recorded on 2026-12-16 (updated 2026-12-18 after PR #311 merged into
+`master` as `52ce2579`, incorporating `a9f88a3d`, `12fabbb6`, `97e22106`, and
+`227fd90a`). This plan covers gaps 1–4 in the
 [parity tracker](OPEN_DAYTONA_PARITY.md#where-open-daytona-is-ahead).
 The 1,536-sandbox benchmark and repository skills are separate goals.
 
-**Next step** — Review the branch, run full CI on the pull request, and
-verify the merged revision (plus multi-host NFS/Lustre validation when a
-physical multi-host HPC Slurm cluster is available).
+**Status** — Gaps 1–4 are complete and verified on merged `master` revision
+`52ce2579` (PR #311: `38/38` checks passed; `master` workflows `CI`,
+`Security`, `Coverage`, `Benchmarks`, and `Deploy` all succeeded). Physical
+multi-host HPC shared-storage (NFS/Lustre) validation remains a site-specific
+check when a multi-host Slurm cluster is available.
 
 | Gap | Current evidence | Completion test |
 | --- | --- | --- |
-| 1. Daytona SDK and builds | Committed (`a9f88a3d`) and verified from a clean checkout: **96/96** sync + **10/10** async upstream `v0.190.0` Python SDK checks (0 skips) on rootless process node; 0.x/2.x contexts, multi-stage builds & two-team control-plane WS verified (`6/6`); real KVM node (`10/10`) and cluster (`8/8`) checks passed including multi-stage `COPY --from` | Complete (verified from clean checkout `a9f88a3d`) |
+| 1. Daytona SDK and builds | Committed (`a9f88a3d`), hardened (`227fd90a`), merged (`52ce2579`), and verified from a clean checkout: **96/96** sync + **10/10** async upstream `v0.190.0` Python SDK checks (0 skips) on rootless process node; 0.x/2.x contexts, multi-stage builds & two-team control-plane WS verified (`6/6`); real KVM node (`10/10`) and cluster (`8/8`) checks passed including multi-stage `COPY --from` | Complete (verified from clean checkout `a9f88a3d`, hardened in `227fd90a`, verified on `master` `52ce2579`) |
 | 2. Rootless process backend | Verified as unprivileged `tester` after all build/cache/admission edits: 8 passed (7 exercised, 1 cgroup-scope skip in WSL2), both `hv2-quotafs` ENOSPC and measured-pause fallback exercised | Keep isolation and resource tests passing on hosts with delegated cgroups as well |
-| 3. Slurm pilots | Live two-node Slurm `24.11.5` run (Jobs `23`–`27`, two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit, identical inode/mtime), drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry (`33.6 s`), and `SIGKILL` Redis TTL recovery (`6.2 s`) all passed | Validate on physical multi-host HPC shared storage (NFS/Lustre) and merged CI revision |
-| 4. Pool-wide admission | Atomic Redis core reservations, immediate `cores_used` sync, impossible-request rejection (`400`/`404`/`422`), replica `SIGKILL` recovery, live two-node Slurm 24.11.5 mixed E2B + Daytona 0.x/2.x FIFO placement across two replicas, pilot-drain FIFO replacement, and all 5 `/metrics` series verified | Verify on final merged CI revision |
+| 3. Slurm pilots | Live two-node Slurm `24.11.5` run (Jobs `23`–`27`, two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit, identical inode/mtime), drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry (`33.6 s`), and `SIGKILL` Redis TTL recovery (`6.2 s`) all passed | Verified on merged `master` revision `52ce2579`; physical multi-host HPC shared storage (NFS/Lustre) remains site-specific |
+| 4. Pool-wide admission | Atomic Redis core reservations, immediate `cores_used` sync, impossible-request rejection (`400`/`404`/`422`), replica `SIGKILL` recovery, live two-node Slurm 24.11.5 mixed E2B + Daytona 0.x/2.x FIFO placement across two replicas, pilot-drain FIFO replacement, and all 5 `/metrics` series verified | Complete (verified on merged `master` revision `52ce2579`) |
 
 Checked boxes record work already observed. For each new check, keep the
 revision, command, environment, result and a link to the test or report.
@@ -269,10 +272,18 @@ Daytona creates. Start in [admission.rs](../crates/hv2-cluster/src/admission.rs)
   backends and platforms tested (including `test_async_e2e.py` 10/10 pass,
   KVM node/cluster reruns, and live two-node Slurm 24.11.5 Jobs `23`–`27`).
   Keep real vs. single-host-namespaced Slurm runs explicit.
-- [ ] Review each change independently, run the relevant CI checks
+- [x] Review each change independently, run the relevant CI checks
   (`cargo doc -D warnings` on `hv2-net`/`hv2-api`/`hv2-cluster`/`hv2-sandboxd`,
   `tools/e2e-control-keys.py`, `tools/check-ontology-coverage.py`,
   `tools/check-docs-against-code.py`, `tools/check-no-local-paths.py`,
-  `tools/find-unreachable-states.py`, `tools/find-unread-controls.py` all
-  passed on branch) and verify the merged revision. Update the tracker only
-  for claims backed by those results.
+  `tools/find-unreachable-states.py`, `tools/find-unread-controls.py`),
+  address all verified review findings (`227fd90a`, including Redis
+  `admission:v1` / `+time` ACLs verified live against Redis 8.0.2, OCI
+  manifest SHA-256 verification and lock hardening, cross-team build and
+  volume-scope isolation, `core_slots` resize enforcement, and Slurm
+  exit-trap fixes), pass all `38/38` PR #311 checks, and verify merged
+  `master` revision `52ce2579` across all 5 workflows (`CI` run
+  `50229580741` 26/26 jobs, `Security` run `50229580799` 9/9 jobs,
+  `Coverage` run `50229580993`, `Benchmarks` run `50229580785`, and
+  `Deploy` run `50229580777`, all succeeded). Tracker updated only for
+  claims backed by those results.
