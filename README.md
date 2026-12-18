@@ -437,6 +437,7 @@ deploy/
 - **[Parity scorecard](docs/BOAT_PARITY.md)**: each capability against a hosted agent-VM service, with its evidence
 - **[open-daytona scorecard](docs/OPEN_DAYTONA_PARITY.md)**: against rootless gVisor sandboxes for agent RL on Slurm, and the gaps ranked
 - **[Daytona API](docs/DAYTONA.md)**: point the official `daytona` SDKs (0.x and 2.x) at the control plane or a node, unmodified
+- **[Agent guide & skills](AGENTS.md)**: contributor instructions for AI coding agents ([CLAUDE.md](CLAUDE.md)) and deploy/connect playbooks under `.agents/skills/`
 
 ## Troubleshooting
 
