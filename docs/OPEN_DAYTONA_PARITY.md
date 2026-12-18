@@ -87,7 +87,7 @@ Linux.
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | `--admission-wait` shares FIFO tickets and atomic per-node slot + core reservations across Redis-backed replicas, fast-rejects impossible requests (`400`/`404`/`422`), forwards `x-hm-queue-ticket` across E2B and Daytona 0.x/2.x, recovers from replica `SIGKILL` and node loss, and exports queue depth, oldest wait, reserved cores and expiry metrics. The memory store keeps a local queue. | [Admission](ADMISSION_QUEUE.md), [two-replica test](../tools/check-shared-admission.sh), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
 | HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | Pilot launch, discovery, placement withdrawal and a hardened digest-keyed shared unpacked-image cache (completion markers, cross-process locks, stale recovery). Verified on a live two-node Slurm `24.11.5` cluster (two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache, Jobs `23`–`27`): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit), mixed E2B + Daytona 0.x/2.x two-replica FIFO placement, drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry and `SIGKILL` Redis TTL recovery; physical multi-host NFS/Lustre validation remains site-specific. | [Slurm pilots](../deploy/slurm/README.md), [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
 | Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
-| Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | **absent** (no `AGENTS.md`, no skills); an MCP server and a tool ontology exist | `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
+| Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | `AGENTS.md`, `CLAUDE.md`, Agent Skills under `.agents/skills/` (`deploy-hypermachine-node`, `connect-agent-harness`, verified in CI by `tools/test-agent-skills.py`), MCP stdio/HTTP servers (`hm sandbox vm mcp` / `mcp-http`), and `/agentic/ontology` | [AGENTS.md](../AGENTS.md), [CLAUDE.md](../CLAUDE.md), [deploy-hypermachine-node](../.agents/skills/deploy-hypermachine-node/SKILL.md), [connect-agent-harness](../.agents/skills/connect-agent-harness/SKILL.md), `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
 | TLS on the API | no: one gateway over plain HTTP | yes, mTLS between nodes, TLS on the API, FIPS option | `crates/hv2-tls` |
 | Policy over running sandboxes | no | signed shields: syscalls, network, BPF LSM hooks | `SHIELDS.md` |
 
@@ -234,8 +234,14 @@ Ranked by what an RL team choosing between the two would hit first:
 5. **Measured at their scale.** Command round trip and create-to-ready with
    1,536 sandboxes, from recorded episodes; and the record, replay and compare
    tool that makes such a run repeatable.
-6. **An agent-native repository.** `AGENTS.md` and skills for deploying a node
-   and connecting a harness.
+6. **An agent-native repository.** *Closed:* [AGENTS.md](../AGENTS.md)
+   (canonical AI coding agent guide with workspace map, build/test commands,
+   pre-PR policy/ontology gates, and engineering invariants),
+   [CLAUDE.md](../CLAUDE.md), and Agent Skills under `.agents/skills/`
+   ([deploy-hypermachine-node](../.agents/skills/deploy-hypermachine-node/SKILL.md)
+   and [connect-agent-harness](../.agents/skills/connect-agent-harness/SKILL.md)),
+   validated in CI by `tools/test-agent-skills.py` alongside
+   `tools/check-docs-against-code.py` and `tools/check-no-local-paths.py`.
 
 ## Where HyperMachine is ahead
 
