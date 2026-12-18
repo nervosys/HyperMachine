@@ -25,7 +25,10 @@ was written from its code on the same day at `fee69dd9`, not from its own
 documentation. The wasm backend's entries were added on 2026-12-11 at
 `e5e3feb5`, from `docs/WASM_BACKEND.md` and the code it cites, after its
 end-to-end tests (`crates/hv2-sandboxd/tests/wasm_backend.rs`, 24 cases) had
-passed in WSL2 with a real `iu` and `unkernel.wasm`.
+passed in WSL2 with a real `iu` and `unkernel.wasm`. Gaps 1–4 entries were
+updated and verified on `master` at `52ce2579` (PR #311: `38/38` checks;
+`master` `CI`, `Security`, `Coverage`, `Benchmarks`, and `Deploy` workflows
+all succeeded).
 
 ## The two designs
 
@@ -107,8 +110,10 @@ round trip under hundreds of live sandboxes, and none at 1,536.
 
 ## Where open-daytona is ahead
 
-The [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md) tracks the work
-and acceptance checks for gaps 1–4.
+The [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md) records the completed
+work and acceptance checks for gaps 1–4 (merged on `master` at `52ce2579` via
+PR #311 with `CI`, `Security`, `Coverage`, `Benchmarks`, and `Deploy`
+passing; physical multi-host HPC NFS/Lustre validation remains site-specific).
 
 Ranked by what an RL team choosing between the two would hit first:
 
