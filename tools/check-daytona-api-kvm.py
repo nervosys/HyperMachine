@@ -377,11 +377,25 @@ def main():
             builds = sum(1 for line in (args.output / "daemon.log").read_text(errors="replace").splitlines()
                          if "built by steps" in line)
             assert builds == 1, f"{builds} step builds, not 1"
-            # Refused by name, before anything is built.
-            for bad, want in [("FROM base\nCOPY . /app\n", 501), ("FROM base\nFROBNICATE x\n", 400)]:
+            # Multi-stage Dockerfile: COPY --from transfers only requested artifact, not builder-only files.
+            ms_df = (
+                "FROM base AS builder\n"
+                "RUN echo stage-out > /tmp/out.txt && echo secret > /tmp/builder-only.txt\n"
+                "FROM base\n"
+                "COPY --from=builder /tmp/out.txt /srv/stage.txt\n"
+            )
+            ms = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": ms_df}}, timeout=900)
+            assert ms["state"] == "started", ms
+            ms_tb = f"{ms['toolboxProxyUrl']}/{ms['id']}"
+            ms_r = ok("POST", f"{ms_tb}/process/execute",
+                      {"command": "cat /srv/stage.txt; test ! -e /tmp/builder-only.txt && echo clean"})
+            assert ms_r["exitCode"] == 0 and ms_r["result"].split() == ["stage-out", "clean"], ms_r
+            ok("DELETE", f"/api/sandbox/{ms['id']}")
+            # Refused before anything is built: missing context for local COPY, or bad instruction.
+            for bad, want in [("FROM base\nCOPY . /app\n", 400), ("FROM base\nFROBNICATE x\n", 400)]:
                 err = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": bad}}, want=want)
                 assert err["statusCode"] == want, err
-            ok("POST", "/api/v2/images", {"dockerfile": "FROM base\nCOPY . /app\n"}, want=501)
+            ok("POST", "/api/v2/images", {"dockerfile": "FROM base\nCOPY . /app\n"}, want=400)
             ok("DELETE", f"/api/sandbox/{one['id']}")
             ok("DELETE", f"/api/v2/sandboxes/{two['id']}")
             return {"first_create_seconds": round(first, 1), "second_create_seconds": round(second, 1)}

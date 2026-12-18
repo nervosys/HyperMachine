@@ -534,7 +534,7 @@ async fn test_served_ontology_carries_guardrails_and_key_interface() {
     };
     let (operations, capabilities) = (ids("operations"), ids("capabilities"));
     let guardrails = json["guardrails"].as_array().expect("guardrails list");
-    assert_eq!(guardrails.len(), 51);
+    assert_eq!(guardrails.len(), 52);
     for id in ["redis-shared-user-revocation", "pre-tombstone-revocations"] {
         let g = guardrails
             .iter()
@@ -1464,7 +1464,7 @@ fn remaining_routes_are_described_for_every_component() {
         ("template_catalogue", "hv2-cluster", 4),
         ("template_builds", "hv2-cluster", 5),
         ("node_template_catalogue", "hv2-sandboxd", 4),
-        ("node_template_builds", "hv2-sandboxd", 5),
+        ("node_template_builds", "hv2-sandboxd", 6),
         ("node_team_template_sharing", "hv2-sandboxd", 2),
         ("volume_management", "hv2-cluster", 5),
         ("volume_content", "hv2-cluster", 3),

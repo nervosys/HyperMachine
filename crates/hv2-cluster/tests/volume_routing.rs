@@ -39,6 +39,8 @@ async fn volume_routes_preserve_placement_query_binary_and_credentials() {
                     templates: vec!["base".into()],
                     template_metadata: BTreeMap::new(),
                     wasm: false,
+                    allocatable_cores: None,
+                    cores_used: 0,
                 },
                 Duration::from_secs(60),
             )
@@ -286,6 +288,8 @@ async fn real_shared_volume_daemons_remain_accessible_after_routing_membership_c
             templates: vec!["base".into()],
             template_metadata: BTreeMap::new(),
             wasm: false,
+            allocatable_cores: None,
+            cores_used: 0,
         };
         store
             .put_node(&node, Duration::from_secs(60))

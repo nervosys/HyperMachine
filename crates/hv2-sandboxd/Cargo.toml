@@ -48,6 +48,9 @@ tokio-rustls = { workspace = true }
 subtle = { version = "2.6", default-features = false }
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+hv2-quotafs = { path = "../hv2-quotafs", version = "1.2.0" }
+
 [dev-dependencies]
 # A fresh RSA key per test run; see cloud_login.rs.
 ic-rsa = "0.2.2"

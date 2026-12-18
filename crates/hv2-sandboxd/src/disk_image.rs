@@ -9,8 +9,8 @@
 //! MiB of an 8 MiB cap, 230 MiB of 256 MiB, 957 MiB of 1 GiB.
 //!
 //! Making a loop device and mounting need root in the host's namespaces, so
-//! an unprivileged daemon falls back to the measured cap in
-//! [`crate::disk_cap`]. [`rehearse`] decides which at startup by doing it
+//! an unprivileged daemon falls back to `hv2_quotafs`, or to the measured
+//! cap in [`crate::disk_cap`]. [`rehearse`] decides which at startup by doing it
 //! once.
 //!
 //! The image is made sparse on the sandbox's first start and kept: a paused

@@ -61,12 +61,12 @@ Linux.
 | Isolation | gVisor user-space kernel per sandbox | microVM per sandbox (KVM/WHPX/HVF); wasm sandbox: a guest Linux kernel compiled to WebAssembly in an `iu` process, Wasmtime as the boundary, each `iu` confined by seccomp-bpf and Landlock; process sandbox with namespaces, seccomp, and path confinement by a mount namespace and `pivot_root` (no Landlock) | `crates/hv2-sandboxd/src/main.rs`, `crates/hv2-sandboxd/src/process_backend.rs`, `crates/hv2-sandbox/src/process/linux.rs`, docs/WASM_BACKEND.md |
 | Runs with no root | yes: only unprivileged user namespaces | wasm sandbox: yes, and without user namespaces. Process sandbox: yes. microVM sandbox: needs access to `/dev/kvm` | `hv2-sandbox` backends table, `crates/hv2-sandbox/src/lib.rs`, docs/WASM_BACKEND.md |
 | Runs with no KVM | yes | wasm and process sandboxes | as above |
-| Long-lived sandbox with exec and files, rootless | yes | yes, two ways. `hv2-sandboxd --backend wasm`: E2B and Daytona APIs, pause keeps memory and processes, guest kernel of its own; one vCPU, aarch64 programs only, a software boundary. `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel behind a short seccomp deny list (mount API, namespaces, io_uring, bpf, key rings), a disk cap (`--process-disk-mb`: ENOSPC from a per-sandbox ext4 image when the daemon is root; measured, paused when over, when not), CPU and memory capped where a cgroup is delegated, which the daemon arranges itself through systemd; with none, memory measured every 250 ms and the largest process killed | docs/WASM_BACKEND.md, `crates/hv2-sandboxd/tests/wasm_backend.rs`, `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
+| Long-lived sandbox with exec and files, rootless | yes | yes, two ways. `hv2-sandboxd --backend wasm`: E2B and Daytona APIs, pause keeps memory and processes, guest kernel of its own; one vCPU, aarch64 programs only, a software boundary. `hv2-sandboxd --backend process` serves the E2B and Daytona APIs from namespaces with the guest agent as PID 1; pausing keeps files, not processes. Weaker than open-daytona's boundary: shared kernel behind a short seccomp deny list (mount API, namespaces, io_uring, bpf, key rings), a disk cap (`--process-disk-mb`: ENOSPC from a per-sandbox ext4 image when the daemon is root, from `hv2-quotafs`, a FUSE layer the daemon serves, when not; measured, paused when over, where FUSE cannot be mounted), CPU and memory capped where a cgroup is delegated, which the daemon arranges itself through systemd; with none, memory measured every 250 ms and the largest process killed | docs/WASM_BACKEND.md, `crates/hv2-sandboxd/tests/wasm_backend.rs`, `docs/PROCESS_BACKEND.md`, `crates/hv2-sandboxd/tests/process_backend.rs` |
 | OCI registry image as a sandbox's root | yes, pulled by its own registry client, run on a shared read-only layer plus a per-sandbox overlay | yes: microVM, packed as an initramfs; process backend, unpacked once into a shared read-only layer under a per-sandbox overlay (no link traversal, setuid stripped); wasm backend, `linux/arm64` images only, packed as an archive the guest pivots into, shared across nodes through `--snapshot-store` | `crates/hv2-sandboxd/src/oci.rs`, `process_backend.rs` |
 | Dockerfile builds | one FROM stage; RUN/COPY/ADD in a gVisor build sandbox; shared, LRU-capped image cache across nodes | multi-stage (each stage a template); RUN with heredocs and `--mount`, COPY/ADD `--from`; every step in a microVM, or in a wasm sandbox on a wasm node, its templates and uploads shared through `--snapshot-store` | `crates/hv2-dockerfile/src/lib.rs`, `crates/hv2-sandboxd/src/builds.rs` |
 | Memory limit | polled every 50 ms; the largest process is killed (137), the sandbox lives on; ~8% overshoot | microVM: the guest's memory size, enforced by the hypervisor, the guest kernel's OOM killer inside. Wasm sandbox: the guest's memory size (`iu --mem`), its kernel's OOM killer inside. Process sandbox: cgroup `memory.max`, swap 0 | `SANDBOX_SIZES.md`; `linux.rs` cgroup setup |
 | CPU limit | pinned to max(cpu, 4) cores, no hard cap; a read-only `cpu.max` shown to the sandbox | microVM: vCPU count, a hard cap on host cores used. Wasm sandbox: one vCPU, always (`cpuCount` other than 1 is refused). Process sandbox: CPU time only | `SANDBOX_SIZES.md`; `linux.rs` `RLIMIT_CPU` |
-| Disk cap (ENOSPC inside) | yes, per-sandbox overlay `size=` | volumes with quotas (off by default); fixed-size disks; the microVM root is in guest RAM; process sandboxes: `--process-disk-mb`, measured every 5 s and paused when over (not ENOSPC), with no file past the cap | `crates/hv2-sandboxd/src/ninep/quota.rs`, `disks.rs`, `disk_cap.rs` |
+| Disk cap (ENOSPC inside) | yes, per-sandbox overlay `size=` | volumes with quotas (off by default); fixed-size disks; the microVM root is in guest RAM; process sandboxes: `--process-disk-mb`, ENOSPC from an ext4 image per sandbox as root and from `hv2-quotafs` without root (small files several times slower to create); measured every 5 s and paused when over where FUSE cannot be mounted | `crates/hv2-sandboxd/src/ninep/quota.rs`, `disks.rs`, `disk_image.rs`, `crates/hv2-quotafs`, `disk_cap.rs` |
 | Own network stack; block all | yes (gVisor netstack); `network_block_all` | yes: no network device by default; with `--network`, virtio-net behind a policy gateway | `main.rs` `--network`, `crates/hv2-net` |
 | Egress allowlist | `--net-mode egress`: names only, TLS SNI checked, public addresses only | per-sandbox policy by name and CIDR, header rules, shields on DNS/SYN/SNI | `crates/hv2-net/src/network_policy.rs`, `SHIELDS.md` |
 | Inbound ports, preview URLs | no | yes, `{port}-{id}.{domain}`, native port gateway, custom domains | `crates/hv2-api/src/sandbox_proxy.rs` |
@@ -77,12 +77,12 @@ Linux.
 | Labels, list by labels | yes | yes (`metadata`) | `main.rs` list filter |
 | Exec with timeout | yes, exit 124 | yes, `timed_out` and exit code | `main.rs` `ExecRequest` |
 | Shell sessions keeping cwd, exported env and functions | yes | yes, through Daytona's session routes: the state is saved in the guest, so it survives a pause and a resume on another node (functions under bash only) | `crates/hv2-cluster/src/daytona.rs` `session_script` |
-| Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd | `envd_process.rs` |
-| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement): 10/10 cases of `tools/check-daytona-api-kvm.py` and 8/8 of `tools/check-daytona-cluster-kvm.py` on KVM, by raw HTTP, not the SDK itself; Dockerfiles of one stage built by their steps, once (multi-stage and local files are 501: `hm build` does those) | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md |
+| Streaming output, PTY | output delivered when the command ends; no PTY | streaming and PTY over envd, PTY over Daytona 0.x | `envd_process.rs`, `daytona/pty.rs` |
+| Daytona SDK, unmodified | 0.x and 2.x protocols, 21/21 and 20/20 of its checks | 0.x and 2.x main API and toolboxes, on a node and on the control plane (team keys, placement, interpreter & PTY WebSockets): 10/10 cases of `tools/check-daytona-api-kvm.py` and 8/8 of `tools/check-daytona-cluster-kvm.py` on real KVM (including multi-stage `COPY --from`). The official `daytona==0.190.0` Python SDK (`daytonaio/daytona` `v0.190.0` commit `01c502bb`) passes **96/96** synchronous (`test_e2e.py`) and **10/10** asynchronous (`test_async_e2e.py`) tests (0 skips) on a rootless process node with a local Git mirror and build-only package egress; single- and multi-stage Dockerfiles (`FROM ... AS`, `COPY --from`) and team-scoped 0.x/2.x build contexts are supported on nodes and through the control plane (`tools/check-daytona-contexts-and-multistage.sh`, 6/6 passed) | `crates/hv2-cluster/src/control/daytona_api.rs`; `crates/hv2-cluster/src/daytona_contexts.rs`; `crates/hv2-sandboxd/src/daytona.rs`; docs/DAYTONA.md; `tools/check-daytona-sdk-process.sh`; `tools/check-daytona-contexts-and-multistage.sh`; `tools/check-daytona-api-kvm.py`; `tools/check-daytona-cluster-kvm.py` |
 | E2B SDK, unmodified | no | yes, Connect and gRPC | `crates/hv2-api/src/connect.rs` |
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on; in a cluster mixing microVM and wasm nodes, a multi-vCPU create goes to a microVM node and a paused sandbox resumes only on its own kind | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
-| Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | control plane, with `--admission-wait`: a FIFO line per replica, by sandbox count, not cores; a create waits up to that long, then gets a ticket (`x-hm-queue-ticket`) that keeps its place on retry. Pool-wide only with one replica. Per node: an ordered semaphore; a create past `--capacity` is refused at once unless idle eviction is on | `crates/hv2-cluster/src/admission.rs`, docs/ADMISSION_QUEUE.md; `main.rs` `slots` |
-| HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | **absent** | none |
+| Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | `--admission-wait` shares FIFO tickets and atomic per-node slot + core reservations across Redis-backed replicas, fast-rejects impossible requests (`400`/`404`/`422`), forwards `x-hm-queue-ticket` across E2B and Daytona 0.x/2.x, recovers from replica `SIGKILL` and node loss, and exports queue depth, oldest wait, reserved cores and expiry metrics. The memory store keeps a local queue. | [Admission](ADMISSION_QUEUE.md), [two-replica test](../tools/check-shared-admission.sh), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
+| HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | Pilot launch, discovery, placement withdrawal and a hardened digest-keyed shared unpacked-image cache (completion markers, cross-process locks, stale recovery). Verified on a live two-node Slurm `24.11.5` cluster (two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache, Jobs `23`–`27`): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit), mixed E2B + Daytona 0.x/2.x two-replica FIFO placement, drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry and `SIGKILL` Redis TTL recovery; physical multi-host NFS/Lustre validation remains site-specific. | [Slurm pilots](../deploy/slurm/README.md), [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
 | Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
 | Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | **absent** (no `AGENTS.md`, no skills); an MCP server and a tool ontology exist | `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
 | TLS on the API | no: one gateway over plain HTTP | yes, mTLS between nodes, TLS on the API, FIPS option | `crates/hv2-tls` |
@@ -107,18 +107,30 @@ round trip under hundreds of live sandboxes, and none at 1,536.
 
 ## Where open-daytona is ahead
 
+The [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md) tracks the work
+and acceptance checks for gaps 1–4.
+
 Ranked by what an RL team choosing between the two would hit first:
 
 1. **The Daytona SDK.** A harness written for Daytona (Harbor and others) runs
-   against open-daytona unchanged. *Partly closed:* a node now serves both
-   Daytona protocols, 0.x (`/api` plus its toolbox) and 2.x (`/api/v2`), with
-   shell sessions that keep the working directory, exported variables and
-   functions between commands (docs/DAYTONA.md), and so does the control
-   plane, with team keys and placement across nodes. A Dockerfile of one
-   stage is built from its steps, once, by the same parser as `hm build`.
-   Still open: a run of the official SDK's own checks, and Dockerfiles
-   that need a build context (local files) or several stages, which `hm
-   build` handles but the Daytona API does not.
+   against open-daytona unchanged. *Closed on Linux process & KVM backends:*
+   a node and the control plane serve both Daytona protocols, 0.x (`/api`
+   plus its toolbox, build logs, interpreter and PTY WebSockets, and
+   `push-access`/S3 build contexts) and 2.x (`/api/v2`, `/api/v2/contexts`,
+   and multi-stage images), with team isolation and shell sessions that
+   survive pause/resume ([docs/DAYTONA.md](DAYTONA.md)). The official
+   `daytona==0.190.0` Python SDK (`daytonaio/daytona` `v0.190.0` commit
+   `01c502bb`) passed **96/96** synchronous (`test_e2e.py`) and **10/10**
+   asynchronous (`test_async_e2e.py`) checks (0 skips) on a rootless
+   process node in WSL2 with a local Git mirror and build-only package
+   egress ([check-daytona-sdk-process.sh](../tools/check-daytona-sdk-process.sh)),
+   0.x/2.x build contexts, multi-stage Dockerfiles, cache invalidation and
+   two-team control-plane interpreter/PTY WebSockets passed 6/6 in
+   [check-daytona-contexts-and-multistage.sh](../tools/check-daytona-contexts-and-multistage.sh),
+   and real KVM node (10/10) and cluster (8/8) checks passed including
+   multi-stage `COPY --from`
+   ([check-daytona-api-kvm.py](../tools/check-daytona-api-kvm.py),
+   [check-daytona-cluster-kvm.py](../tools/check-daytona-cluster-kvm.py)).
 2. **A long-lived sandbox where there is no KVM and no root.** This is
    open-daytona's reason to exist: HPC compute nodes. HyperMachine's rootless
    sandbox is one-shot and takes no image. Closing it means a long-lived
@@ -161,7 +173,9 @@ Ranked by what an RL team choosing between the two would hit first:
    open-daytona measures it: every 250 ms, and the largest process in a
    sandbox over its size is killed; CPU time is measured every 100 ms and a
    sandbox over its cores has its processes paused until it has paid the
-   time back. Still open: a kernel-held disk cap for an unprivileged daemon.
+   time back. An unprivileged daemon holds the disk cap too: each sandbox
+   mounts `hv2-quotafs`, a FUSE file system the daemon serves, under its
+   overlay, and a write past the cap fails with ENOSPC.
    *Also done, another way:* `hv2-sandboxd --backend wasm`
    (docs/WASM_BACKEND.md) needs no KVM, no root and no user namespaces,
    which is less than open-daytona asks of a node. Its workload runs on a
@@ -177,17 +191,41 @@ Ranked by what an RL team choosing between the two would hit first:
    other than Linux, and any measurement at open-daytona's scale. Its kept
    figures are a fork in 21 ms at about 28 MiB each (100 forks in 2.1 s) and
    a pause or resume in 60 to 200 ms, all in WSL2 on one workstation.
-3. **Slurm.** Pilot jobs that turn allocations into nodes, register them where
-   the control plane finds them, drain on SIGTERM and reload; a shared image
-   cache across nodes.
-4. **A pool-wide FIFO admission queue.** Creates past capacity wait in order
-   at the control plane, with queue ids and retry-in-place, instead of a 503.
-   *Mostly closed:* `hv2-control-plane --admission-wait SECS`
-   (docs/ADMISSION_QUEUE.md) queues creates that find no room, oldest first,
-   for up to that long, then answers 503 with a ticket that keeps the
-   create's place on retry. Still open: the line is each replica's own, so
-   order is pool-wide only with one control plane, and it counts sandboxes,
-   not cores.
+3. **Slurm.** *Closed in live Slurm `24.11.5` testing (single-host
+   namespaced two-node cluster):* the pilot script starts one rootless node
+   per allocation task, advertises slot and core budgets, hardens
+   digest-keyed shared image caching (`etc/hv2/.image-complete` markers,
+   cross-process `.lock-<key>` coordination, stale lock/staging recovery),
+   and withdraws capacity on SIGTERM. Verified with unprivileged `tester`
+   across two isolated network/UTS Slurm `24.11.5` compute nodes on WSL2
+   (`slurm-node[1-2]`, Jobs `23`–`27`, Redis 8.0.2, two control-plane
+   replicas) covering two-node `sbatch`, cross-node shared ext4 cache reuse
+   (`6.43 s` cold -> `0.017 s` / `1.06 ms` daemon hit, identical inode and
+   mtime), drain under load + cross-replica FIFO replacement, `scontrol
+   reconfigure`, `scontrol requeue` (`SLURM_RESTART_COUNT` increment),
+   real wall-clock `--time=00:01:00 --signal=B:TERM@20` expiry (`33.6 s`),
+   and abrupt `SIGKILL` Redis TTL recovery (`6.2 s`, zero leaked cores)
+   ([deploy/slurm/README.md](../deploy/slurm/README.md),
+   [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md),
+   [check-shared-admission.sh](../tools/check-shared-admission.sh),
+   [check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)).
+   Physical multi-host HPC shared-filesystem (NFS/Lustre) validation
+   remains site-specific.
+4. **A pool-wide FIFO admission queue.** *Closed on Redis + live Slurm
+   `24.11.5`:* creates past capacity wait in strict FIFO order across
+   Redis-backed control-plane replicas with atomic per-node slot and core
+   reservations, immediate `cores_used` sync, queue IDs and retry-in-place
+   across both E2B and Daytona 0.x/2.x APIs
+   ([docs/ADMISSION_QUEUE.md](ADMISSION_QUEUE.md)). Invalid or impossible
+   requests fail fast (`400`/`404`/`422`) before queueing; replica `SIGKILL`
+   and node loss reconcile reservations automatically without leaked cores;
+   and `/metrics` exposes queue depth, oldest wait, reserved cores and TTL
+   expirations. Verified with live Redis unit tests (`13/13`), two-replica
+   simulated Slurm pilots
+   ([check-shared-admission-recovery.sh](../tools/check-shared-admission-recovery.sh)),
+   and mixed E2B + Daytona 0.x/2.x load across two live Slurm `24.11.5`
+   compute nodes and two control-plane replicas (Jobs `23`–`25`,
+   [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md)).
 5. **Measured at their scale.** Command round trip and create-to-ready with
    1,536 sandboxes, from recorded episodes; and the record, replay and compare
    tool that makes such a run repeatable.

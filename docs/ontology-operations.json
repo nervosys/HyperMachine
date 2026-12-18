@@ -633,8 +633,26 @@
     {
       "component": "hv2-cluster",
       "id": "daytona_push_access",
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/object-storage/push-access"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_push_access_post",
+      "method": "POST",
+      "path": "/api/object-storage/push-access"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_s3_context_head",
+      "method": "HEAD",
+      "path": "/api/object-storage/s3/{bucket}/{*key}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_s3_context_put",
+      "method": "PUT",
+      "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
       "component": "hv2-cluster",
@@ -680,9 +698,45 @@
     },
     {
       "component": "hv2-cluster",
+      "id": "daytona_list_snapshots",
+      "method": "GET",
+      "path": "/api/snapshots"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_get_snapshot",
+      "method": "GET",
+      "path": "/api/snapshots/{id}"
+    },
+    {
+      "component": "hv2-cluster",
       "id": "daytona_toolbox",
       "method": "ANY",
       "path": "/api/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_create_context",
+      "method": "POST",
+      "path": "/api/v2/contexts"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_delete_context",
+      "method": "DELETE",
+      "path": "/api/v2/contexts/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_get_context",
+      "method": "GET",
+      "path": "/api/v2/contexts/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_v2_upload_context",
+      "method": "PUT",
+      "path": "/api/v2/contexts/{id}"
     },
     {
       "component": "hv2-cluster",
@@ -737,6 +791,36 @@
       "id": "daytona_v2_toolbox",
       "method": "ANY",
       "path": "/api/v2/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_list_volumes",
+      "method": "GET",
+      "path": "/api/volumes"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_create_volume",
+      "method": "POST",
+      "path": "/api/volumes"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_get_volume_by_name",
+      "method": "GET",
+      "path": "/api/volumes/by-name/{name}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_delete_volume",
+      "method": "DELETE",
+      "path": "/api/volumes/{id}"
+    },
+    {
+      "component": "hv2-cluster",
+      "id": "daytona_get_volume",
+      "method": "GET",
+      "path": "/api/volumes/{id}"
     },
     {
       "component": "hv2-cluster",
@@ -1737,8 +1821,26 @@
     {
       "component": "hv2-sandboxd",
       "id": "node_daytona_push_access",
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/object-storage/push-access"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_push_access_post",
+      "method": "POST",
+      "path": "/api/object-storage/push-access"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_s3_context_head",
+      "method": "HEAD",
+      "path": "/api/object-storage/s3/{bucket}/{*key}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_s3_context_put",
+      "method": "PUT",
+      "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
       "component": "hv2-sandboxd",
@@ -1784,9 +1886,45 @@
     },
     {
       "component": "hv2-sandboxd",
+      "id": "node_daytona_list_snapshots",
+      "method": "GET",
+      "path": "/api/snapshots"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_get_snapshot",
+      "method": "GET",
+      "path": "/api/snapshots/{id}"
+    },
+    {
+      "component": "hv2-sandboxd",
       "id": "node_daytona_toolbox",
       "method": "ANY",
       "path": "/api/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_v2_create_context",
+      "method": "POST",
+      "path": "/api/v2/contexts"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_v2_delete_context",
+      "method": "DELETE",
+      "path": "/api/v2/contexts/{id}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_v2_get_context",
+      "method": "GET",
+      "path": "/api/v2/contexts/{id}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_v2_upload_context",
+      "method": "PUT",
+      "path": "/api/v2/contexts/{id}"
     },
     {
       "component": "hv2-sandboxd",
@@ -1841,6 +1979,36 @@
       "id": "node_daytona_v2_toolbox",
       "method": "ANY",
       "path": "/api/v2/toolbox/{id}/{*rest}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_list_volumes",
+      "method": "GET",
+      "path": "/api/volumes"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_create_volume",
+      "method": "POST",
+      "path": "/api/volumes"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_get_volume_by_name",
+      "method": "GET",
+      "path": "/api/volumes/by-name/{name}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_delete_volume",
+      "method": "DELETE",
+      "path": "/api/volumes/{id}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_daytona_get_volume",
+      "method": "GET",
+      "path": "/api/volumes/{id}"
     },
     {
       "component": "hv2-sandboxd",
@@ -2651,6 +2819,12 @@
       "id": "node_start_template_build",
       "method": "POST",
       "path": "/v2/templates/{templateID}/builds/{buildID}"
+    },
+    {
+      "component": "hv2-sandboxd",
+      "id": "node_extract_template_files",
+      "method": "POST",
+      "path": "/v2/templates/{templateID}/extract"
     },
     {
       "component": "hv2-sandboxd",

@@ -759,7 +759,7 @@ async fn boot(state: &Arc<AppState>, machine: &Stored) -> Result<(), String> {
     if live(|l| l.contains_key(&machine.id)) {
         return Ok(());
     }
-    let slot = reserve(state, None).await?;
+    let slot = reserve(state, None, machine.cpus).await?;
     if crate::is_wasm(state) {
         return boot_wasm(state, machine, slot).await;
     }

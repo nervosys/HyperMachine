@@ -5392,7 +5392,10 @@ impl HyperMachineOntology {
                     cores), \
                     caps disk only with \
                     `--process-disk-mb` (run as root, each sandbox writes to an ext4 image of \
-                    the cap and gets ENOSPC past it; run unprivileged, a sandbox's changes are \
+                    the cap and gets ENOSPC past it; run unprivileged, each sandbox writes \
+                    through hv2-quotafs, a FUSE file system the daemon serves, and gets ENOSPC \
+                    past it, at the cost of slower small-file creation; where FUSE cannot be \
+                    mounted, or with `--process-disk-fuse off`, a sandbox's changes are \
                     measured every 5 seconds and one over the cap is paused, so a fast writer \
                     overshoots between checks, though no file may grow past the cap), and runs every sandbox's root as the daemon's own host uid and its other users (if any) as the same `/etc/subuid` range in every sandbox. Network is \
                     loopback only. Memory snapshots, fork, standby, checkpoints, 9P volumes \
@@ -8983,6 +8986,7 @@ mod tests {
             "schedule-receipts-trust-the-operator",
             "daytona-node-main-api-is-every-tenants",
             "daytona-records-and-lifecycle",
+            "daytona-git-credentials-enter-the-guest",
             "process-backend-shares-the-host-kernel",
             "wasm-backend-is-software-isolation",
             "varstore-erase-and-import-are-operator-only",

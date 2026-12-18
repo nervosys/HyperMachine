@@ -732,6 +732,38 @@ impl HyperMachineOntology {
         if node {
             specs.push(
                 Spec::new(
+                    "extract_template_files",
+                    "Extract Files From A Built Stage Template",
+                    "POST",
+                    "/v2/templates/{templateID}/extract",
+                )
+                .about(
+                    "Extract a path from a previously built template on this node into the \
+                     caller's build-upload store and return `{filesHash}` for use by a later \
+                     `COPY --from=<stage>` step in a multi-stage Dockerfile build. On process \
+                     nodes it walks the unpacked template directory with `O_NOFOLLOW`; on \
+                     microVM and wasm nodes it boots a short-lived offline guest from the \
+                     template to read the requested path. Internal node route used by the \
+                     control plane during multi-stage builds.",
+                )
+                .with(template_param(true))
+                .takes(
+                    json!({ "type": "object", "required": ["path"], "properties": {
+                        "path": { "type": "string", "description": "absolute or relative path inside the source stage" } } }),
+                    true,
+                )
+                .answers(ok(
+                    200,
+                    "Extracted archive stored under `filesHash`.",
+                    Some(json!({ "type": "object", "properties": {
+                        "filesHash": { "type": "string" } } })),
+                ))
+                .answers(fail(400, "missing or invalid source path, or extraction failed"))
+                .answers(fail(404, "no such template on this node"))
+                .answers_all(template_gate(true)),
+            );
+            specs.push(
+                Spec::new(
                     "share_template_snapshot",
                     "Share A Snapshot With A Team",
                     "PUT",
@@ -868,6 +900,24 @@ impl HyperMachineOntology {
             &[running],
             perms,
         ));
+        let build_ops: &[&str] = if node {
+            &[
+                "request_template_build",
+                "get_template_file_link",
+                "upload_template_files",
+                "start_template_build",
+                "get_template_build_status",
+                "extract_template_files",
+            ]
+        } else {
+            &[
+                "request_template_build",
+                "get_template_file_link",
+                "upload_template_files",
+                "start_template_build",
+                "get_template_build_status",
+            ]
+        };
         capabilities.push(capability(
             "template_builds",
             &format!("E2B Template Builds ({suffix})"),
@@ -877,13 +927,7 @@ impl HyperMachineOntology {
                  its status and log, through {who}. {auth}. See docs/SANDBOXES.md and \
                  docs/TOOLS_IMAGE.md"
             ),
-            &[
-                "request_template_build",
-                "get_template_file_link",
-                "upload_template_files",
-                "start_template_build",
-                "get_template_build_status",
-            ],
+            build_ops,
             node,
             &[running],
             perms,

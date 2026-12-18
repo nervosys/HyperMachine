@@ -143,6 +143,9 @@ pub struct ProcessGuestConfig {
     /// The agent's environment, which what it runs inherits, over a `PATH`
     /// and `HOME` for root.
     pub env: BTreeMap<String, String>,
+    /// A file system the sandbox mounts itself to hold `changes` and `work`
+    /// (see [`hv2_sandbox::UpperMount`]). `None`: the directories as they are.
+    pub upper: Option<hv2_sandbox::UpperMount>,
 }
 
 impl ProcessGuestConfig {
@@ -172,6 +175,7 @@ impl ProcessGuestConfig {
             id_range: None,
             max_file_bytes: None,
             env: BTreeMap::new(),
+            upper: None,
         }
     }
 }
@@ -234,6 +238,7 @@ impl ProcessGuest {
                 .into_iter()
                 .chain(config.binds.iter().cloned())
                 .collect(),
+                upper: config.upper.clone(),
             },
             isolate_processes: true,
             no_new_privileges: true,

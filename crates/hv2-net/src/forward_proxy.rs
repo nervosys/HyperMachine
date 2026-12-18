@@ -35,9 +35,10 @@
 //! a different site on the same address, which a shared front end makes
 //! possible, is not noticed here.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -67,6 +68,13 @@ pub struct Decision {
 /// Called with each decision as it is made.
 pub type Observer = Arc<dyn Fn(&Decision) + Send + Sync>;
 
+/// How long a policy-verified DNS lookup is reused within one proxy instance.
+const DNS_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Most host+port entries held in one proxy's DNS cache.
+const DNS_CACHE_MAX: usize = 256;
+
+type DnsCache = Mutex<HashMap<(String, u16), (SocketAddr, &'static str, Instant)>>;
+
 /// A proxy listening on this machine's loopback until it is dropped.
 pub struct ForwardProxy {
     port: u16,
@@ -84,6 +92,7 @@ impl ForwardProxy {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let policy = Arc::new(policy);
+        let cache: Arc<DnsCache> = Arc::new(Mutex::new(HashMap::new()));
         let accepting = tokio::spawn(async move {
             loop {
                 let Ok((client, _)) = listener.accept().await else {
@@ -92,9 +101,10 @@ impl ForwardProxy {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let (policy, observer) = (Arc::clone(&policy), observer.clone());
+                let (policy, observer, cache) =
+                    (Arc::clone(&policy), observer.clone(), Arc::clone(&cache));
                 tokio::spawn(async move {
-                    serve(client, &policy, observer.as_ref()).await;
+                    serve(client, &policy, observer.as_ref(), &cache).await;
                 });
             }
         });
@@ -217,6 +227,7 @@ async fn decide(
     policy: &NetworkPolicy,
     host: &str,
     port: u16,
+    cache: &DnsCache,
 ) -> Result<(SocketAddr, &'static str), (Refusal, &'static str)> {
     let forbidden = |reason: &'static str, why: String| (refusal("403 Forbidden", why), reason);
     if let Ok(address) = host.parse::<IpAddr>() {
@@ -252,6 +263,14 @@ async fn decide(
             format!("{name} is not an allowed host"),
         ));
     }
+    let key = (name.clone(), port);
+    if let Ok(guard) = cache.lock() {
+        if let Some(&(addr, reason, expires)) = guard.get(&key) {
+            if expires > Instant::now() {
+                return Ok((addr, reason));
+            }
+        }
+    }
     let answers = tokio::net::lookup_host((name.as_str(), port))
         .await
         .map_err(|e| {
@@ -263,7 +282,19 @@ async fn decide(
     let mut last = "did not resolve";
     for answer in answers {
         match policy.decide(answer.ip(), &name) {
-            (Verdict::Allow, reason) => return Ok((answer, reason)),
+            (Verdict::Allow, reason) => {
+                if let Ok(mut guard) = cache.lock() {
+                    let now = Instant::now();
+                    if guard.len() >= DNS_CACHE_MAX {
+                        guard.retain(|_, (_, _, expires)| *expires > now);
+                        if guard.len() >= DNS_CACHE_MAX {
+                            guard.clear();
+                        }
+                    }
+                    guard.insert(key, (answer, reason, now + DNS_CACHE_TTL));
+                }
+                return Ok((answer, reason));
+            }
             (Verdict::Deny, reason) => last = reason,
         }
     }
@@ -320,7 +351,12 @@ async fn read_head(client: &mut TcpStream) -> Result<(Vec<u8>, Vec<u8>), Refusal
     }
 }
 
-async fn serve(mut client: TcpStream, policy: &NetworkPolicy, observer: Option<&Observer>) {
+async fn serve(
+    mut client: TcpStream,
+    policy: &NetworkPolicy,
+    observer: Option<&Observer>,
+    cache: &DnsCache,
+) {
     let head = match tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut client)).await {
         Ok(Ok(head)) => head,
         Ok(Err(why)) => return refuse(&mut client, &why).await,
@@ -332,7 +368,7 @@ async fn serve(mut client: TcpStream, policy: &NetworkPolicy, observer: Option<&
         Ok(target) => target,
         Err(why) => return refuse(&mut client, &why).await,
     };
-    let decided = decide(policy, &target.host, target.port).await;
+    let decided = decide(policy, &target.host, target.port, cache).await;
     if let Some(observer) = observer {
         observer(&Decision {
             host: target.host.clone(),
@@ -383,7 +419,6 @@ async fn serve(mut client: TcpStream, policy: &NetworkPolicy, observer: Option<&
 mod tests {
     use super::*;
     use crate::network_policy::Cidr;
-    use std::sync::Mutex;
 
     /// A policy that allows `allowed` and nothing else. Loopback is reserved,
     /// so a test that must reach a listener here opens it as an operator

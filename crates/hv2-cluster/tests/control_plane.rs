@@ -3043,6 +3043,8 @@ async fn snapshots_and_templates_are_the_teams_own_or_the_operators() {
                 .into_iter()
                 .collect(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -3239,6 +3241,8 @@ async fn volumes_carry_the_callers_team_and_list_only_its_own() {
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -3400,6 +3404,8 @@ async fn creation_carries_the_keys_team_to_the_node_and_never_the_clients() {
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -3509,6 +3515,8 @@ async fn creator_context_comes_from_current_policy_not_client_headers_or_metadat
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )
@@ -4885,6 +4893,8 @@ async fn mixed_vm_and_wasm_cluster_routes_creates_resumes_and_proxy_by_backend()
         templates: vec!["base".into()],
         template_metadata: Default::default(),
         wasm: false,
+        allocatable_cores: None,
+        cores_used: 0,
     };
     let wasm_node = hv2_cluster::model::NodeInfo {
         id: "wasm-node".into(),
@@ -4898,6 +4908,8 @@ async fn mixed_vm_and_wasm_cluster_routes_creates_resumes_and_proxy_by_backend()
         templates: vec!["base".into()],
         template_metadata: Default::default(),
         wasm: true,
+        allocatable_cores: None,
+        cores_used: 0,
     };
     store
         .put_node(&vm_node, Duration::from_secs(60))

@@ -107,6 +107,8 @@ async fn world() -> World {
                 ]
                 .into(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )

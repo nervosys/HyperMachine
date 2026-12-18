@@ -24,5 +24,6 @@ family team-telemetry rw - -
 family managed-keys rw - -
 family managed-key-ids rw - -
 family managed-key-tombstones rw - -
-commands rw +@read +@write +@transaction +@connection +eval +evalsha +script|load -@dangerous
+family admission:v1 rw - -
+commands rw +@read +@write +@transaction +@connection +time +eval +evalsha +script|load -@dangerous
 commands r +@read +@connection +eval_ro +evalsha_ro +eval +evalsha +script|load -@dangerous

@@ -165,6 +165,8 @@ fn node(name: &str, address: std::net::SocketAddr) -> NodeInfo {
         templates: vec!["base".into()],
         template_metadata: Default::default(),
         wasm: false,
+        allocatable_cores: None,
+        cores_used: 0,
     }
 }
 

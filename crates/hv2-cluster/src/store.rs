@@ -58,6 +58,11 @@ fn private_address_source_matches(source: &SandboxRecord, current: &SandboxRecor
 /// The shared state of a cluster.
 #[async_trait::async_trait]
 pub trait ClusterStore: Send + Sync {
+    /// Pool-wide admission when this store supplies a shared ticket queue.
+    fn shared_admission(&self) -> Option<crate::admission::shared::SharedAdmission> {
+        None
+    }
+
     /// Record `node`, alive for `ttl` unless renewed.
     async fn put_node(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;
     /// Every node whose record has not expired.
@@ -1488,6 +1493,13 @@ return {1,encoded}
 
 #[async_trait::async_trait]
 impl ClusterStore for RedisStore {
+    fn shared_admission(&self) -> Option<crate::admission::shared::SharedAdmission> {
+        Some(crate::admission::shared::SharedAdmission::new(
+            self.connection.clone(),
+            self.key("admission:v1"),
+        ))
+    }
+
     async fn put_node(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
         let json = serde_json::to_string(node).map_err(json_error)?;
         let mut c = self.connection.clone();
@@ -3047,6 +3059,8 @@ pub(crate) mod tests {
             templates: Vec::new(),
             template_metadata: std::collections::BTreeMap::new(),
             wasm: false,
+            allocatable_cores: None,
+            cores_used: 0,
         }
     }
 

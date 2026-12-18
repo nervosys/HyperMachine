@@ -268,17 +268,46 @@ impl Registry {
             .ok_or_else(|| format!("{realm} answered without a token"))
     }
 
-    /// A manifest or index, read with a size cap and parsed.
-    async fn json(&mut self, path: &str) -> Result<Value, String> {
+    /// A manifest or index, read with a size cap, hashed with SHA-256,
+    /// verified against `expected_digest` when given, and parsed.
+    async fn json_with_digest(
+        &mut self,
+        path: &str,
+        expected_digest: Option<&str>,
+    ) -> Result<(Value, String), String> {
+        let expected_hex = match expected_digest {
+            Some(d) => Some(
+                d.strip_prefix("sha256:")
+                    .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase)
+                    .ok_or_else(|| format!("{d}: only sha256 digests are verified here"))?,
+            ),
+            None => None,
+        };
         let mut response = self.get(path, MANIFEST_TYPES, API_TIMEOUT).await?;
+        let mut hasher = sha2::Sha256::new();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
             if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
                 return Err(format!("larger than {MAX_MANIFEST_BYTES} bytes"));
             }
+            hasher.update(&chunk);
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+        let got_hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if let Some(exp) = expected_hex {
+            if got_hex != exp {
+                return Err(format!(
+                    "sha256:{exp}: the registry sent a manifest hashing to sha256:{got_hex}"
+                ));
+            }
+        }
+        let value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        Ok((value, format!("sha256:{got_hex}")))
     }
 
     /// A blob, verified against its digest.
@@ -357,7 +386,7 @@ pub async fn pull_for(
     credentials: Option<Credentials>,
     arch: &str,
 ) -> Result<Image, String> {
-    let reference = Reference::parse(image)?;
+    let reference = policy.check_reference(image)?;
     let mut registry = Registry {
         policy: policy.clone(),
         base: format!("{}://{}", scheme(&reference.registry), reference.registry),
@@ -366,23 +395,28 @@ pub async fn pull_for(
         credentials,
     };
 
-    let mut manifest: Value = registry
-        .json(&format!("manifests/{}", reference.reference))
+    let expected_top = reference
+        .reference
+        .contains(':')
+        .then_some(reference.reference.as_str());
+    let (mut manifest, mut digest): (Value, String) = registry
+        .json_with_digest(&format!("manifests/{}", reference.reference), expected_top)
         .await
         .map_err(|e| format!("{image}: the manifest did not parse: {e}"))?;
-    let mut digest = reference.reference.clone();
     // An index names one manifest per platform.
     if let Some(manifests) = manifest["manifests"].as_array() {
         let chosen = select_platform(manifests, arch)
             .ok_or_else(|| format!("{image} has no linux/{arch} image"))?;
-        digest = chosen["digest"]
+        let child_digest = chosen["digest"]
             .as_str()
             .ok_or("an index entry without a digest")?
             .to_string();
-        manifest = registry
-            .json(&format!("manifests/{digest}"))
+        let (child_manifest, verified_digest) = registry
+            .json_with_digest(&format!("manifests/{child_digest}"), Some(&child_digest))
             .await
             .map_err(|e| format!("{image}: the manifest did not parse: {e}"))?;
+        manifest = child_manifest;
+        digest = verified_digest;
     }
 
     let config_digest = manifest["config"]["digest"]
@@ -499,6 +533,20 @@ impl Policy {
             #[cfg(test)]
             exempt: None,
         }
+    }
+
+    /// Validate that `image` parses as an OCI reference and that its registry
+    /// host is permitted by `--registry-allow`.
+    pub fn check_reference(&self, image: &str) -> Result<Reference, String> {
+        let reference = Reference::parse(image)?;
+        let base = format!("{}://{}", scheme(&reference.registry), reference.registry);
+        let url = reqwest::Url::parse(&base).map_err(|e| format!("{image}: {e}"))?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| format!("{image}: no host"))?
+            .trim_matches(|c| c == '[' || c == ']');
+        self.listed(host, url.port())?;
+        Ok(reference)
     }
 
     /// Whether `host` (with `port`) is on the operator's list, if there is one.
@@ -732,6 +780,15 @@ fn apply_layer(
     layer: impl Read,
     unpacked: &mut u64,
 ) -> Result<(), String> {
+    read_layer(entries, layer, unpacked, true)
+}
+
+fn read_layer(
+    entries: &mut BTreeMap<String, Entry>,
+    layer: impl Read,
+    unpacked: &mut u64,
+    whiteouts: bool,
+) -> Result<(), String> {
     let mut archive = tar::Archive::new(Capped::new(layer, unpacked));
     let mut seen = 0usize;
     for entry in archive.entries().map_err(|e| e.to_string())? {
@@ -752,12 +809,12 @@ fn apply_layer(
             Some((dir, name)) => (Some(dir), name),
             None => (None, path.as_str()),
         };
-        if name == ".wh..wh..opq" {
+        if whiteouts && name == ".wh..wh..opq" {
             let prefix = dir.map_or(String::new(), |d| format!("{d}/"));
             remove_under(entries, &prefix);
             continue;
         }
-        if let Some(hidden) = name.strip_prefix(".wh.") {
+        if let Some(hidden) = name.strip_prefix(".wh.").filter(|_| whiteouts) {
             let gone = dir.map_or(hidden.to_string(), |d| format!("{d}/{hidden}"));
             entries.remove(&gone);
             remove_under(entries, &format!("{gone}/"));
@@ -1216,5 +1273,26 @@ mod tests {
             "sha256:arm64v8"
         );
         assert!(select_platform(list, "riscv64").is_none());
+    }
+
+    #[tokio::test]
+    async fn manifest_digest_mismatch_is_rejected() {
+        let body = r#"{"config":{"digest":"sha256:0000"},"layers":[]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.oci.image.manifest.v1+json\r\n\
+             content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (addr, _) = serve(response).await;
+        let policy = Policy {
+            exempt: Some(addr),
+            ..Policy::default()
+        };
+        let wrong = format!("sha256:{}", "a".repeat(64));
+        let err = pull(&policy, &format!("{addr}/library/x@{wrong}"), None)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("hashing to sha256:"), "{err}");
     }
 }

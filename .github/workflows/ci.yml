@@ -286,15 +286,18 @@ jobs:
                   for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
                   systemd-run --user --scope --quiet --collect -p Delegate=yes -- cat /proc/self/cgroup
                   export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
-                  # Given subordinate ids above, every sandbox must have them.
+                  # Given subordinate ids above, every sandbox must have them,
+                  # and with FUSE in a user namespace, a disk cap held by
+                  # hv2-quotafs.
                   export HV2_EXPECT_IDS=1
+                  export HV2_EXPECT_QUOTAFS=1
                   cargo test -p hv2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' sandboxd.log; then
                       echo "::error::the process-backend test skipped on a host that grants user namespaces"
                       exit 1
                   fi
-                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 7
+                  test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 8
 
             - name: hv2-sandboxd --backend process as root (a disk cap the kernel holds)
               shell: bash
@@ -310,7 +313,7 @@ jobs:
                       echo "::error::the disk-cap test skipped as root"
                       exit 1
                   fi
-                  test "$(grep -c '^test .* ok$' root.log)" -eq 1
+                  test "$(grep -c '^test .* ok$' root.log)" -eq 2
 
             - name: hv2-quotafs (a disk cap held without root, under overlayfs)
               shell: bash

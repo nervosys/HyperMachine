@@ -53,6 +53,7 @@ FAMILIES = [
     ("managed-keys",           "rw", "",   ""),
     ("managed-key-ids",        "rw", "",   ""),
     ("managed-key-tombstones", "rw", "",   ""),
+    ("admission:v1",           "rw", "",   ""),
 ]
 ROLES = [("control-plane", "hv2-control-plane", 1), ("node", "hv2-node", 2), ("gateway", "hv2-gateway", 3)]
 
@@ -62,7 +63,7 @@ ROLES = [("control-plane", "hv2-control-plane", 1), ("node", "hv2-node", 2), ("g
 # and the connection setup. No pub/sub, no KEYS/SCAN, no admin.
 # Redis checks the caller's key patterns again for every key a script touches.
 COMMANDS = {
-    "rw": ["+@read", "+@write", "+@transaction", "+@connection", "+eval", "+evalsha", "+script|load", "-@dangerous"],
+    "rw": ["+@read", "+@write", "+@transaction", "+@connection", "+time", "+eval", "+evalsha", "+script|load", "-@dangerous"],
     # The gateway only reads. EVAL needs no write permission for a script that does not write;
     # the key patterns (%R~) make a write inside a script fail too.
     "r": ["+@read", "+@connection", "+eval_ro", "+evalsha_ro", "+eval", "+evalsha", "+script|load", "-@dangerous"],

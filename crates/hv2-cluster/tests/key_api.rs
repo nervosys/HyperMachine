@@ -604,6 +604,8 @@ async fn a_managed_key_behaves_like_a_file_policy() {
                 templates: vec!["base".into()],
                 template_metadata: Default::default(),
                 wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
             },
             Duration::from_secs(60),
         )

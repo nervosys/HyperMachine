@@ -290,6 +290,11 @@ struct Options {
     /// The disk a `--backend process` sandbox may use, in bytes
     /// (`--process-disk-mb`); see `disk_cap`.
     process_disk_bytes: Option<u64>,
+    /// Whether a daemon that cannot give each sandbox a disk image of its own
+    /// holds it to `process_disk_bytes` through `hv2_quotafs` instead of
+    /// measuring (`--process-disk-fuse auto|off`); see
+    /// `process_backend::DiskHold`.
+    process_disk_fuse: bool,
     /// Whether `--backend process` moves into a delegated systemd scope when
     /// it has no delegated cgroup (`--process-scope auto|off`); see
     /// `process_backend::enter_delegated_scope`.
@@ -480,6 +485,7 @@ fn parse_options() -> Result<Options, String> {
         process_dir: None,
         process_binds: Vec::new(),
         process_disk_bytes: None,
+        process_disk_fuse: true,
         process_scope: true,
         process_ids: true,
         wasm_iu: None,
@@ -585,6 +591,15 @@ fn parse_options() -> Result<Options, String> {
                 .push(process_backend::parse_bind(&value(&mut i)?)?),
             "--process-disk-mb" => {
                 opts.process_disk_bytes = Some(disk_cap::parse_mb(&value(&mut i)?)?);
+            }
+            "--process-disk-fuse" => {
+                opts.process_disk_fuse = match value(&mut i)?.as_str() {
+                    "auto" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("--process-disk-fuse: {other:?} is not auto or off"));
+                    }
+                };
             }
             "--process-ids" => {
                 opts.process_ids = match value(&mut i)?.as_str() {
@@ -833,7 +848,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--process-scope auto|off] [--process-ids auto|off] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
+                    "usage: hv2-sandboxd [--backend vm|process|wasm] [--rootfs DIR] [--process-dir DIR] [--process-bind HOST:INSIDE ...] [--process-disk-mb N] [--process-disk-fuse auto|off] [--process-scope auto|off] [--process-ids auto|off] [--wasm-iu BIN] [--wasm-kernel FILE] [--require-wasm-confinement] [--port N] [--proxy-port N] [--bind ADDR] [--allow-unauthenticated] [--proxy-open] [--memory-gb N | --memory-mb N] [--cpu-cores N] \
                      [--capacity N] [--guest-transport mmio|pci] [--cold-start-concurrency N] [--no-template | --require-template] [--prefault] [--sized-templates N] [--sized-template-disk-gb N] [--template-size CPUSxMB ...] [--no-net-offload] [--template NAME=PATH ...] [--guest-kit DIR] [--guest-agent BIN] [--snapshot-store DIR] [--shield-dir DIR [--shield-min-monitor SECS] [--shield-two-keys] [--shield-guests]] [--mtls-ca F --mtls-cert F --mtls-key F] [--identity-issuer URL] [--trust-domain D] [--identity-key PKCS8-DER] [--evict-idle-after SECS] [--idle-pause-after SECS] \
                      [--network [--egress-default deny|allow] [--allow-private-egress-proxy] \
                      [--tenant-reserved-cidr CIDR]...] \
@@ -1275,6 +1290,7 @@ struct AppState {
     /// request parked for a slot is not overtaken, again and again, by
     /// creates that arrived after it.
     slots: Arc<tokio::sync::Semaphore>,
+    core_slots: Option<(u32, Arc<tokio::sync::Semaphore>)>,
     /// Optional cold-boot budget, held through agent readiness. Restores bypass it.
     cold_boot_slots: Option<Arc<tokio::sync::Semaphore>>,
     /// This node's membership of a cluster, if it has one.
@@ -1287,6 +1303,11 @@ struct AppState {
     templates: parking_lot::RwLock<BTreeMap<String, Arc<Template>>>,
     /// Every template this node offers, and its initramfs -- `base` always.
     initrds: parking_lot::RwLock<BTreeMap<String, String>>,
+    /// Process-backend templates built by steps (`builds::finalize`), mapped to
+    /// their owning team (`None` for operator/personal builds), so team isolation
+    /// and deletion work identically to VM snapshots.
+    built_process_templates:
+        parking_lot::RwLock<BTreeMap<String, Option<hv2_cluster::ownership::TeamId>>>,
     /// Extra `newc` cpio rootfs archives for OCI-built `--backend wasm`
     /// templates, keyed by template name (used on cold boot or sized-template
     /// builds; restores map `template.iusnap` directly).
@@ -1361,8 +1382,30 @@ struct NodeMetrics {
 }
 
 impl AppState {
-    fn running(&self) -> u32 {
-        u32::try_from(self.sandboxes.lock().len()).unwrap_or(u32::MAX)
+    fn sync_cores_used_locked(&self, guard: &HashMap<String, LiveSandbox>) {
+        if let Some(node) = &self.node {
+            let cores_used = match &self.core_slots {
+                Some((budget, sem)) => {
+                    budget.saturating_sub(u32::try_from(sem.available_permits()).unwrap_or(*budget))
+                }
+                None => guard
+                    .values()
+                    .fold(0u32, |acc, live| acc.saturating_add(live.record.cpu_count)),
+            };
+            node.set_cores_used(cores_used);
+        }
+    }
+
+    pub(crate) fn sync_cores_used(&self) {
+        let guard = self.sandboxes.lock();
+        self.sync_cores_used_locked(&guard);
+    }
+
+    pub(crate) fn running(&self) -> u32 {
+        let guard = self.sandboxes.lock();
+        let count = u32::try_from(guard.len()).unwrap_or(u32::MAX);
+        self.sync_cores_used_locked(&guard);
+        count
     }
 
     /// Whether this node reads the team header, from the same settings
@@ -1382,7 +1425,10 @@ impl AppState {
 /// A slot against capacity, given back when dropped -- so a create that fails
 /// halfway, by error or by panic, does not leak one, and a sandbox that
 /// pauses or ends gives its back without being told to.
-type Slot = tokio::sync::OwnedSemaphorePermit;
+struct Slot {
+    _guest: tokio::sync::OwnedSemaphorePermit,
+    _cores: Option<tokio::sync::OwnedSemaphorePermit>,
+}
 
 // â”€â”€ E2B wire shapes -- field names taken directly from e2b-dev/E2B's
 // spec/openapi.yml (`NewSandbox`, `Sandbox` schemas), not invented. â”€â”€
@@ -2137,6 +2183,18 @@ fn node_exposition(state: &AppState) -> Exposition {
         "Sandboxes this node will run at once.",
         f64::from(state.opts.capacity),
     );
+    if let Some((budget, permits)) = &state.core_slots {
+        e.gauge(
+            "hv2_node_cpu_budget_cores",
+            "CPU cores available to this node.",
+            f64::from(*budget),
+        );
+        e.gauge(
+            "hv2_node_cpu_reserved_cores",
+            "CPU cores reserved by guests and in-flight starts.",
+            (*budget as usize).saturating_sub(permits.available_permits()) as f64,
+        );
+    }
     e.gauge(
         "hv2_node_template",
         "Templates sandboxes are restored from; 0 if they are booted.",
@@ -2216,11 +2274,27 @@ fn node_exposition(state: &AppState) -> Exposition {
 /// still finds no room waits up to that long rather than being refused: what
 /// a request to a paused sandbox wants, since failing it would mean the
 /// caller retries anyway.
-async fn reserve(state: &Arc<AppState>, park: Option<Duration>) -> Result<Slot, String> {
+async fn reserve(state: &Arc<AppState>, park: Option<Duration>, cpus: u32) -> Result<Slot, String> {
+    if let Some((budget, _)) = &state.core_slots {
+        if cpus > *budget {
+            return Err(format!(
+                "this node has a {budget}-core budget and the guest needs {cpus} cores"
+            ));
+        }
+    }
     let deadline = park.map(|p| tokio::time::Instant::now() + p);
     // In the queue from here on, so a slot freed at any point below goes to
     // whoever asked first.
-    let mut acquire = Box::pin(Arc::clone(&state.slots).acquire_owned());
+    let mut acquire = Box::pin(async {
+        let cores = match &state.core_slots {
+            Some((_, cores)) => Some(Arc::clone(cores).acquire_many_owned(cpus).await?),
+            None => None,
+        };
+        Ok::<_, tokio::sync::AcquireError>(Slot {
+            _guest: Arc::clone(&state.slots).acquire_owned().await?,
+            _cores: cores,
+        })
+    });
     loop {
         let now = tokio::time::Instant::now();
         // Without a deadline, one look. With one, until it -- or, with
@@ -2256,6 +2330,21 @@ async fn reserve(state: &Arc<AppState>, park: Option<Duration>) -> Result<Slot, 
                 held.saturating_sub(running),
                 state.opts.capacity
             ));
+        }
+    }
+}
+
+async fn drain_on_shutdown(state: &AppState) {
+    shutdown_signal().await;
+    state.slots.close();
+    if let Some((_, cores)) = &state.core_slots {
+        cores.close();
+    }
+    if let Some(node) = &state.node {
+        match tokio::time::timeout(Duration::from_secs(5), node.drain(state.running())).await {
+            Ok(Ok(())) => tracing::info!("withdrew node placement capacity"),
+            Ok(Err(error)) => tracing::warn!(%error, "could not withdraw node placement capacity"),
+            Err(_) => tracing::warn!("timed out withdrawing node placement capacity"),
         }
     }
 }
@@ -3124,6 +3213,7 @@ async fn register(
             },
         );
         running.startup_cleanup.disarm();
+        state.sync_cores_used_locked(&sandboxes);
         u32::try_from(sandboxes.len()).unwrap_or(u32::MAX)
     };
     // Recorded before answering, so a control plane that routes the next
@@ -3418,6 +3508,7 @@ async fn reconcile_pending_registrations(state: std::sync::Weak<AppState>, inter
 /// record, or in this node's own when it has no cluster -- and send it to
 /// the webhooks that want it.
 async fn record_event(state: &AppState, record: &SandboxRecord, kind: &str, running: u32) {
+    state.sync_cores_used();
     let event = match &state.node {
         Some(node) => {
             let recorded = if kind == "sandbox-created" {
@@ -3457,6 +3548,7 @@ async fn ended(
     daytona::sandbox_ended(sandbox_id);
     history::forget(sandbox_id);
     reboot::forget(sandbox_id);
+    state.sync_cores_used();
     let event = match &state.node {
         Some(node) => match node.ended(sandbox_id, record, kind, running).await {
             Ok(Some(event)) => event,
@@ -3587,6 +3679,16 @@ async fn create_sandbox(
     default_timeout: u64,
     headers: HeaderMap,
 ) -> Response {
+    create_sandbox_with_id(state, req, default_timeout, headers, new_sandbox_id()).await
+}
+
+async fn create_sandbox_with_id(
+    state: Arc<AppState>,
+    req: NewSandbox,
+    default_timeout: u64,
+    headers: HeaderMap,
+    sandbox_id: String,
+) -> Response {
     let operation = match named_creation_operation(
         &headers,
         &req.metadata,
@@ -3659,6 +3761,19 @@ async fn create_sandbox(
     let template_id = from_snapshot
         .as_ref()
         .map_or_else(|| requested.clone(), |s| s.base.clone());
+    if let Some(Some(owner)) = state
+        .built_process_templates
+        .read()
+        .get(&template_id)
+        .cloned()
+    {
+        if team_id.as_ref() != Some(&owner) {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                format!("template {requested:?} not found"),
+            );
+        }
+    }
     if !state.initrds.read().contains_key(&template_id) {
         adopt_built_one(&state, &template_id).await;
     }
@@ -3778,7 +3893,8 @@ async fn create_sandbox(
     }
     // Room first, before anything is parsed or booted: a full node should
     // answer at once so a control plane can try the next one.
-    let slot = match reserve(&state, create_park(&state)).await {
+    let cpus = size.unwrap_or_else(|| sizes_of(&state, &template_id)).cpus;
+    let slot = match reserve(&state, create_park(&state), cpus).await {
         Ok(slot) => slot,
         Err(e) => return api_error(StatusCode::SERVICE_UNAVAILABLE, e),
     };
@@ -3870,7 +3986,6 @@ async fn create_sandbox(
         network: req.network.clone(),
         iam: tokens,
     });
-    let sandbox_id = new_sandbox_id();
     let access_token = new_access_token();
     let disk = match &req.disk_mount {
         Some(mount) => match disks::claim(&state, team_id.as_ref(), &sandbox_id, mount) {
@@ -4460,6 +4575,8 @@ async fn pause_sandbox(
     state.metrics.pauses.inc();
     telemetry::log(state, sandbox_id, "info", "sandbox paused");
     state.metrics.pause_latency.observe(started.elapsed());
+    // Release capacity & CPU-budget permits before publishing the paused load.
+    drop(live._slot);
     record_event(state, &record, "sandbox-paused", state.running()).await;
     Ok(())
 }
@@ -4492,8 +4609,42 @@ async fn resume_sandbox(
         return Err((StatusCode::NOT_FOUND, format!("no sandbox {sandbox_id}")));
     }
     let started = std::time::Instant::now();
+    // Validate requested resize bounds before reserving core_slots so invalid
+    // cpuCount values return 400 BAD_REQUEST instead of 503 SERVICE_UNAVAILABLE.
+    if resize != (None, None) {
+        let fallback = state
+            .paused
+            .lock()
+            .get(sandbox_id)
+            .map(|p| Sizes {
+                cpus: p.record.cpu_count,
+                memory_mb: p.record.memory_mb,
+            })
+            .unwrap_or(Sizes {
+                cpus: state.opts.cpu_cores,
+                memory_mb: state.opts.memory_mb,
+            });
+        Sizes::requested(resize.0, resize.1, fallback)
+            .map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+    }
     tracing::debug!("resume {sandbox_id}: waiting for a slot");
-    let slot = reserve(state, park)
+    let cpus = if state.core_slots.is_some() {
+        // CPU budgets are supported on process nodes, whose paused records
+        // remain local. The transition lock keeps this size stable.
+        resize
+            .0
+            .or_else(|| {
+                state
+                    .paused
+                    .lock()
+                    .get(sandbox_id)
+                    .map(|p| p.record.cpu_count)
+            })
+            .unwrap_or(state.opts.cpu_cores)
+    } else {
+        1
+    };
+    let slot = reserve(state, park, cpus)
         .await
         .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
 
@@ -5516,7 +5667,7 @@ async fn fork_route(
                         disks::discard(state, serial);
                     }
                 };
-                let slot = match reserve(&state, create_park(&state)).await {
+                let slot = match reserve(&state, create_park(&state), size.cpus).await {
                     Ok(slot) => slot,
                     Err(e) => {
                         abandon(claim, &state);
@@ -6909,21 +7060,42 @@ async fn build_from_image(
         return Ok(());
     }
     if let Some(proc_cfg) = &state.process {
-        let pulled = oci::pull(
-            &oci::Policy::new(
-                state.opts.allow_private_registries,
-                state.opts.registry_allow.clone(),
-            ),
-            image,
-            credentials,
-        )
-        .await?;
+        let oci_policy = oci::Policy::new(
+            state.opts.allow_private_registries,
+            state.opts.registry_allow.clone(),
+        );
+        // Validate the image reference and --registry-allow before consulting
+        // the shared cache so disallowed registries can never hit cached entries.
+        oci_policy.check_reference(image)?;
+        // Authenticated pulls and local builds keep their own files so private
+        // credentials and writable layers never touch the shared cache.
+        let shared = credentials
+            .is_none()
+            .then(|| std::env::var_os("HV2_PROCESS_IMAGE_CACHE"))
+            .flatten()
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from);
+        if let (Some(cache_dir), Some(cache_key)) = (
+            shared.as_ref(),
+            process_backend::pinned_image_cache_key(image),
+        ) {
+            if let Some(cached) = process_backend::cached_image(cache_dir, &cache_key) {
+                offer(state, name, &cached.to_string_lossy(), sizes).await?;
+                return Ok(());
+            }
+        }
+        let pulled = oci::pull(&oci_policy, image, credentials).await?;
         let digest = pulled.digest.clone();
         let tag = image_file_tag(&digest);
         let cfg = proc_cfg.clone();
         let template_name = name.to_string();
         let unpacked = tokio::task::spawn_blocking(move || {
-            process_backend::unpack_oci_image(&cfg, &template_name, &tag, &pulled)
+            match (shared, process_backend::shared_cache_key(&digest)) {
+                (Some(dir), Some(cache_key)) => {
+                    process_backend::install_image(&dir, &cache_key, &pulled)
+                }
+                _ => process_backend::unpack_oci_image(&cfg, &template_name, &tag, &pulled),
+            }
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -7066,20 +7238,23 @@ async fn offer(state: &AppState, name: &str, initramfs: &str, sizes: Sizes) -> R
 fn advertise_templates(state: &AppState) {
     if let Some(node) = &state.node {
         let names: Vec<String> = state.initrds.read().keys().cloned().collect();
+        let built_owners = state.built_process_templates.read();
         let mut metadata: BTreeMap<_, _> = names
             .into_iter()
             .map(|name| {
                 let sizes = sizes_of(state, &name);
+                let team = built_owners.get(&name).cloned().flatten();
                 let info = hv2_cluster::model::TemplateInfo {
                     snapshot: state.templates.read().contains_key(&name),
                     cpu_count: sizes.cpus,
                     memory_mb: sizes.memory_mb,
-                    team: None,
+                    team,
                     shared_with: Vec::new(),
                 };
                 (name, info)
             })
             .collect();
+        drop(built_owners);
         let snapshots: Vec<_> = state
             .snapshots
             .read()
@@ -8045,7 +8220,10 @@ async fn end_sandbox(state: &AppState, sandbox_id: &str, kind: &str) -> bool {
     if let Some(proc_cfg) = &state.process {
         process_backend::cleanup_sandbox(proc_cfg, sandbox_id);
     }
-    ended(state, sandbox_id, Some(&live.record), kind, running).await;
+    // Release capacity & CPU-budget permits before publishing the updated load.
+    let record = live.record;
+    drop(live._slot);
+    ended(state, sandbox_id, Some(&record), kind, state.running()).await;
     true
 }
 
@@ -8334,6 +8512,7 @@ async fn main() -> std::process::ExitCode {
             root_dir,
             opts.process_binds.clone(),
             opts.process_disk_bytes,
+            opts.process_disk_fuse,
             opts.process_ids,
         ) {
             Ok(cfg) => Some(cfg),
@@ -8474,6 +8653,26 @@ async fn main() -> std::process::ExitCode {
         )
     };
 
+    let core_slots = match std::env::var("HV2_NODE_CPU_BUDGET") {
+        Ok(value) => match value.parse::<u32>() {
+            Ok(cpus)
+                if opts.backend == Backend::Process
+                    && cpus >= opts.cpu_cores
+                    && cpus as usize <= tokio::sync::Semaphore::MAX_PERMITS =>
+            {
+                Some((cpus, Arc::new(tokio::sync::Semaphore::new(cpus as usize))))
+            }
+            _ => {
+                eprintln!("HV2_NODE_CPU_BUDGET requires a process node and at least its default guest CPU count");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => {
+            eprintln!("HV2_NODE_CPU_BUDGET: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     // Cluster membership, if asked for: checked and joined before anything
     // listens, so a node that cannot reach its store fails at start rather
     // than serving sandboxes no control plane can find.
@@ -8526,6 +8725,7 @@ async fn main() -> std::process::ExitCode {
                     wasm: opts.backend == Backend::Wasm,
                 },
             );
+            agent.set_allocatable_cores(core_slots.as_ref().map(|(cpus, _)| *cpus));
             agent.set_template_metadata(
                 initrds
                     .keys()
@@ -8603,9 +8803,11 @@ async fn main() -> std::process::ExitCode {
         local_networks: Arc::new(local_network::Registry::default()),
         routes: Arc::clone(&routes),
         slots: Arc::new(tokio::sync::Semaphore::new(opts_capacity)),
+        core_slots,
         cold_boot_slots,
         templates: parking_lot::RwLock::new(templates),
         initrds: parking_lot::RwLock::new(initrds),
+        built_process_templates: parking_lot::RwLock::new(BTreeMap::new()),
         wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
         builds: Mutex::new(BTreeMap::new()),
         sizes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -8637,10 +8839,10 @@ async fn main() -> std::process::ExitCode {
             .map_or_else(|| "local".to_string(), |n| n.id().to_string()),
         transitions: Mutex::new(HashMap::new()),
     });
-    if let Some(node) = node.clone() {
+    let heartbeat = node.clone().map(|node| {
         let beating = Arc::clone(&state);
-        tokio::spawn(node.heartbeat(move || beating.running()));
-    }
+        tokio::spawn(node.heartbeat(move || beating.running()))
+    });
     #[cfg(target_os = "linux")]
     if let Some(scopes) = state.secret_scopes.clone() {
         let mut reload = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
@@ -8768,11 +8970,9 @@ async fn main() -> std::process::ExitCode {
 
     // A process sandbox's disk use, measured; one over its cap is paused.
     // Not where the kernel holds each sandbox to its own disk.
-    if state
-        .process
-        .as_ref()
-        .is_some_and(|p| p.disk_bytes.is_some() && !p.disk_enforced)
-    {
+    if state.process.as_ref().is_some_and(|p| {
+        p.disk_bytes.is_some() && p.disk_hold == process_backend::DiskHold::Measured
+    }) {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(disk_cap::SWEEP_EVERY);
@@ -8933,6 +9133,10 @@ async fn main() -> std::process::ExitCode {
         .route(
             "/v2/templates/{templateID}/builds/{buildID}",
             post(builds::start),
+        )
+        .route(
+            "/v2/templates/{templateID}/extract",
+            post(builds::extract_route),
         )
         .route(
             "/templates/{templateID}/builds/{buildID}/status",
@@ -9113,6 +9317,9 @@ async fn main() -> std::process::ExitCode {
         // No API key: the SDK sends none with an upload. The URL's token,
         // from the authenticated `GET` of the same path, stands in.
         .route("/templates/{templateID}/files/{hash}", put(builds::upload))
+        // Daytona 0.x S3-compatible build context uploads: authenticated by
+        // short-lived `x-amz-security-token` grants issued by `push-access`.
+        .merge(daytona::public_router())
         // E2B's volume content API: each volume's own bearer token, which
         // the SDK's `Volume` sends in place of the API key.
         .route(
@@ -9207,14 +9414,17 @@ async fn main() -> std::process::ExitCode {
             axum::serve::ListenerExt::tap_io(listener, hv2_api::tls::configure_api_socket),
             app,
         )
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown({
+            let state = Arc::clone(&state);
+            async move { drain_on_shutdown(&state).await }
+        })
         .await
         .map_err(|e| e.to_string()),
         Some(config) => hv2_api::tls::serve_tls(
             listener,
             app,
             tokio_rustls::TlsAcceptor::from(Arc::new(config)),
-            shutdown_signal(),
+            drain_on_shutdown(&state),
         )
         .await
         .map_err(|e| e.to_string()),
@@ -9254,6 +9464,10 @@ async fn main() -> std::process::ExitCode {
     // process's alone, and ended with it above.
     if state.store.is_none() {
         let _ = std::fs::remove_dir_all(&state.suspend_dir);
+    }
+    if let Some(heartbeat) = heartbeat {
+        heartbeat.abort();
+        let _ = heartbeat.await;
     }
     if let Some(node) = &node {
         if let Err(e) = node.leave().await {
@@ -10511,6 +10725,7 @@ mod wasm_cluster_private_network_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu.to_path_buf()),
@@ -10613,9 +10828,11 @@ mod wasm_cluster_private_network_tests {
             local_networks: Arc::new(local_network::Registry::default()),
             routes: Arc::new(PortMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            core_slots: None,
             cold_boot_slots: None,
             templates: parking_lot::RwLock::new(BTreeMap::new()),
             initrds: parking_lot::RwLock::new(initrds),
+            built_process_templates: parking_lot::RwLock::new(BTreeMap::new()),
             wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
             builds: Mutex::new(BTreeMap::new()),
             sizes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -10682,7 +10899,7 @@ mod wasm_cluster_private_network_tests {
         owner: &OwnerId,
         metadata: BTreeMap<String, String>,
     ) -> SandboxRecord {
-        let slot = reserve(state, None).await.expect("reserve slot");
+        let slot = reserve(state, None, 1).await.expect("reserve slot");
         let policy = policy_from(Some(false), None, Verdict::Deny, &[]).expect("policy");
         let spec = NetworkSpec {
             policy,
@@ -11295,6 +11512,7 @@ mod wasm_egress_secrets_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu),
@@ -11413,9 +11631,11 @@ mod wasm_egress_secrets_tests {
             local_networks: Arc::new(local_network::Registry::default()),
             routes: Arc::new(PortMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            core_slots: None,
             cold_boot_slots: None,
             templates: parking_lot::RwLock::new(BTreeMap::new()),
             initrds: parking_lot::RwLock::new(initrds),
+            built_process_templates: parking_lot::RwLock::new(BTreeMap::new()),
             wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
             builds: Mutex::new(BTreeMap::new()),
             sizes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -12212,6 +12432,7 @@ mod wasm_identity_and_git_credentials_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu),
@@ -12324,9 +12545,11 @@ mod wasm_identity_and_git_credentials_tests {
             local_networks: Arc::new(local_network::Registry::default()),
             routes: Arc::new(PortMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            core_slots: None,
             cold_boot_slots: None,
             templates: parking_lot::RwLock::new(BTreeMap::new()),
             initrds: parking_lot::RwLock::new(initrds),
+            built_process_templates: parking_lot::RwLock::new(BTreeMap::new()),
             wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
             builds: Mutex::new(BTreeMap::new()),
             sizes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -12711,6 +12934,7 @@ mod wasm_control_plane_tests {
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
             process_disk_bytes: None,
+            process_disk_fuse: true,
             process_scope: true,
             process_ids: true,
             wasm_iu: Some(iu.to_path_buf()),
@@ -12810,9 +13034,11 @@ mod wasm_control_plane_tests {
             local_networks: Arc::new(local_network::Registry::default()),
             routes: Arc::new(PortMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(capacity as usize)),
+            core_slots: None,
             cold_boot_slots: None,
             templates: parking_lot::RwLock::new(BTreeMap::new()),
             initrds: parking_lot::RwLock::new(initrds),
+            built_process_templates: parking_lot::RwLock::new(BTreeMap::new()),
             wasm_initrds: parking_lot::RwLock::new(BTreeMap::new()),
             builds: Mutex::new(BTreeMap::new()),
             sizes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -12943,6 +13169,8 @@ mod wasm_control_plane_tests {
             templates: vec!["base".to_string()],
             template_metadata: BTreeMap::new(),
             wasm: false,
+            allocatable_cores: None,
+            cores_used: 0,
         };
         store
             .put_node(&vm_node, Duration::from_secs(60))

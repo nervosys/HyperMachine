@@ -155,6 +155,7 @@ pub(crate) struct Build {
     /// The size asked for, if any: E2B's `cpuCount` and `memoryMB`.
     sizes: Option<Sizes>,
     state: parking_lot::Mutex<Progress>,
+    daytona_log: Option<Arc<crate::daytona::build_job::BuildLog>>,
 }
 
 #[derive(Default)]
@@ -166,10 +167,14 @@ struct Progress {
 
 impl Build {
     fn log(&self, level: &str, step: Option<&str>, message: impl Into<String>) {
+        let message = message.into();
+        if let Some(log) = &self.daytona_log {
+            log.push(&message);
+        }
         let mut entry = json!({
             "timestamp": hv2_cluster::model::rfc3339(hv2_cluster::model::now_ms()),
             "level": level,
-            "message": message.into(),
+            "message": message,
         });
         if let Some(step) = step {
             entry["step"] = json!(step);
@@ -185,6 +190,13 @@ impl Build {
     /// requesting team's, or none for an administrator and a principal.
     fn owner(&self) -> Option<hv2_cluster::ownership::TeamId> {
         snapshots::build_owner(self.team.as_ref())
+    }
+
+    async fn wait_canceled(&self) {
+        match &self.daytona_log {
+            Some(log) => log.wait_canceled().await,
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -209,12 +221,6 @@ pub(crate) async fn request(
     Json(req): Json<RequestBuild>,
 ) -> Response {
     let wasm = crate::is_wasm(&state);
-    if state.process.is_some() && !wasm {
-        return api_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "step builds require --backend vm or --backend wasm",
-        );
-    }
     let team = match caller_team(&state, &headers) {
         Ok(team) => team,
         Err(refused) => return refused,
@@ -229,7 +235,8 @@ pub(crate) async fn request(
             format!("template name {name:?}: letters, digits, - _ . only"),
         );
     }
-    if state.initrds.read().contains_key(&name) {
+    let is_built_process = state.built_process_templates.read().contains_key(&name);
+    if state.initrds.read().contains_key(&name) && !is_built_process {
         return api_error(
             StatusCode::CONFLICT,
             format!("{name} is a template built from an image; build under another name"),
@@ -247,8 +254,16 @@ pub(crate) async fn request(
                 format!("the template name {name} is taken"),
             );
         }
+        if let Some(existing_owner) = state.built_process_templates.read().get(&name) {
+            if existing_owner.as_ref() != Some(&owner) {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    format!("the template name {name} is taken"),
+                );
+            }
+        }
     }
-    if !wasm && state.opts.guest_kit.is_none() {
+    if state.process.is_none() && !wasm && state.opts.guest_kit.is_none() {
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
             "this node builds no templates: start it with --guest-kit DIR",
@@ -276,6 +291,7 @@ pub(crate) async fn request(
         tags.push("default".into());
     }
     let build = Arc::new(Build {
+        daytona_log: None,
         template: name.clone(),
         build_id: uuid::Uuid::new_v4().to_string(),
         scope: scope_of(team.as_ref()),
@@ -331,7 +347,7 @@ fn upload_path(state: &AppState, scope: &str, hash: &str) -> Option<std::path::P
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let dir = match &state.store {
         Some(store) => store.dir.join("uploads"),
-        None => match state.process.as_ref().filter(|_| crate::is_wasm(state)) {
+        None => match state.process.as_ref() {
             Some(proc_cfg) => proc_cfg.root_dir.join("uploads"),
             None => state.suspend_dir.join("uploads"),
         },
@@ -631,12 +647,10 @@ pub(crate) async fn build_steps(
     from: &str,
     from_template: bool,
     steps: Vec<Value>,
+    daytona_log: Option<Arc<crate::daytona::build_job::BuildLog>>,
 ) -> Result<(), String> {
     let wasm = crate::is_wasm(state);
-    if state.process.is_some() && !wasm {
-        return Err("Dockerfile step builds require --backend vm or --backend wasm".into());
-    }
-    if !wasm && state.opts.guest_kit.is_none() {
+    if state.process.is_none() && !wasm && state.opts.guest_kit.is_none() {
         return Err("this node builds no templates: start it with --guest-kit DIR".into());
     }
     let base = if from_template {
@@ -647,6 +661,7 @@ pub(crate) async fn build_steps(
     let spec: StartBuild = serde_json::from_value(json!({base: from, "steps": steps}))
         .map_err(|e| format!("steps: {e}"))?;
     let build = Arc::new(Build {
+        daytona_log,
         template: template.to_string(),
         build_id: uuid::Uuid::new_v4().to_string(),
         scope: scope_of(None),
@@ -674,13 +689,6 @@ pub(crate) async fn start(
     Path((_template, build_id)): Path<(String, String)>,
     Json(spec): Json<StartBuild>,
 ) -> Response {
-    let wasm = crate::is_wasm(&state);
-    if state.process.is_some() && !wasm {
-        return api_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "step builds require --backend vm or --backend wasm",
-        );
-    }
     let Some(build) = state.step_builds.lock().get(&build_id).cloned() else {
         return api_error(StatusCode::NOT_FOUND, format!("no build {build_id}"));
     };
@@ -827,9 +835,10 @@ fn step_cache_name(spec: &StartBuild, sizes: Option<Sizes>, scope: &str) -> Stri
 
 async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Result<(), Failure> {
     let wasm = crate::is_wasm(state);
+    let process = state.process.as_ref().filter(|_| !wasm);
     let base_step = at("base");
     let cache_name = step_cache_name(&spec, build.sizes, &build.scope);
-    let cached = if spec.force || spec.steps.is_empty() {
+    let cached = if process.is_some() || spec.force || spec.steps.is_empty() {
         None
     } else {
         snapshots::lookup(state, &cache_name).filter(|c| {
@@ -887,9 +896,14 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
                     )));
                 }
             };
-            build_from_image(state, &name, image, credentials, sizes)
-                .await
-                .map_err(&base_step)?;
+            tokio::select! {
+                outcome = build_from_image(state, &name, image, credentials, sizes) => {
+                    outcome.map_err(&base_step)?;
+                }
+                () = build.wait_canceled() => {
+                    return Err(at("cancel")("build canceled".into()));
+                }
+            }
         } else {
             build.log("info", Some("base"), format!("{image}: pulled already"));
         }
@@ -897,7 +911,14 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
     } else {
         let requested = spec.from_template.as_deref().unwrap_or_default();
         let name = snapshots::untagged(requested);
+        let caller = hv2_cluster::ownership::RequestTeam(build.team.clone());
+        if !caller.may_name_template(name) {
+            return Err(base_step(format!("no template {requested:?}")));
+        }
         match snapshots::lookup(state, name) {
+            Some(snapshot) if !snapshots::usable_by(&snapshot, build.team.as_ref()) => {
+                return Err(base_step(format!("no template {requested:?}")));
+            }
             Some(snapshot) if snapshot.sizes.is_some() => {
                 return Err(base_step(format!(
                     "{requested:?} is a size of its own, and a template built on it would be too; \
@@ -905,7 +926,14 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
                 )));
             }
             Some(snapshot) => (snapshot.base.clone(), Some(snapshot)),
-            None if state.initrds.read().contains_key(name) => (name.to_string(), None),
+            None if state.initrds.read().contains_key(name) => {
+                if let Some(Some(owner)) = state.built_process_templates.read().get(name) {
+                    if build.team.as_ref() != Some(owner) {
+                        return Err(base_step(format!("no template {requested:?}")));
+                    }
+                }
+                (name.to_string(), None)
+            }
             None => return Err(base_step(format!("no template {requested:?}"))),
         }
     };
@@ -920,6 +948,12 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
             )));
         }
     }
+    if let Some(process) = process {
+        if from_snapshot.is_some() || spec.start_cmd.is_some() || spec.ready_cmd.is_some() {
+            return Err(base_step("process builds publish a filesystem and require a cold base without start or readiness commands".into()));
+        }
+        return run_process(state, build, &spec, &base, process).await;
+    }
     if !wasm && !state.templates.read().contains_key(&base) {
         return Err(base_step(
             "template builds need templates restored from snapshots, and this node boots them"
@@ -927,7 +961,7 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
         ));
     }
 
-    let slot = reserve(state, create_park(state))
+    let slot = reserve(state, create_park(state), sizes_of(state, &base).cpus)
         .await
         .map_err(&base_step)?;
     let network = if state.opts.network {
@@ -972,20 +1006,161 @@ async fn run(state: &Arc<AppState>, build: &Arc<Build>, spec: StartBuild) -> Res
     build.log("info", Some("base"), format!("Building in {sandbox_id}"));
 
     let cache = (cached.is_none() && !spec.steps.is_empty()).then_some(cache_name.as_str());
-    let outcome = steps_then_snapshot(
-        state,
-        build,
-        &running,
-        &spec,
-        &base,
-        &sandbox_id,
-        cached.is_some(),
-        cache,
-    )
-    .await;
+    let outcome = tokio::select! {
+        outcome = steps_then_snapshot(
+            state,
+            build,
+            &running.vm,
+            &spec,
+            &base,
+            &sandbox_id,
+            cached.is_some(),
+            cache,
+            None,
+        ) => outcome,
+        () = build.wait_canceled() => Err(at("cancel")("build canceled".into())),
+    };
     tear_down(state, running, &sandbox_id).await;
     drop(slot);
     outcome
+}
+
+async fn run_process(
+    state: &Arc<AppState>,
+    build: &Arc<Build>,
+    spec: &StartBuild,
+    base: &str,
+    process: &crate::process_backend::ProcessConfig,
+) -> Result<(), Failure> {
+    let base_error = at("base");
+    let root = state
+        .initrds
+        .read()
+        .get(base)
+        .cloned()
+        .ok_or_else(|| base_error(format!("no process root filesystem for {base:?}")))?;
+    let sizes = sizes_of(state, base);
+    let _slot = reserve(state, create_park(state), sizes.cpus)
+        .await
+        .map_err(&base_error)?;
+    let sandbox = format!("build-{}", &build.build_id[..8]);
+    let mut config = process.clone();
+    // A runtime mount must not become part of a published image.
+    config.binds.clear();
+    let proxy = process_build_proxy().await.map_err(&base_error)?;
+    config.build_proxy_port = proxy
+        .as_ref()
+        .map(hv2_net::forward_proxy::ForwardProxy::port);
+    let vm = crate::process_backend::start_sandbox(
+        &config,
+        &sandbox,
+        std::path::Path::new(&root),
+        sizes.cpus,
+        sizes.memory_mb,
+        AGENT_TIMEOUT,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+    let (outcome, stopped) = match vm {
+        Ok(vm) => {
+            let vm = Arc::new(vm);
+            build.log(
+                "info",
+                Some("base"),
+                if proxy.is_some() {
+                    "Running Dockerfile steps with restricted build egress"
+                } else {
+                    "Running Dockerfile steps in an offline process sandbox"
+                },
+            );
+            let outcome = tokio::select! {
+                outcome = steps_then_snapshot(state, build, &vm, spec, base, &sandbox, false, None, config.build_proxy_port) => outcome,
+                error = monitor_build_disk(&config, &sandbox) => Err(at("disk")(error)),
+                () = build.wait_canceled() => Err(at("cancel")("build canceled".into())),
+            };
+            (
+                outcome,
+                vm.stop()
+                    .await
+                    .map_err(|error| base_error(error.to_string())),
+            )
+        }
+        Err(error) => (Err(base_error(error)), Ok(())),
+    };
+    if stopped.is_ok() {
+        tokio::task::spawn_blocking(move || {
+            crate::process_backend::cleanup_sandbox(&config, &sandbox);
+        })
+        .await
+        .map_err(|error| base_error(error.to_string()))?;
+    }
+    outcome.and(stopped)
+}
+
+async fn process_build_proxy() -> Result<Option<hv2_net::forward_proxy::ForwardProxy>, String> {
+    use hv2_net::network_policy::{NetworkPolicy, Verdict};
+    let value = match std::env::var("HV2_PROCESS_BUILD_EGRESS") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(error) => return Err(format!("HV2_PROCESS_BUILD_EGRESS: {error}")),
+    };
+    let hosts: Vec<_> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if hosts.is_empty() {
+        return Ok(None);
+    }
+    let policy = NetworkPolicy::from_e2b(Some(false), &hosts, &[], &[], Verdict::Deny)
+        .map_err(|error| format!("HV2_PROCESS_BUILD_EGRESS: {error}"))?
+        .with_host_addresses(&hv2_net::network_policy::host_interface_addresses());
+    hv2_net::forward_proxy::ForwardProxy::start(policy, None)
+        .await
+        .map(Some)
+        .map_err(|error| format!("starting the build proxy: {error}"))
+}
+
+async fn monitor_build_disk(
+    config: &crate::process_backend::ProcessConfig,
+    sandbox: &str,
+) -> String {
+    let cap = config
+        .disk_bytes
+        .filter(|_| config.disk_hold == crate::process_backend::DiskHold::Measured);
+    let Some(cap) = cap else {
+        return std::future::pending().await;
+    };
+    let mut timer = tokio::time::interval(crate::disk_cap::SWEEP_EVERY);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if let Err(error) = check_build_disk(config, sandbox, cap).await {
+            return error;
+        }
+    }
+}
+
+async fn check_build_disk(
+    config: &crate::process_backend::ProcessConfig,
+    sandbox: &str,
+    cap: u64,
+) -> Result<(), String> {
+    let path = crate::process_backend::sandbox_dir(config, sandbox).join("changes");
+    let bytes = tokio::task::spawn_blocking(move || crate::disk_cap::usage(&path))
+        .await
+        .map_err(|error| error.to_string())??;
+    if bytes > cap {
+        return Err(format!(
+            "build used {bytes} bytes of disk, over its cap of {cap}"
+        ));
+    }
+    Ok(())
 }
 
 async fn tear_down(state: &AppState, running: Running, sandbox_id: &str) {
@@ -1004,6 +1179,8 @@ async fn tear_down(state: &AppState, running: Running, sandbox_id: &str) {
 /// starts from it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Context {
+    #[serde(skip)]
+    proxy_port: Option<u16>,
     env: BTreeMap<String, String>,
     cwd: String,
     user: String,
@@ -1027,14 +1204,14 @@ const READY_ATTEMPT: Duration = Duration::from_secs(30);
 async fn steps_then_snapshot(
     state: &AppState,
     build: &Arc<Build>,
-    running: &Running,
+    vm: &Arc<AgentVM>,
     spec: &StartBuild,
     base: &str,
     sandbox_id: &str,
     cached: bool,
     cache: Option<&str>,
+    proxy_port: Option<u16>,
 ) -> Result<(), Failure> {
-    let vm = &running.vm;
     if cached {
         let context: Context = vm
             .read_file_in_guest(BUILD_CONTEXT_PATH, 1 << 20, AGENT_TIMEOUT)
@@ -1042,7 +1219,7 @@ async fn steps_then_snapshot(
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(|| at("base")("the step cache has no build context".into()))?;
-        return finalize(state, build, running, spec, base, sandbox_id, context).await;
+        return finalize(state, build, vm, spec, base, sandbox_id, context).await;
     }
     // A template built from one built by steps starts where that one ended.
     let inherited: TemplateDefaults = vm
@@ -1053,6 +1230,7 @@ async fn steps_then_snapshot(
         .unwrap_or_default();
     let base_env = base_environment(vm, &inherited.env).await;
     let mut context = Context {
+        proxy_port,
         env: inherited.env,
         cwd: inherited.cwd.unwrap_or_else(|| "/".into()),
         user: "root".into(),
@@ -1189,7 +1367,7 @@ async fn steps_then_snapshot(
             ),
         }
     }
-    finalize(state, build, running, spec, base, sandbox_id, context).await
+    finalize(state, build, vm, spec, base, sandbox_id, context).await
 }
 
 /// After the steps: the template's defaults, its start command up and its
@@ -1197,13 +1375,12 @@ async fn steps_then_snapshot(
 async fn finalize(
     state: &AppState,
     build: &Arc<Build>,
-    running: &Running,
+    vm: &Arc<AgentVM>,
     spec: &StartBuild,
     base: &str,
     sandbox_id: &str,
     context: Context,
 ) -> Result<(), Failure> {
-    let vm = &running.vm;
     let finalize = at("finalize");
     let defaults = TemplateDefaults {
         env: context.env.clone(),
@@ -1238,6 +1415,94 @@ async fn finalize(
         vm.write_file_in_guest(launch_path, bytes, AGENT_TIMEOUT)
             .await
             .map_err(|e| finalize(e.to_string()))?;
+    }
+
+    if let Some(process) = state.process.as_ref().filter(|_| !crate::is_wasm(state)) {
+        build.log("info", Some("finalize"), "Exporting built filesystem");
+        if let Some(cap) = process
+            .disk_bytes
+            .filter(|_| process.disk_hold == crate::process_backend::DiskHold::Measured)
+        {
+            check_build_disk(process, sandbox_id, cap)
+                .await
+                .map_err(&finalize)?;
+        }
+        struct StagingGuard(Option<std::path::PathBuf>);
+        impl Drop for StagingGuard {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = crate::process_backend::remove_tree_best_effort(&dir);
+                }
+            }
+        }
+        let mut staging_guard = StagingGuard(Some(
+            crate::process_backend::stage_image_dir(process).map_err(&finalize)?,
+        ));
+        let staging = staging_guard.0.as_ref().expect("staging path set").clone();
+        let base_root = state.initrds.read().get(base).map(std::path::PathBuf::from);
+        let changes_root = crate::process_backend::changes_dir(process, sandbox_id);
+        let base_and_changes = base_root
+            .as_deref()
+            .filter(|dir| dir.is_dir())
+            .zip(changes_root.as_deref());
+        crate::checkpoint_files::export_rootfs_to_dir(vm, &staging, base_and_changes)
+            .await
+            .map_err(&finalize)?;
+        let root = crate::process_backend::commit_staged_image(
+            process,
+            &build.template,
+            &build.build_id,
+            &staging,
+        )
+        .map_err(&finalize)?;
+        // Ownership transferred from `staging` to `root`; guard `root` until publication succeeds.
+        staging_guard.0 = Some(root.clone());
+        {
+            let mut owners = state.built_process_templates.write();
+            let initrds = state.initrds.read();
+            let is_built_process = owners.contains_key(&build.template);
+            if initrds.contains_key(&build.template) && !is_built_process {
+                return Err(finalize(format!(
+                    "{} is a template built from an image; build under another name",
+                    build.template
+                )));
+            }
+            if let Some(owner) = build.owner() {
+                if snapshots::lookup(state, &build.template)
+                    .is_some_and(|existing| snapshots::held_by_other(&existing, &owner))
+                {
+                    return Err(finalize(format!(
+                        "the template name {} is taken",
+                        build.template
+                    )));
+                }
+                if let Some(existing_owner) = owners.get(&build.template) {
+                    if existing_owner.as_ref() != Some(&owner) {
+                        return Err(finalize(format!(
+                            "the template name {} is taken",
+                            build.template
+                        )));
+                    }
+                }
+            }
+            owners.insert(build.template.clone(), build.owner());
+        }
+        super::offer(
+            state,
+            &build.template,
+            &root.to_string_lossy(),
+            sizes_of(state, base),
+        )
+        .await
+        .map_err(&finalize)?;
+        staging_guard.0 = None;
+        snapshots::announce(state).await;
+        build.log(
+            "info",
+            Some("finalize"),
+            format!("Template {} ready", build.template),
+        );
+        return Ok(());
     }
 
     // The start command's output goes to the build's log as it comes, and
@@ -1481,12 +1746,19 @@ async fn run_command(
     context: &Context,
 ) -> Result<(), String> {
     let (program, args) = shell(command);
+    let mut env = context.env.clone();
+    if let Some(port) = context.proxy_port {
+        let proxy = format!("http://127.0.0.1:{port}");
+        for key in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+            env.insert(key.to_string(), proxy.clone());
+        }
+    }
     let pid = vm
         .start_in_guest_as(
             &program,
             &args,
             Some(&context.cwd),
-            &context.env,
+            &env,
             None,
             Some(user),
             AGENT_TIMEOUT,
@@ -1562,10 +1834,11 @@ async fn ensure_user(
     }
     tracing::debug!("USER {user}: not in /etc/passwd, falling back to shell");
     let u = quote(user);
+    let home = quote(&format!("/home/{user}"));
     let script = format!(
         "id -u {u} >/dev/null 2>&1 || {{ \
            if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/sh {u}; \
-           else /bin/busybox adduser -D -h /home/{user} -s /bin/sh {u}; fi; }}"
+           else /bin/busybox adduser -D -h {home} -s /bin/sh {u}; fi; }}"
     );
     run_command(vm, build, step, &script, "root", context)
         .await
@@ -2205,6 +2478,9 @@ fn repack_within(
             return None;
         }
         let target = if glob {
+            if !glob_matches_or_descendant(src, path) {
+                return None;
+            }
             let below = if fixed.is_empty() {
                 path
             } else {
@@ -2305,6 +2581,712 @@ fn repack_within(
 /// Builds in memory: a node restarted forgets them, as it forgets its
 /// sandboxes; the templates they made are kept.
 pub(crate) type Builds = parking_lot::Mutex<HashMap<String, Arc<Build>>>;
+
+/// Maximum unpacked bytes extracted from an earlier build stage for one
+/// `COPY --from` instruction (256 MiB).
+const MAX_STAGE_EXTRACT_BYTES: u64 = 256 << 20;
+/// Maximum entries extracted from an earlier build stage.
+const MAX_STAGE_EXTRACT_ENTRIES: usize = 100_000;
+
+/// Atomically store a validated build-context or extracted stage tar under
+/// `(scope, hash)` so a subsequent `COPY` step can unpack it.
+pub(crate) async fn store_context_tar(
+    state: &AppState,
+    scope: &str,
+    hash: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let path = upload_path(state, scope, hash).ok_or_else(|| format!("bad filesHash {hash:?}"))?;
+    if path.exists() {
+        return Ok(());
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| "upload path has no parent directory".to_string())?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    check_quota(dir, &upload_limits(state)).map_err(|UploadError(_, msg)| msg)?;
+    let scratch = dir.join(format!(".{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::write(&scratch, bytes)
+        .await
+        .map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let linked = match tokio::fs::hard_link(&scratch, &path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("publishing upload {}: {e}", path.display())),
+    };
+    let _ = tokio::fs::remove_file(&scratch).await;
+    linked
+}
+
+/// Remove a temporary intermediate template created during a standalone
+/// multi-stage Dockerfile build (process rootfs or VM/wasm snapshot).
+pub(crate) async fn remove_built_template(state: &AppState, name: &str) {
+    let name = snapshots::untagged(name).to_string();
+    let removed_snap = state.snapshots.write().remove(&name);
+    if let Some(snap) = removed_snap {
+        let _ = std::fs::remove_file(&snap.file);
+        snapshots::announce(state).await;
+        return;
+    }
+    let was_built = state
+        .built_process_templates
+        .write()
+        .remove(&name)
+        .is_some();
+    if was_built {
+        let removed_path = state.initrds.write().remove(&name);
+        state.sizes.write().remove(&name);
+        if let (Some(process), Some(path_str)) = (&state.process, removed_path) {
+            let path = std::path::PathBuf::from(path_str);
+            let images_dir = process.root_dir.join("images");
+            if path.starts_with(&images_dir) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::process_backend::remove_tree_best_effort(&path)
+                })
+                .await;
+            }
+        }
+        snapshots::announce(state).await;
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ExtractRequest {
+    path: String,
+}
+
+/// `POST /v2/templates/{templateID}/extract`: extract files matching `path`
+/// from a built stage template into the caller's upload scope for `COPY --from`.
+pub(crate) async fn extract_route(
+    State(state): State<Arc<AppState>>,
+    Path(template): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<ExtractRequest>,
+) -> Response {
+    let team = match caller_team(&state, &headers) {
+        Ok(team) => team,
+        Err(refused) => return refused,
+    };
+    let name = snapshots::untagged(&template);
+    if !hv2_cluster::ownership::RequestTeam(team.clone()).may_name_template(name) {
+        return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
+    }
+    if let Some(snap) = snapshots::lookup(&state, name) {
+        if !snapshots::usable_by(&snap, team.as_ref()) {
+            return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
+        }
+    } else if let Some(Some(owner)) = state.built_process_templates.read().get(name).cloned() {
+        if team.as_ref() != Some(&owner) {
+            return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
+        }
+    } else if !state.initrds.read().contains_key(name) {
+        return api_error(StatusCode::NOT_FOUND, format!("no template {name}"));
+    }
+    let scope = scope_of(team.as_ref());
+    match extract_from_template(&state, name, &req.path, &scope).await {
+        Ok(hash) => Json(json!({ "filesHash": hash })).into_response(),
+        Err(message) => api_error(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+/// Extract files matching `path` from built stage `template`, store the
+/// normalized tar under `(scope, sha256)`, and return its SHA-256 hex digest.
+pub(crate) async fn extract_from_template(
+    state: &Arc<AppState>,
+    template: &str,
+    path: &str,
+    scope: &str,
+) -> Result<String, String> {
+    let norm = normalize_extract_path(path)?;
+    let tar_bytes = if state.process.is_some() && !crate::is_wasm(state) {
+        let root = state
+            .initrds
+            .read()
+            .get(template)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| format!("stage template {template:?} not found"))?;
+        let norm_owned = norm.clone();
+        tokio::task::spawn_blocking(move || extract_from_process_rootfs(&root, &norm_owned))
+            .await
+            .map_err(|e| format!("extracting from stage: {e}"))??
+    } else {
+        extract_from_guest_template(state, template, &norm).await?
+    };
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(&tar_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    store_context_tar(state, scope, &hash, &tar_bytes).await?;
+    Ok(hash)
+}
+
+fn normalize_extract_path(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') {
+        return Err(format!("COPY --from: invalid path {raw:?}"));
+    }
+    let trimmed = raw
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string();
+    if trimmed.split('/').any(|p| p == "..") {
+        return Err(format!("COPY --from: path {raw:?} escapes root"));
+    }
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(String::new());
+    }
+    Ok(trimmed)
+}
+
+#[derive(Debug)]
+enum ExtractedEntry {
+    Dir {
+        rel: String,
+        mode: u32,
+    },
+    File {
+        rel: String,
+        mode: u32,
+        data: Vec<u8>,
+    },
+    Symlink {
+        rel: String,
+        target: String,
+    },
+}
+
+impl ExtractedEntry {
+    fn rel(&self) -> &str {
+        match self {
+            Self::Dir { rel, .. } | Self::File { rel, .. } | Self::Symlink { rel, .. } => rel,
+        }
+    }
+}
+
+fn encode_extracted_tar(
+    mut entries: Vec<ExtractedEntry>,
+    raw_path: &str,
+) -> Result<Vec<u8>, String> {
+    if entries.is_empty() {
+        return Err(format!(
+            "COPY --from: nothing at {raw_path:?} in earlier stage"
+        ));
+    }
+    entries.sort_by(|a, b| a.rel().cmp(b.rel()));
+    let mut out = tar::Builder::new(Vec::new());
+    for entry in entries {
+        match entry {
+            ExtractedEntry::Dir { rel, mode } => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Directory);
+                h.set_mode(mode & 0o777);
+                h.set_size(0);
+                h.set_uid(0);
+                h.set_gid(0);
+                h.set_mtime(0);
+                out.append_data(&mut h, format!("{rel}/"), std::io::empty())
+                    .map_err(|e| format!("packing {rel}: {e}"))?;
+            }
+            ExtractedEntry::File { rel, mode, data } => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Regular);
+                h.set_mode(mode & 0o777);
+                h.set_size(data.len() as u64);
+                h.set_uid(0);
+                h.set_gid(0);
+                h.set_mtime(0);
+                out.append_data(&mut h, &rel, &data[..])
+                    .map_err(|e| format!("packing {rel}: {e}"))?;
+            }
+            ExtractedEntry::Symlink { rel, target } => {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Symlink);
+                h.set_mode(0o777);
+                h.set_size(0);
+                h.set_uid(0);
+                h.set_gid(0);
+                h.set_mtime(0);
+                out.append_link(&mut h, &rel, &target)
+                    .map_err(|e| format!("packing {rel}: {e}"))?;
+            }
+        }
+    }
+    out.into_inner().map_err(|e| format!("finalizing tar: {e}"))
+}
+
+fn is_virtual_top(rel: &str) -> bool {
+    matches!(
+        rel.split('/').next().unwrap_or(""),
+        "proc" | "sys" | "dev" | "run"
+    )
+}
+
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o777
+}
+
+#[cfg(not(unix))]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    if meta.is_dir() {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+fn read_regular_nofollow(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let mut data = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|e| format!("reading {}: {e}", path.display()))?;
+    if data.len() as u64 > limit {
+        return Err(format!(
+            "COPY --from exceeds {} MiB limit",
+            MAX_STAGE_EXTRACT_BYTES >> 20
+        ));
+    }
+    Ok(data)
+}
+
+fn extract_from_process_rootfs(root: &std::path::Path, norm: &str) -> Result<Vec<u8>, String> {
+    let is_glob = norm.contains(['*', '?', '[']);
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut visited = 0usize;
+
+    if !is_glob && !norm.is_empty() {
+        let target = crate::process_backend::safe_join(root, norm)?;
+        crate::process_backend::no_link_on_the_way(root, &target, false)?;
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            return Err(format!("COPY --from: nothing at /{norm} in earlier stage"));
+        };
+        collect_host_path(
+            root,
+            &target,
+            norm,
+            &meta,
+            &mut entries,
+            &mut total_bytes,
+            &mut visited,
+            None,
+        )?;
+        return encode_extracted_tar(entries, norm);
+    }
+
+    let walk_rel = if is_glob {
+        let parts: Vec<&str> = norm.split('/').collect();
+        let literal = parts
+            .iter()
+            .take_while(|p| !p.contains(['*', '?', '[']))
+            .count();
+        parts[..literal].join("/")
+    } else {
+        String::new()
+    };
+    let start_dir = if walk_rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        let joined = crate::process_backend::safe_join(root, &walk_rel)?;
+        crate::process_backend::no_link_on_the_way(root, &joined, true)?;
+        joined
+    };
+    let filter = is_glob.then_some(norm);
+    if start_dir.is_dir() {
+        walk_host_dir(
+            root,
+            &start_dir,
+            &walk_rel,
+            &mut entries,
+            &mut total_bytes,
+            &mut visited,
+            filter,
+        )?;
+    }
+    encode_extracted_tar(entries, norm)
+}
+
+const MAX_STAGE_EXTRACT_VISITED: usize = 200_000;
+
+fn collect_host_path(
+    root: &std::path::Path,
+    abs: &std::path::Path,
+    rel: &str,
+    meta: &std::fs::Metadata,
+    entries: &mut Vec<ExtractedEntry>,
+    total_bytes: &mut u64,
+    visited: &mut usize,
+    filter: Option<&str>,
+) -> Result<(), String> {
+    if is_virtual_top(rel) {
+        return Ok(());
+    }
+    *visited += 1;
+    if *visited > MAX_STAGE_EXTRACT_VISITED {
+        return Err(format!(
+            "COPY --from scanned more than {MAX_STAGE_EXTRACT_VISITED} entries"
+        ));
+    }
+    let matched = filter.is_none_or(|pat| glob_matches_or_descendant(pat, rel));
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        if matched {
+            if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+                return Err(format!(
+                    "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+                ));
+            }
+            let target = std::fs::read_link(abs)
+                .map_err(|e| format!("reading symlink {rel}: {e}"))?
+                .to_string_lossy()
+                .into_owned();
+            entries.push(ExtractedEntry::Symlink {
+                rel: rel.to_string(),
+                target,
+            });
+        }
+        return Ok(());
+    }
+    if ft.is_dir() {
+        if matched {
+            if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+                return Err(format!(
+                    "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+                ));
+            }
+            entries.push(ExtractedEntry::Dir {
+                rel: rel.to_string(),
+                mode: file_mode(meta),
+            });
+        }
+        walk_host_dir(root, abs, rel, entries, total_bytes, visited, filter)?;
+        return Ok(());
+    }
+    if ft.is_file() && matched {
+        if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+            return Err(format!(
+                "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+            ));
+        }
+        let room = MAX_STAGE_EXTRACT_BYTES.saturating_sub(*total_bytes);
+        let data = read_regular_nofollow(abs, room)?;
+        *total_bytes += data.len() as u64;
+        entries.push(ExtractedEntry::File {
+            rel: rel.to_string(),
+            mode: file_mode(meta),
+            data,
+        });
+    }
+    Ok(())
+}
+
+fn walk_host_dir(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    rel_prefix: &str,
+    entries: &mut Vec<ExtractedEntry>,
+    total_bytes: &mut u64,
+    visited: &mut usize,
+    filter: Option<&str>,
+) -> Result<(), String> {
+    let mut children: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("reading {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .collect();
+    children.sort_by_key(|e| e.file_name());
+    for child in children {
+        let name = child.file_name().to_string_lossy().into_owned();
+        let child_rel = if rel_prefix.is_empty() {
+            name
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        let child_abs = child.path();
+        let Ok(meta) = std::fs::symlink_metadata(&child_abs) else {
+            continue;
+        };
+        collect_host_path(
+            root,
+            &child_abs,
+            &child_rel,
+            &meta,
+            entries,
+            total_bytes,
+            visited,
+            filter,
+        )?;
+    }
+    Ok(())
+}
+
+async fn extract_from_guest_template(
+    state: &Arc<AppState>,
+    template: &str,
+    norm: &str,
+) -> Result<Vec<u8>, String> {
+    let (base, from_snapshot) = match snapshots::lookup(state, template) {
+        Some(snap) => (snap.base.clone(), Some(snap)),
+        None if state.initrds.read().contains_key(template) => (template.to_string(), None),
+        None => return Err(format!("stage template {template:?} not found")),
+    };
+    let slot = reserve(state, create_park(state), sizes_of(state, &base).cpus).await?;
+    let sandbox_id = format!(
+        "extract-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let running = bring_up(
+        state,
+        &sandbox_id,
+        &base,
+        from_snapshot.as_ref().map(|s| s.file.as_path()),
+        None,
+        &[],
+        None,
+        None,
+        &BTreeMap::new(),
+        &[],
+        &new_access_token(),
+        None,
+    )
+    .await
+    .map_err(|(_, e)| e)?;
+    drop(from_snapshot);
+
+    let outcome = collect_guest_extract(&running.vm, norm).await;
+    tear_down(state, running, &sandbox_id).await;
+    drop(slot);
+    outcome
+}
+
+async fn collect_guest_extract(vm: &AgentVM, norm: &str) -> Result<Vec<u8>, String> {
+    let is_glob = norm.contains(['*', '?', '[']);
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
+    let start_rel = if is_glob {
+        let parts: Vec<&str> = norm.split('/').collect();
+        let literal = parts
+            .iter()
+            .take_while(|p| !p.contains(['*', '?', '[']))
+            .count();
+        parts[..literal].join("/")
+    } else {
+        norm.to_string()
+    };
+    let filter = is_glob.then_some(norm);
+    let guest_start = if start_rel.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{start_rel}")
+    };
+    let mut stack: Vec<(String, String)> = vec![(guest_start, start_rel)];
+    let mut visited = 0usize;
+    while let Some((guest_path, rel)) = stack.pop() {
+        if !rel.is_empty() && is_virtual_top(&rel) {
+            continue;
+        }
+        visited += 1;
+        if visited > MAX_STAGE_EXTRACT_VISITED {
+            return Err(format!(
+                "COPY --from scanned more than {MAX_STAGE_EXTRACT_VISITED} entries"
+            ));
+        }
+        let stat = match vm.stat_in_guest(&guest_path, false, AGENT_TIMEOUT).await {
+            Ok(s) => s,
+            Err(_) if filter.is_some() => continue,
+            Err(e) => {
+                return Err(format!(
+                    "COPY --from: nothing at {guest_path} in earlier stage: {e}"
+                ))
+            }
+        };
+        let matched = !rel.is_empty() && filter.is_none_or(|p| glob_matches_or_descendant(p, &rel));
+        match stat.kind {
+            hv2_guest_agent::DirEntryKind::Dir => {
+                if matched {
+                    if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+                        return Err(format!(
+                            "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+                        ));
+                    }
+                    entries.push(ExtractedEntry::Dir {
+                        rel: rel.clone(),
+                        mode: stat.mode & 0o777,
+                    });
+                }
+                let (children, _truncated) = vm
+                    .list_dir_in_guest(&guest_path, 0, AGENT_TIMEOUT)
+                    .await
+                    .map_err(|e| format!("listing {guest_path}: {e}"))?;
+                for child in children {
+                    let child_rel = if rel.is_empty() {
+                        child.name.clone()
+                    } else {
+                        format!("{rel}/{}", child.name)
+                    };
+                    stack.push((format!("/{child_rel}"), child_rel));
+                }
+            }
+            hv2_guest_agent::DirEntryKind::File => {
+                if matched {
+                    if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+                        return Err(format!(
+                            "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+                        ));
+                    }
+                    let room = MAX_STAGE_EXTRACT_BYTES.saturating_sub(total_bytes);
+                    let data = vm
+                        .read_file_in_guest(&guest_path, room, AGENT_TIMEOUT)
+                        .await
+                        .map_err(|e| format!("reading {guest_path}: {e}"))?;
+                    total_bytes += data.len() as u64;
+                    entries.push(ExtractedEntry::File {
+                        rel,
+                        mode: stat.mode & 0o777,
+                        data,
+                    });
+                }
+            }
+            hv2_guest_agent::DirEntryKind::Symlink => {
+                if matched {
+                    if entries.len() >= MAX_STAGE_EXTRACT_ENTRIES {
+                        return Err(format!(
+                            "COPY --from exceeds {MAX_STAGE_EXTRACT_ENTRIES} entries"
+                        ));
+                    }
+                    let target = vm
+                        .read_link_in_guest(&guest_path, AGENT_TIMEOUT)
+                        .await
+                        .map_err(|e| format!("reading symlink {guest_path}: {e}"))?;
+                    entries.push(ExtractedEntry::Symlink { rel, target });
+                }
+            }
+            hv2_guest_agent::DirEntryKind::Other => {}
+        }
+    }
+    encode_extracted_tar(entries, norm)
+}
+
+/// Match `path` (or any ancestor directory of `path`) against a Docker `COPY`
+/// glob pattern (`*`, `?`, `[abc]`, `[a-z]`, `[!a-z]`).
+fn glob_matches_or_descendant(pattern: &str, path: &str) -> bool {
+    if glob_match_path(pattern, path) {
+        return true;
+    }
+    let mut cur = path;
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if glob_match_path(pattern, parent) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
+fn glob_match_path(pattern: &str, path: &str) -> bool {
+    let p_segs: Vec<&str> = pattern.split('/').collect();
+    let s_segs: Vec<&str> = path.split('/').collect();
+    if p_segs.len() != s_segs.len() {
+        return false;
+    }
+    p_segs
+        .iter()
+        .zip(&s_segs)
+        .all(|(p, s)| glob_match_segment(p.as_bytes(), s.as_bytes()))
+}
+
+fn glob_match_segment(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < text.len() {
+        if pi < pat.len() && pat[pi] == b'*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if pi < pat.len() && pat[pi] == b'?' {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'[' {
+            if let Some((matched, next_pi)) = match_char_class(pat, pi, text[ti]) {
+                if matched {
+                    pi = next_pi;
+                    ti += 1;
+                    continue;
+                }
+            }
+            if let Some(sp) = star_p {
+                star_t += 1;
+                ti = star_t;
+                pi = sp + 1;
+            } else {
+                return false;
+            }
+        } else if pi < pat.len() && pat[pi] == text[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_p {
+            star_t += 1;
+            ti = star_t;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn match_char_class(pat: &[u8], start: usize, ch: u8) -> Option<(bool, usize)> {
+    let mut i = start + 1;
+    if i >= pat.len() {
+        return None;
+    }
+    let negate = pat[i] == b'!' || pat[i] == b'^';
+    if negate {
+        i += 1;
+    }
+    let mut matched = false;
+    let first = i;
+    while i < pat.len() {
+        if pat[i] == b']' && i > first {
+            return Some((if negate { !matched } else { matched }, i + 1));
+        }
+        if i + 2 < pat.len() && pat[i + 1] == b'-' && pat[i + 2] != b']' {
+            if ch >= pat[i] && ch <= pat[i + 2] {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if ch == pat[i] {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -2556,6 +3538,7 @@ mod tests {
         use hv2_cluster::ownership::{OwnerId, TeamId};
         let team = |t: &str| TeamId::parse(t).unwrap();
         let build = |team: Option<TeamId>| Build {
+            daytona_log: None,
             template: "app".into(),
             build_id: "b".into(),
             scope: scope_of(team.as_ref()),

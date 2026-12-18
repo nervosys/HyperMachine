@@ -563,16 +563,45 @@ pub(crate) async fn delete(
     // Checked and removed under one lock, so nothing changes between.
     let removed = {
         let mut snapshots = state.snapshots.write();
-        if caller.is_some()
-            && !snapshots
-                .get(&name)
-                .is_some_and(|s| deletable_by(&name, s.team.as_ref(), caller.as_ref()))
-        {
-            return api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"));
+        if let Some(existing) = snapshots.get(&name) {
+            if caller.is_some() && !deletable_by(&name, existing.team.as_ref(), caller.as_ref()) {
+                return api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"));
+            }
+            snapshots.remove(&name)
+        } else {
+            None
         }
-        snapshots.remove(&name)
     };
     let Some(removed) = removed else {
+        let removed_process = {
+            let mut owners = state.built_process_templates.write();
+            match owners.get(&name) {
+                Some(owner) => {
+                    if caller.is_some() && !deletable_by(&name, owner.as_ref(), caller.as_ref()) {
+                        return api_error(StatusCode::NOT_FOUND, format!("no snapshot {name}"));
+                    }
+                    owners.remove(&name);
+                    true
+                }
+                None => false,
+            }
+        };
+        if removed_process {
+            let removed_path = state.initrds.write().remove(&name);
+            state.sizes.write().remove(&name);
+            if let (Some(process), Some(path_str)) = (&state.process, removed_path) {
+                let path = std::path::PathBuf::from(path_str);
+                let images_dir = process.root_dir.join("images");
+                if path.starts_with(&images_dir) {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::process_backend::remove_tree_best_effort(&path)
+                    })
+                    .await;
+                }
+            }
+            announce(&state).await;
+            return StatusCode::NO_CONTENT.into_response();
+        }
         return if state.initrds.read().contains_key(&name) {
             api_error(
                 StatusCode::CONFLICT,
@@ -593,10 +622,10 @@ pub(crate) async fn delete(
 /// The templates this node offers, told to its cluster now rather than at
 /// the next heartbeat: a create through a control plane right after a
 /// snapshot is routed to a node that has it.
-async fn announce(state: &AppState) {
+pub(crate) async fn announce(state: &AppState) {
     super::advertise_templates(state);
     if let Some(node) = &state.node {
-        let running = u32::try_from(state.sandboxes.lock().len()).unwrap_or(u32::MAX);
+        let running = state.running();
         if let Err(e) = node.announce(running).await {
             tracing::warn!("announcing this node's templates: {e}");
         }
