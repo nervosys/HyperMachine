@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Read [AGENTS.md](AGENTS.md) first — it is the canonical repository guide covering the 29-member workspace layout, build/test commands, pre-PR verification gates, and engineering invariants.
+Read [AGENTS.md](AGENTS.md) first — it is the canonical repository guide covering the 30-member workspace layout, build/test commands, pre-PR verification gates, and engineering invariants.
 
 ## Skills
 

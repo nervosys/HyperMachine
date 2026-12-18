@@ -1,0 +1,716 @@
+{
+  "provenance": {
+    "schema_version": 1,
+    "tool_version": "1.2.0",
+    "episodes_sha256": "c87fb604fe2678e928f670f8b8528e70e0d642b54fa8535316d4b5b1ec1d43d9",
+    "episodes_in_corpus": 4,
+    "episodes_requested": 8,
+    "concurrency": 4,
+    "start_mode": "burst",
+    "timing_mode": "fast",
+    "time_scale": 1.0,
+    "api": "e2b",
+    "endpoints": [
+      "http://127.0.0.1:15990",
+      "http://127.0.0.1:15992"
+    ],
+    "environment": "wsl2-linux-process-2x140-e2b",
+    "client_os": "linux",
+    "client_arch": "x86_64",
+    "client_debug_assertions": false,
+    "started_at": "2026-12-18T22:10:45.524704465+00:00",
+    "finished_at": "2026-12-18T22:10:47.205376719+00:00",
+    "elapsed_seconds": 1.681
+  },
+  "counts": {
+    "episodes_attempted": 8,
+    "episodes_succeeded": 8,
+    "episodes_failed": 0,
+    "commands_attempted": 32,
+    "commands_succeeded": 32,
+    "commands_failed": 0,
+    "file_ops_attempted": 16,
+    "file_ops_succeeded": 16,
+    "file_ops_failed": 0,
+    "exit_code_matches": 32,
+    "exit_code_mismatches": 0,
+    "cleanup_errors": 0,
+    "creates_per_second": 4.76,
+    "commands_per_second": 19.04,
+    "episodes_per_second": 4.76
+  },
+  "latencies": {
+    "create_to_ready": {
+      "n": 8,
+      "min_ms": 45.098,
+      "mean_ms": 609.774,
+      "p50_ms": 793.703,
+      "p90_ms": 799.119,
+      "p95_ms": 801.473,
+      "p99_ms": 803.355,
+      "max_ms": 803.826
+    },
+    "create_http": {
+      "n": 8,
+      "min_ms": 45.083,
+      "mean_ms": 609.761,
+      "p50_ms": 793.69,
+      "p90_ms": 799.107,
+      "p95_ms": 801.459,
+      "p99_ms": 803.341,
+      "max_ms": 803.812
+    },
+    "admission_wait_all": {
+      "n": 8,
+      "min_ms": 0.009,
+      "mean_ms": 0.012,
+      "p50_ms": 0.012,
+      "p90_ms": 0.015,
+      "p95_ms": 0.015,
+      "p99_ms": 0.015,
+      "max_ms": 0.015
+    },
+    "command_rtt": {
+      "n": 32,
+      "min_ms": 2.864,
+      "mean_ms": 4.912,
+      "p50_ms": 4.268,
+      "p90_ms": 5.972,
+      "p95_ms": 6.187,
+      "p99_ms": 19.666,
+      "max_ms": 25.639
+    },
+    "file_op": {
+      "n": 16,
+      "min_ms": 2.991,
+      "mean_ms": 5.427,
+      "p50_ms": 3.805,
+      "p90_ms": 5.355,
+      "p95_ms": 11.221,
+      "p99_ms": 23.877,
+      "max_ms": 27.042
+    },
+    "delete": {
+      "n": 8,
+      "min_ms": 12.107,
+      "mean_ms": 17.274,
+      "p50_ms": 14.38,
+      "p90_ms": 23.851,
+      "p95_ms": 24.101,
+      "p99_ms": 24.302,
+      "max_ms": 24.352
+    },
+    "episode_duration": {
+      "n": 8,
+      "min_ms": 106.015,
+      "mean_ms": 657.582,
+      "p50_ms": 831.408,
+      "p90_ms": 855.325,
+      "p95_ms": 865.235,
+      "p99_ms": 873.164,
+      "max_ms": 875.146
+    }
+  },
+  "admission": {
+    "total_ticket_retries": 0,
+    "max_retries_per_episode": 0,
+    "tickets_issued": 0,
+    "queue_full_503s": 0
+  },
+  "errors_by_phase": {},
+  "errors_by_status": {},
+  "episodes": [
+    {
+      "run_index": 0,
+      "episode_id": "rec-sbx-6329ca1acc2f4901a087",
+      "sandbox_id": "sbx-fb0b7087a60a4aeea782",
+      "ok": true,
+      "create_to_ready_ms": 797.102,
+      "create_http_ms": 797.09,
+      "admission_wait_ms": 0.012,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 13.482,
+      "cleanup_ok": true,
+      "episode_duration_ms": 833.434,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.928,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.956,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.812,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.843,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 2.975,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.311,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 1,
+      "episode_id": "rec-sbx-32596791be624b12b37d",
+      "sandbox_id": "sbx-0e658e5269fc43c6863d",
+      "ok": true,
+      "create_to_ready_ms": 296.476,
+      "create_http_ms": 296.467,
+      "admission_wait_ms": 0.009,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 23.636,
+      "cleanup_ok": true,
+      "episode_duration_ms": 343.074,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.4,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 4.591,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.824,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.548,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.37,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.2,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 2,
+      "episode_id": "rec-sbx-51afc073595e4bffaf24",
+      "sandbox_id": "sbx-e5dc232706704ce09e53",
+      "ok": true,
+      "create_to_ready_ms": 552.266,
+      "create_http_ms": 552.254,
+      "admission_wait_ms": 0.012,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 13.667,
+      "cleanup_ok": true,
+      "episode_duration_ms": 593.339,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 6.037,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 4.762,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.999,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.484,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.77,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 5.31,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 3,
+      "episode_id": "rec-sbx-ec044a483c314ccdad84",
+      "sandbox_id": "sbx-ad27d6ac79304d64b4e6",
+      "ok": true,
+      "create_to_ready_ms": 45.098,
+      "create_http_ms": 45.083,
+      "admission_wait_ms": 0.015,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 14.552,
+      "cleanup_ok": true,
+      "episode_duration_ms": 106.015,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 5.164,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 27.042,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.548,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.22,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 2.864,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.495,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 4,
+      "episode_id": "rec-sbx-6329ca1acc2f4901a087",
+      "sandbox_id": "sbx-96d3b7e9982f4d48ab6b",
+      "ok": true,
+      "create_to_ready_ms": 796.015,
+      "create_http_ms": 796.003,
+      "admission_wait_ms": 0.012,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 12.107,
+      "cleanup_ok": true,
+      "episode_duration_ms": 832.571,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.881,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.768,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.51,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.692,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.222,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.347,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 5,
+      "episode_id": "rec-sbx-32596791be624b12b37d",
+      "sandbox_id": "sbx-8a0d3ec048624b3d9baa",
+      "ok": true,
+      "create_to_ready_ms": 803.826,
+      "create_http_ms": 803.812,
+      "admission_wait_ms": 0.014,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 22.192,
+      "cleanup_ok": true,
+      "episode_duration_ms": 875.146,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 6.037,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 4.596,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.475,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.629,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 25.639,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.717,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 6,
+      "episode_id": "rec-sbx-51afc073595e4bffaf24",
+      "sandbox_id": "sbx-3b83b01b9d7c49dda68e",
+      "ok": true,
+      "create_to_ready_ms": 793.552,
+      "create_http_ms": 793.541,
+      "admission_wait_ms": 0.011,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 14.207,
+      "cleanup_ok": true,
+      "episode_duration_ms": 830.245,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 5.387,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 4.208,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.534,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 2.991,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.157,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.183,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    },
+    {
+      "run_index": 7,
+      "episode_id": "rec-sbx-ec044a483c314ccdad84",
+      "sandbox_id": "sbx-d8ee5ee91462476ab305",
+      "ok": true,
+      "create_to_ready_ms": 793.854,
+      "create_http_ms": 793.839,
+      "admission_wait_ms": 0.015,
+      "ticket_retries": 0,
+      "queue_full_503s": 0,
+      "delete_ms": 24.352,
+      "cleanup_ok": true,
+      "episode_duration_ms": 846.83,
+      "commands_attempted": 4,
+      "commands_succeeded": 4,
+      "exit_code_matches": 4,
+      "exit_code_mismatches": 0,
+      "steps": [
+        {
+          "seq": 1,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 6.369,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 2,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 5.947,
+          "http_status": 200
+        },
+        {
+          "seq": 3,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.769,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 4,
+          "phase": "file",
+          "ok": true,
+          "duration_ms": 3.564,
+          "http_status": 200
+        },
+        {
+          "seq": 5,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 3.749,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        },
+        {
+          "seq": 6,
+          "phase": "exec",
+          "ok": true,
+          "duration_ms": 4.189,
+          "exit_code": 0,
+          "recorded_exit_code": 0,
+          "exit_code_matched": true,
+          "http_status": 200
+        }
+      ]
+    }
+  ]
+}
