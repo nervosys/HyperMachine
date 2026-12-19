@@ -32,7 +32,12 @@ pub fn provider() -> Arc<CryptoProvider> {
     {
         Arc::new(rustls::crypto::default_fips_provider())
     }
+    // rustls 0.23.48 deprecated this because ring offers no post-quantum key
+    // exchange. The default build stays on ring on purpose (no C toolchain
+    // needed); the FIPS build above offers X25519+ML-KEM-768. This is the one
+    // place the choice is made, so it is the one place the warning is allowed.
     #[cfg(not(feature = "fips"))]
+    #[allow(deprecated)]
     {
         Arc::new(rustls::crypto::ring::default_provider())
     }
@@ -70,6 +75,28 @@ pub fn require_fips() -> Result<(), String> {
     Ok(())
 }
 
+/// A server configuration builder on [`provider`], at rustls' safe default
+/// protocol versions: what `ServerConfig::builder()` gave before rustls
+/// deprecated building on the process-wide default.
+#[must_use]
+pub fn server_config_builder() -> rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>
+{
+    rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("both providers this crate builds support TLS 1.2 and 1.3")
+}
+
+/// A client configuration builder on [`provider`], at rustls' safe default
+/// protocol versions: what `ClientConfig::builder()` gave before rustls
+/// deprecated building on the process-wide default.
+#[must_use]
+pub fn client_config_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>
+{
+    rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("both providers this crate builds support TLS 1.2 and 1.3")
+}
+
 /// A client configuration on [`provider`]: the bundled Web PKI roots, plus
 /// any PEM roots in `extra_roots_pem`.
 ///
@@ -102,6 +129,7 @@ pub fn client_config(extra_roots_pem: Option<&[u8]>) -> Result<rustls::ClientCon
 ///
 /// # Errors
 /// Unparseable extra roots.
+#[cfg(feature = "http-client")]
 pub fn http_client(extra_roots_pem: Option<&[u8]>) -> Result<reqwest::ClientBuilder, String> {
     if FIPS_BUILD {
         return Ok(
@@ -122,6 +150,15 @@ pub fn http_client(extra_roots_pem: Option<&[u8]>) -> Result<reqwest::ClientBuil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_builders_are_on_this_builds_provider() {
+        let client = client_config_builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        assert_eq!(client.crypto_provider().fips(), FIPS_BUILD);
+        let _ = server_config_builder().with_no_client_auth();
+    }
 
     #[test]
     fn the_build_and_its_provider_agree() {

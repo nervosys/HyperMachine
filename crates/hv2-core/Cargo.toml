@@ -67,7 +67,7 @@ zeroize = "1.9.0"
 # SLH-DSA (FIPS 205) is still RustCrypto's `slh-dsa`: IronCrypto has none yet.
 ic-mlkem = { version = "0.2.3", optional = true }
 ic-mldsa = { version = "0.2.3", optional = true }
-slh-dsa = { version = "=0.2.0-rc.5", optional = true }
+slh-dsa = { version = "=0.2.0", optional = true }
 
 # CPU affinity (vCPU pinning) — platform-specific syscalls.
 [target.'cfg(target_os = "linux")'.dependencies]

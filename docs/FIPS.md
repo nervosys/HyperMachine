@@ -49,6 +49,8 @@ list. The default build does not link it and passes the license check.
 | Outbound HTTPS from the control plane (nodes, webhooks, the SSO provider, DNS-over-HTTPS) and the node daemon | yes |
 | The `hm` CLI's API client and `hm sandbox vm login` | yes |
 | Redis/Valkey TLS (`rediss://`) | yes, through the process default the binary installs |
+| The GPU sandbox's client for a remote GCPU worker (`hm sandbox exec --backend gpu --gcpu-endpoint https://...`) | yes |
+| `hv2-urltrace`'s fetch of an untrusted URL | yes, built with `--features hv2-tls/fips` |
 
 On the FIPS module, TLS offers only AES-GCM suites, with the P-256, P-384 and
 X25519+ML-KEM-768 key exchange groups. ChaCha20-Poly1305 and plain X25519 are not

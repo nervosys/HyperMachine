@@ -325,7 +325,7 @@ mod tests {
         hv2_tls::install_default();
         let issued =
             rcgen::generate_simple_self_signed(vec!["resolver.example.test".into()]).unwrap();
-        let config = rustls::ServerConfig::builder()
+        let config = hv2_tls::server_config_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![issued.cert.der().clone()],

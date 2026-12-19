@@ -763,15 +763,12 @@ pub fn tls_config(
     let key = rustls_pki_types::PrivateKeyDer::from_pem_file(key_pem)
         .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
 
-    // rustls 0.23 will not pick a crypto provider for you when the crate is
-    // built with explicit features: without this it panics at the first
-    // `ServerConfig::builder()` with "Could not automatically determine the
-    // process-level CryptoProvider". The workspace enables `ring` and only
-    // `ring`, so that is the one to install. Idempotent -- a second call
-    // returns Err because one is already installed, which is not a failure.
+    // The configuration names its provider; the process default is installed
+    // too, for TLS built elsewhere in the process without naming one.
+    // Idempotent: the first install wins.
     hv2_tls::install_default();
 
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = hv2_tls::server_config_builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;

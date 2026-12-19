@@ -859,13 +859,11 @@ impl GcpuClient {
                         })?;
                     }
                 }
-                let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .map_err(|e| SandboxError::Runtime(format!("TLS config: {e}")))?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+                let config = rustls::ClientConfig::builder_with_provider(hv2_tls::provider())
+                    .with_safe_default_protocol_versions()
+                    .map_err(|e| SandboxError::Runtime(format!("TLS config: {e}")))?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
                 let server_name =
                     rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| {
                         SandboxError::InvalidSpec(format!("TLS server name {host:?}: {e}"))

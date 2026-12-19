@@ -138,7 +138,7 @@ pub fn describe_cert(der: &[u8]) -> CertInfo {
 }
 
 fn build_config(state: Arc<Mutex<VerifyState>>) -> Result<ClientConfig, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = hv2_tls::provider();
     let roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
