@@ -15,7 +15,7 @@
 //! not be started; 130 when interrupted.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,8 +26,9 @@ use clap::{Args, ValueEnum};
 use serde_json::json;
 
 use hv2_sandbox::{
-    Control, FilesystemPolicy, NetworkPolicy, OutputStream, ProcessSandbox, RunIo, Sandbox,
-    SandboxCommand, SandboxError, SandboxSpec,
+    Control, FilesystemPolicy, GcpuTransportConfig, GpuCubinLaunch, GpuSandbox, GpuSpec,
+    NetworkPolicy, OutputStream, ProcessSandbox, RunIo, Sandbox, SandboxCommand, SandboxError,
+    SandboxSpec,
 };
 
 /// How the enforcement report is written.
@@ -294,7 +295,7 @@ pub fn env_of(
 }
 
 /// What the run asked for against what this host enforces, as a report.
-pub fn report_of(sandbox: &ProcessSandbox, spec: &SandboxSpec) -> serde_json::Value {
+pub fn report_of(sandbox: &dyn Sandbox, spec: &SandboxSpec) -> serde_json::Value {
     let controls = sandbox.controls();
     let rows: Vec<serde_json::Value> = spec
         .required()
@@ -388,10 +389,84 @@ pub async fn allow_only(
     Ok(proxy)
 }
 
+/// Execution backend selected by `hm sandbox exec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum ExecBackend {
+    /// OS process confinement via [`ProcessSandbox`] (default).
+    #[default]
+    Process,
+    /// GCPU bare-metal Linux CUDA + MPS + enclave confinement via [`GpuSandbox`].
+    Gpu,
+}
+
 /// `hm sandbox exec` arguments.
 #[derive(Debug, Args)]
 pub struct ExecArgs {
-    /// A file holding the JSON request; standard input when absent or `-`.
+    /// Execution backend (`process` default, or `gpu` for GCPU GPU sandboxing).
+    #[arg(long, value_enum, default_value_t = ExecBackend::Process)]
+    pub backend: ExecBackend,
+
+    /// Path to a pre-compiled CUDA `.cubin` kernel (`--backend gpu`, e.g. from `ptx-nvidia-tile`).
+    #[arg(long, value_name = "PATH")]
+    pub cubin: Option<PathBuf>,
+
+    /// Kernel entry symbol name when executing `--cubin`.
+    #[arg(long = "cubin-entry", value_name = "SYMBOL")]
+    pub cubin_entry: Option<String>,
+
+    /// Target CUDA SM architecture (e.g. `sm_80`, `sm_90`) when executing `--cubin`.
+    #[arg(long = "cubin-arch", value_name = "SM")]
+    pub cubin_arch: Option<String>,
+
+    /// CUDA launch grid dimensions `GX,GY,GZ` or single 1D count (defaults to `1,1,1`).
+    #[arg(long = "cubin-grid", value_name = "GX,GY,GZ")]
+    pub cubin_grid: Option<String>,
+
+    /// CUDA launch thread block dimensions `BX,BY,BZ` or single 1D count (defaults to `1,1,1`).
+    #[arg(long = "cubin-block", value_name = "BX,BY,BZ")]
+    pub cubin_block: Option<String>,
+
+    /// Dynamic shared memory bytes per block when executing `--cubin`.
+    #[arg(long = "cubin-shared-mem", default_value_t = 0)]
+    pub cubin_shared_mem: u32,
+
+    /// Optional JSON-encoded kernel arguments / buffer bindings for `--cubin`.
+    #[arg(long = "cubin-params", value_name = "JSON")]
+    pub cubin_params: Option<String>,
+
+    /// GCPU VRAM arena ceiling in bytes (`--backend gpu`).
+    #[arg(long = "vram-arena", value_name = "BYTES")]
+    pub vram_arena: Option<u64>,
+
+    /// GPU wall-clock deadline in milliseconds (`--backend gpu`).
+    #[arg(long = "timeout-ms", value_name = "MS")]
+    pub timeout_ms: Option<u64>,
+
+    /// Authenticated tenant principal (`X-Tenant-Id`) owning the GPU trust domain.
+    #[arg(long = "tenant-id", value_name = "TENANT")]
+    pub tenant_id: Option<String>,
+
+    /// Existing GCPU CoW sandbox identifier to run inside.
+    #[arg(long = "sandbox-id", value_name = "ID")]
+    pub sandbox_id: Option<String>,
+
+    /// Require GCPU `--cc-explicit` HBM-only encrypted enclave (`--backend gpu`).
+    #[arg(long)]
+    pub enclave: bool,
+
+    /// Opt into best-effort control relaxation (reported in `unenforced`; never bypasses unsupported OS/MPS checks).
+    #[arg(long = "best-effort")]
+    pub best_effort: bool,
+
+    /// Explicit GCPU worker endpoint (`unix://...`, `http://127.0.0.1:PORT`, or `https://...`).
+    #[arg(long = "gcpu-endpoint", value_name = "URL")]
+    pub gcpu_endpoint: Option<String>,
+
+    /// Bearer token for authenticated remote/loopback GCPU worker.
+    #[arg(long = "gcpu-token", value_name = "TOKEN")]
+    pub gcpu_token: Option<String>,
+
+    /// A file holding the JSON request; standard input when absent or `-` (optional with `--backend gpu --cubin`).
     #[arg(value_name = "REQUEST")]
     pub request: Option<PathBuf>,
 }
@@ -461,18 +536,287 @@ pub fn response_of(
     }
 }
 
-/// Run one request: read it, run it, print the response.
-pub async fn exec(args: ExecArgs) -> Result<i32> {
-    let text = match args.request.as_deref() {
-        Some(path) if path != std::path::Path::new("-") => {
-            std::fs::read_to_string(path).map_err(|e| anyhow!("reading {}: {e}", path.display()))?
+fn parse_cubin_dim3(raw: &str, flag: &str) -> Result<[u32; 3], SandboxError> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let dims = match parts.as_slice() {
+        [x] => {
+            let v = x.parse::<u32>().map_err(|_| {
+                SandboxError::InvalidSpec(format!("{flag} invalid dimension {raw:?}"))
+            })?;
+            [v, 1, 1]
+        }
+        [x, y, z] => {
+            let vx = x.parse::<u32>().map_err(|_| {
+                SandboxError::InvalidSpec(format!("{flag} invalid x dimension in {raw:?}"))
+            })?;
+            let vy = y.parse::<u32>().map_err(|_| {
+                SandboxError::InvalidSpec(format!("{flag} invalid y dimension in {raw:?}"))
+            })?;
+            let vz = z.parse::<u32>().map_err(|_| {
+                SandboxError::InvalidSpec(format!("{flag} invalid z dimension in {raw:?}"))
+            })?;
+            [vx, vy, vz]
         }
         _ => {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)?;
-            text
+            return Err(SandboxError::InvalidSpec(format!(
+                "{flag} expects N or GX,GY,GZ; got {raw:?}"
+            )))
         }
     };
+    if dims.contains(&0) {
+        return Err(SandboxError::InvalidSpec(format!(
+            "{flag} dimensions must all be >= 1"
+        )));
+    }
+    Ok(dims)
+}
+
+fn read_request_source(
+    request_path: Option<&std::path::Path>,
+    optional_for_cli_cubin: bool,
+) -> Result<Option<String>> {
+    match request_path {
+        Some(path) if path != std::path::Path::new("-") => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| anyhow!("reading {}: {e}", path.display()))?;
+            Ok(Some(text))
+        }
+        _ => {
+            if optional_for_cli_cubin && std::io::stdin().is_terminal() {
+                return Ok(None);
+            }
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)?;
+            if optional_for_cli_cubin && text.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text))
+            }
+        }
+    }
+}
+
+fn build_gpu_exec_inputs(
+    args: &ExecArgs,
+    request_text: Option<&str>,
+) -> Result<(SandboxCommand, SandboxSpec), SandboxError> {
+    if let Some(ref params_raw) = args.cubin_params {
+        serde_json::from_str::<serde_json::Value>(params_raw).map_err(|e| {
+            SandboxError::InvalidSpec(format!("--cubin-params must be valid JSON: {e}"))
+        })?;
+    }
+    let cli_grid = args
+        .cubin_grid
+        .as_deref()
+        .map(|s| parse_cubin_dim3(s, "--cubin-grid"))
+        .transpose()?;
+    let cli_block = args
+        .cubin_block
+        .as_deref()
+        .map(|s| parse_cubin_dim3(s, "--cubin-block"))
+        .transpose()?;
+
+    let (command, mut spec) = if let Some(text) = request_text {
+        hv2_sandbox::request::GpuRequest::from_json(text)?.into_parts()?
+    } else if args.cubin.is_some() {
+        let default_vram = args.vram_arena.unwrap_or(512 * 1024 * 1024);
+        let default_timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000));
+        (
+            SandboxCommand::new(""),
+            SandboxSpec::gpu_isolated(default_vram, default_timeout),
+        )
+    } else {
+        return Err(SandboxError::InvalidSpec(
+            "expected a JSON request or --cubin kernel path".to_string(),
+        ));
+    };
+
+    let mut gpu = spec.gpu.unwrap_or(GpuSpec {
+        no_host_network: true,
+        trust_domain_isolated: true,
+        ..Default::default()
+    });
+
+    if let Some(vram) = args.vram_arena {
+        gpu.vram_arena_bytes = Some(vram);
+    }
+    if let Some(ms) = args.timeout_ms {
+        gpu.wall_clock = Some(Duration::from_millis(ms));
+    }
+    if let Some(ref tenant) = args.tenant_id {
+        gpu.tenant_id = Some(tenant.clone());
+    }
+    if let Some(ref sbx_id) = args.sandbox_id {
+        gpu.sandbox_id = Some(sbx_id.clone());
+    }
+    if args.enclave {
+        gpu.encrypted_enclave = true;
+    }
+
+    if let Some(ref cubin_path) = args.cubin {
+        let mut launch = gpu.cubin.unwrap_or_else(|| GpuCubinLaunch {
+            path: cubin_path.clone(),
+            ..Default::default()
+        });
+        launch.path = cubin_path.clone();
+        apply_cubin_cli_overrides(&mut launch, args, cli_grid, cli_block);
+        gpu.cubin = Some(launch);
+    } else if cli_grid.is_some()
+        || cli_block.is_some()
+        || args.cubin_entry.is_some()
+        || args.cubin_arch.is_some()
+        || args.cubin_shared_mem > 0
+        || args.cubin_params.is_some()
+    {
+        if let Some(ref mut launch) = gpu.cubin {
+            apply_cubin_cli_overrides(launch, args, cli_grid, cli_block);
+        } else {
+            return Err(SandboxError::InvalidSpec(
+                "--cubin-* launch options require --cubin or gpu.cubin in the request"
+                    .to_string(),
+            ));
+        }
+    }
+
+    if args.best_effort {
+        spec.best_effort = true;
+    }
+    spec.gpu = Some(gpu);
+    Ok((command, spec))
+}
+
+fn apply_cubin_cli_overrides(
+    launch: &mut GpuCubinLaunch,
+    args: &ExecArgs,
+    cli_grid: Option<[u32; 3]>,
+    cli_block: Option<[u32; 3]>,
+) {
+    if let Some(ref entry) = args.cubin_entry {
+        launch.entry = Some(entry.clone());
+    }
+    if let Some(ref arch) = args.cubin_arch {
+        launch.arch = Some(arch.clone());
+    }
+    if let Some(grid) = cli_grid {
+        launch.grid = grid;
+    }
+    if let Some(block) = cli_block {
+        launch.block = block;
+    }
+    if args.cubin_shared_mem > 0 {
+        launch.shared_mem_bytes = args.cubin_shared_mem;
+    }
+    if let Some(ref params_json) = args.cubin_params {
+        launch.params_json = Some(params_json.clone());
+    }
+}
+
+async fn exec_gpu(args: ExecArgs) -> Result<(serde_json::Value, i32)> {
+    let request_text = read_request_source(args.request.as_deref(), args.cubin.is_some())?;
+    let (command, spec) = match build_gpu_exec_inputs(&args, request_text.as_deref()) {
+        Ok(parts) => parts,
+        Err(refused) => {
+            let (mut resp, code) = response_of(None, Err(refused));
+            resp["backend"] = json!("gpu");
+            resp["os"] = json!(std::env::consts::OS);
+            resp["device"] = serde_json::Value::Null;
+            resp["deadlineMs"] = args.timeout_ms.map(|ms| json!(ms)).unwrap_or(serde_json::Value::Null);
+            return Ok((resp, code));
+        }
+    };
+
+    let endpoint = args.gcpu_endpoint.clone();
+    let token = args.gcpu_token.clone();
+    let fallback_deadline = spec
+        .gpu
+        .as_ref()
+        .and_then(|g| g.wall_clock)
+        .map(|d| d.as_millis() as u64);
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        let sandbox = match endpoint {
+            Some(ep) => {
+                let transport = GcpuTransportConfig::from_endpoint_str(&ep, token)?;
+                GpuSandbox::connect(transport)?
+            }
+            None => GpuSandbox::new(),
+        };
+        let report = report_of(&sandbox, &spec);
+        let probe_device = sandbox.probe().device.clone();
+        let run_result = sandbox.run(&command, &spec);
+        let telemetry = sandbox.last_telemetry();
+        Ok::<_, SandboxError>((report, probe_device, telemetry, run_result))
+    })
+    .await?;
+
+    match outcome {
+        Err(err) => {
+            let (mut resp, code) = response_of(None, Err(err));
+            resp["backend"] = json!("gpu");
+            resp["os"] = json!(std::env::consts::OS);
+            resp["device"] = serde_json::Value::Null;
+            resp["deadlineMs"] = fallback_deadline
+                .map(|ms| json!(ms))
+                .unwrap_or(serde_json::Value::Null);
+            Ok((resp, code))
+        }
+        Ok((report, probe_device, telemetry, run_result)) => {
+            let device_json = telemetry
+                .as_ref()
+                .and_then(|t| t.device.as_ref())
+                .or(probe_device.as_ref())
+                .and_then(|d| serde_json::to_value(d).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let deadline_json = telemetry
+                .as_ref()
+                .and_then(|t| t.deadline_ms)
+                .or(fallback_deadline)
+                .map(|ms| json!(ms))
+                .unwrap_or(serde_json::Value::Null);
+            let (mut resp, code) = response_of(Some(report), run_result);
+            resp["device"] = device_json;
+            resp["deadlineMs"] = deadline_json;
+            if let Some(telem) = telemetry {
+                if let Some(sbx_id) = telem.sandbox_id {
+                    resp["sandboxId"] = json!(sbx_id);
+                }
+                if let Some(elapsed) = telem.elapsed_ms {
+                    resp["elapsedMs"] = json!(elapsed);
+                }
+            }
+            Ok((resp, code))
+        }
+    }
+}
+
+/// Run one request: read it, run it, print the response.
+pub async fn exec(args: ExecArgs) -> Result<i32> {
+    if args.backend == ExecBackend::Gpu {
+        let (response, code) = exec_gpu(args).await?;
+        println!("{response}");
+        return Ok(code);
+    }
+
+    if args.cubin.is_some()
+        || args.enclave
+        || args.gcpu_endpoint.is_some()
+        || args.vram_arena.is_some()
+        || args.tenant_id.is_some()
+        || args.sandbox_id.is_some()
+    {
+        let (response, code) = response_of(
+            None,
+            Err(SandboxError::InvalidSpec(
+                "GPU flags (--cubin, --enclave, --vram-arena, --tenant-id, --sandbox-id, --gcpu-endpoint) require --backend gpu"
+                    .to_string(),
+            )),
+        );
+        println!("{response}");
+        return Ok(code);
+    }
+
+    let text = read_request_source(args.request.as_deref(), false)?
+        .unwrap_or_default();
     let (response, code) = match hv2_sandbox::request::Request::from_json(&text) {
         Err(refused) => response_of(None, Err(refused)),
         Ok(request) => {

@@ -41,7 +41,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hv2_sandbox::{Control, NetworkPolicy, Sandbox, SandboxCommand, SandboxSpec};
+use hv2_sandbox::{
+    Control, GpuCubinLaunch, GpuSandbox, NetworkPolicy, Sandbox, SandboxCommand, SandboxOutput,
+    SandboxSpec,
+};
 
 use crate::{ContextError, Result};
 
@@ -263,16 +266,148 @@ impl ContextRuntime for SandboxRuntime {
             .run(&command, &spec)
             .map_err(|e| ContextError::Runtime(e.to_string()))?;
 
-        let (stdout, cut_out) = clamp(&output.stdout);
-        let (stderr, cut_err) = clamp(&output.stderr);
+        Ok(output_into_runtime_output(&output))
+    }
+}
 
-        Ok(RuntimeOutput {
-            stdout,
-            stderr,
-            exit_code: output.exit_code,
-            truncated: cut_out || cut_err,
-            unenforced: output.unenforced.clone(),
+/// Map [`SandboxOutput`] into clamped [`RuntimeOutput`] without duplicating
+/// truncation logic across CPU and GCPU GPU runtimes.
+fn output_into_runtime_output(output: &SandboxOutput) -> RuntimeOutput {
+    let (stdout, cut_out) = clamp(&output.stdout);
+    let (stderr, cut_err) = clamp(&output.stderr);
+
+    RuntimeOutput {
+        stdout,
+        stderr,
+        exit_code: output.exit_code,
+        truncated: cut_out || cut_err,
+        unenforced: output.unenforced.clone(),
+    }
+}
+
+/// A [`ContextRuntime`] backed by [`GpuSandbox`] enforcing GPU-native controls
+/// (`GpuVramArena`, `GpuWallClockDeadline`, `GpuNoHostNetwork`,
+/// `GpuEncryptedEnclave`, `GpuTrustDomainIsolated`).
+///
+/// Always fails closed on Windows/WSL2/missing-MPS when targeting a local host.
+pub struct GpuSandboxRuntime {
+    sandbox: GpuSandbox,
+    workspace: PathBuf,
+    spec: SandboxSpec,
+}
+
+impl std::fmt::Debug for GpuSandboxRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuSandboxRuntime")
+            .field("sandbox", &self.sandbox.name())
+            .field("workspace", &self.workspace)
+            .field("controls", &self.sandbox.controls().enforced())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuSandboxRuntime {
+    /// Construct a GPU context runtime for `tenant_id` working under `workspace`.
+    ///
+    /// Defaults to [`SandboxSpec::gpu_isolated`] with `DEFAULT_TIMEOUT` and
+    /// GPU VRAM / wall-clock / enclave / single-tenant isolation enabled.
+    pub fn new(
+        sandbox: GpuSandbox,
+        workspace: impl Into<PathBuf>,
+        tenant_id: impl Into<String>,
+    ) -> Result<Self> {
+        let workspace = workspace.into();
+        std::fs::create_dir_all(&workspace)
+            .map_err(|e| ContextError::Io(format!("creating {}: {e}", workspace.display())))?;
+
+        let mut spec = SandboxSpec::gpu_isolated(DEFAULT_MEMORY_BYTES, DEFAULT_TIMEOUT);
+        if let Some(gpu) = &mut spec.gpu {
+            gpu.tenant_id = Some(tenant_id.into());
+        }
+        Ok(Self {
+            sandbox,
+            workspace,
+            spec,
         })
+    }
+
+    /// Override the [`SandboxSpec`] applied to each call.
+    #[must_use]
+    pub fn with_spec(mut self, spec: SandboxSpec) -> Self {
+        self.spec = spec;
+        self
+    }
+
+    /// Borrow the underlying [`GpuSandbox`].
+    pub fn sandbox(&self) -> &GpuSandbox {
+        &self.sandbox
+    }
+
+    /// Borrow the active [`SandboxSpec`].
+    pub fn spec(&self) -> &SandboxSpec {
+        &self.spec
+    }
+
+    /// Inspect what GPU-native controls the backing [`GpuSandbox`] enforces.
+    pub fn controls(&self) -> hv2_sandbox::Controls {
+        self.sandbox.controls()
+    }
+
+    /// Execute a compiled PTX/`nvidia-tile` `.cubin` kernel launch directly
+    /// under this runtime's [`SandboxSpec`] (or `best_effort` relaxation).
+    pub fn exec_cubin(
+        &self,
+        cubin: GpuCubinLaunch,
+        best_effort: bool,
+    ) -> Result<RuntimeOutput> {
+        let mut spec = if best_effort {
+            self.spec.clone().best_effort()
+        } else {
+            self.spec.clone()
+        };
+        let mut gpu = spec.gpu.unwrap_or_default();
+        gpu.cubin = Some(cubin);
+        spec.gpu = Some(gpu);
+
+        let command = SandboxCommand::new("gcpu-cubin").working_dir(&self.workspace);
+        let output = self
+            .sandbox
+            .run(&command, &spec)
+            .map_err(|e| ContextError::Runtime(e.to_string()))?;
+
+        Ok(output_into_runtime_output(&output))
+    }
+}
+
+impl ContextRuntime for GpuSandboxRuntime {
+    fn name(&self) -> &str {
+        self.sandbox.name()
+    }
+
+    fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
+    fn exec(&self, call: &RuntimeCall) -> Result<RuntimeOutput> {
+        let mut command = SandboxCommand::new(&call.program)
+            .args(call.args.iter().cloned())
+            .working_dir(&self.workspace);
+        if let Some(ref stdin) = call.stdin {
+            command = command.stdin(stdin.as_bytes().to_vec());
+        }
+
+        let spec = if call.best_effort {
+            self.spec.clone().best_effort()
+        } else {
+            self.spec.clone()
+        };
+
+        let output = self
+            .sandbox
+            .run(&command, &spec)
+            .map_err(|e| ContextError::Runtime(e.to_string()))?;
+
+        Ok(output_into_runtime_output(&output))
     }
 }
 
@@ -428,5 +563,129 @@ mod tests {
         let rt = runtime(&dir);
         assert!(rt.workspace().is_dir());
         assert!(rt.workspace().ends_with("work"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn gpu_sandbox_runtime_refuses_locally_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpu_rt =
+            GpuSandboxRuntime::new(GpuSandbox::new(), dir.path().join("gpu-work"), "tenant-a")
+                .unwrap();
+
+        assert_eq!(gpu_rt.name(), "gpu");
+        assert!(gpu_rt.controls().enforced().is_empty());
+
+        let err = gpu_rt
+            .exec(&RuntimeCall::new("python3").args(["-c", "print(1)"]))
+            .unwrap_err();
+        assert!(
+            matches!(err, ContextError::Runtime(ref msg) if msg.contains("this host cannot enforce")),
+            "expected fail-closed unsupported error on Windows, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn gpu_sandbox_runtime_execs_against_mock_gcpu_server_and_clamps_output() {
+        use hv2_sandbox::GcpuTransportConfig;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // 1x GET /v1/sandbox/capabilities + 2x POST /v1/sandbox/{exec,cubin}
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut content_len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h == "\r\n" || h == "\n" || h.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let resp_json = if req_line.starts_with("GET /v1/sandbox/capabilities") {
+                    serde_json::json!({
+                        "os": "linux",
+                        "arch": "x86_64",
+                        "isWsl2": false,
+                        "cudaDriverAvailable": true,
+                        "cudaVersion": "12.8",
+                        "mpsAvailable": true,
+                        "ccExplicitAvailable": true,
+                        "trustDomainIsolated": true,
+                        "device": {
+                            "deviceId": "gpu-1",
+                            "model": "H100",
+                            "arch": "sm_90",
+                            "mpsAvailable": true
+                        }
+                    })
+                    .to_string()
+                } else {
+                    let big_stdout = "G".repeat(MAX_OUTPUT_BYTES + 128);
+                    serde_json::json!({
+                        "sandboxId": "sbx-mock-1",
+                        "exitCode": 0,
+                        "stdout": big_stdout,
+                        "stderr": "",
+                        "elapsedMs": 12
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = GpuSandbox::connect(GcpuTransportConfig::LoopbackHttp {
+            addr,
+            bearer_token: Some("tok".to_string()),
+        })
+        .expect("connect mock GCPU");
+        let rt = GpuSandboxRuntime::new(sandbox, dir.path().join("gpu-work"), "tenant-a").unwrap();
+
+        let out = rt
+            .exec(&RuntimeCall::new("python3").args(["-c", "print('gpu')"]))
+            .unwrap();
+        assert!(out.succeeded());
+        assert!(out.truncated);
+        assert_eq!(out.stdout.len(), MAX_OUTPUT_BYTES);
+
+        let stub_cubin = dir.path().join("vec_add.cubin");
+        std::fs::write(&stub_cubin, b"\x7fELFstub-cubin").unwrap();
+        let cubin_out = rt
+            .exec_cubin(
+                GpuCubinLaunch {
+                    path: stub_cubin,
+                    entry: Some("vec_add".to_string()),
+                    arch: Some("sm_80".to_string()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert!(cubin_out.succeeded());
+        assert!(cubin_out.truncated);
+
+        server.join().unwrap();
     }
 }

@@ -132,7 +132,29 @@ impl MicroVmSandbox {
             )
             // Both are the guest agent's, which kills a program that overruns.
             .with(Control::CpuTime)
-            .with(Control::WallClock);
+            .with(Control::WallClock)
+            // GCPU GPU-native controls require a bare-metal Linux x86-64 CUDA
+            // MPS host + GCPU enclave library, not a CPU microVM boundary.
+            .without(
+                Control::GpuVramArena,
+                "a CPU microVM does not manage GCPU CUDA MPS VRAM arenas",
+            )
+            .without(
+                Control::GpuWallClockDeadline,
+                "a CPU microVM does not enforce GPU kernel preemption or cuEvent deadlines",
+            )
+            .without(
+                Control::GpuNoHostNetwork,
+                "a CPU microVM has no GCPU `--gpu-only` PTX/device-resident network lock",
+            )
+            .without(
+                Control::GpuEncryptedEnclave,
+                "a CPU microVM does not provide GCPU `--cc-explicit` HBM-only enclaves",
+            )
+            .without(
+                Control::GpuTrustDomainIsolated,
+                "a CPU microVM does not isolate a GCPU physical non-MIG GPU or MIG CUDA context",
+            );
 
         if networked {
             controls.without(
@@ -410,6 +432,13 @@ mod tests {
                 assert!(
                     !controls.enforces(control),
                     "a guest cannot name a port on the host's loopback"
+                );
+                continue;
+            }
+            if control.is_gpu() {
+                assert!(
+                    !controls.enforces(control),
+                    "a CPU microVM backend must not claim GPU-native control {control}"
                 );
                 continue;
             }

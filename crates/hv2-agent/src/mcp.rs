@@ -91,6 +91,8 @@ pub struct McpServer {
     /// installed. That refusal is deliberate: the alternative to confinement
     /// is not "run it anyway", it is "do not run it".
     sandbox_host: RwLock<Option<Arc<dyn crate::sandbox_host::SandboxHost>>>,
+    /// Where the `sandbox.gpu.*` tools dispatch against GCPU.
+    gpu_sandbox_host: RwLock<Option<Arc<dyn crate::gpu_sandbox_host::GpuSandboxHost>>>,
     context_host: RwLock<Option<Arc<dyn crate::context_host::ContextHost>>>,
     /// Where the `image.*` tools read the fleet allowlist.
     ///
@@ -431,6 +433,7 @@ impl McpServer {
             vm_host: RwLock::new(None),
             gpu_host: RwLock::new(None),
             sandbox_host: RwLock::new(None),
+            gpu_sandbox_host: RwLock::new(None),
             context_host: RwLock::new(None),
             image_host: RwLock::new(None),
             policies: RwLock::new(None),
@@ -506,6 +509,22 @@ impl McpServer {
     /// The installed sandbox host, if any.
     pub fn sandbox_host(&self) -> Option<Arc<dyn crate::sandbox_host::SandboxHost>> {
         self.sandbox_host
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Install the GCPU GPU sandbox host backing the `sandbox.gpu.*` tools.
+    pub fn set_gpu_sandbox_host(&self, host: Arc<dyn crate::gpu_sandbox_host::GpuSandboxHost>) {
+        *self
+            .gpu_sandbox_host
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(host);
+    }
+
+    /// The installed GCPU GPU sandbox host, if any.
+    pub fn gpu_sandbox_host(&self) -> Option<Arc<dyn crate::gpu_sandbox_host::GpuSandboxHost>> {
+        self.gpu_sandbox_host
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -606,6 +625,11 @@ impl McpServer {
             "vm.exec" => PolicyAction::GuestExec,
             "sandbox.run" => PolicyAction::HostExec,
             "sandbox.capabilities" => PolicyAction::ResourceRead,
+            "sandbox.gpu.capabilities" | "sandbox.gpu.diff" => PolicyAction::ResourceRead,
+            "sandbox.gpu.fork" => PolicyAction::ResourceAllocate,
+            "sandbox.gpu.exec" | "sandbox.gpu.enclave_seal" | "sandbox.gpu.enclave_unseal" => {
+                PolicyAction::HostExec
+            }
             "context.exec" => PolicyAction::HostExec,
             "context.search" | "context.expand" | "context.view" | "context.status" => {
                 PolicyAction::ResourceRead
@@ -1129,6 +1153,145 @@ impl McpServer {
                         }
                     },
                     "required": ["program"]
+                }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.capabilities".to_string(),
+            McpTool {
+                name: "sandbox.gpu.capabilities".to_string(),
+                description: "Report which GPU-native GCPU controls (GpuVramArena, GpuWallClockDeadline, GpuNoHostNetwork, GpuEncryptedEnclave, GpuTrustDomainIsolated) hold and why unsupported ones fail closed on Windows/WSL2 or missing CUDA MPS."
+                    .to_string(),
+                parameters: json!({ "type": "object", "properties": {} }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.fork".to_string(),
+            McpTool {
+                name: "sandbox.gpu.fork".to_string(),
+                description: "O(1) Copy-on-Write GPU VRAM workspace fork via GCPU, bound to an authenticated tenant trust domain (1 non-MIG GPU context = 1 tenant)."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": { "type": "string", "description": "Tenant principal owning this GPU trust domain" },
+                        "base_sandbox_id": { "type": "string", "description": "Optional parent sandbox id to fork from" },
+                        "vram_arena_bytes": { "type": "integer", "description": "VRAM arena limit in bytes" },
+                        "no_host_network": { "type": "boolean", "description": "Disable host egress (--gpu-only); defaults to true" },
+                        "encrypted_enclave": { "type": "boolean", "description": "Enable HBM-only --cc-explicit enclave" },
+                        "device_id": { "type": "string" },
+                        "pci_address": { "type": "string" },
+                        "mig_slice_id": { "type": "string" }
+                    },
+                    "required": ["tenant_id"]
+                }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.exec".to_string(),
+            McpTool {
+                name: "sandbox.gpu.exec".to_string(),
+                description: "Execute a program or compiled CUDA .cubin kernel inside GCPU GPU confinement with explicit GPU-native controls."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": { "type": "string" },
+                        "sandbox_id": { "type": "string" },
+                        "program": { "type": "string" },
+                        "args": { "type": "array", "items": { "type": "string" } },
+                        "cubin_path": { "type": "string" },
+                        "cubin_entry": { "type": "string" },
+                        "cubin_arch": { "type": "string" },
+                        "vram_arena_bytes": { "type": "integer" },
+                        "timeout_ms": { "type": "integer" },
+                        "allow_host_network": { "type": "boolean" },
+                        "encrypted_enclave": { "type": "boolean" },
+                        "best_effort": { "type": "boolean" }
+                    },
+                    "required": ["tenant_id"]
+                }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.diff".to_string(),
+            McpTool {
+                name: "sandbox.gpu.diff".to_string(),
+                description: "Compute a host-git-free CoW VRAM VFS diff for a forked GCPU GPU sandbox."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": { "type": "string" },
+                        "sandbox_id": { "type": "string" },
+                        "base_sandbox_id": { "type": "string" },
+                        "include_patch": { "type": "boolean" }
+                    },
+                    "required": ["tenant_id", "sandbox_id"]
+                }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.enclave_seal".to_string(),
+            McpTool {
+                name: "sandbox.gpu.enclave_seal".to_string(),
+                description: "Seal payload into GCPU's --cc-explicit HBM-only enclave with optional IronCrypto ML-DSA-65 attestation."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": { "type": "string" },
+                        "sandbox_id": { "type": "string" },
+                        "plaintext_b64": { "type": "string" },
+                        "aad_b64": { "type": "string" }
+                    },
+                    "required": ["tenant_id", "plaintext_b64"]
+                }),
+                category: ToolCategory::Security,
+                required_capabilities: vec![AgentCapability::HostExec],
+                enabled: true,
+            },
+        );
+
+        tools.insert(
+            "sandbox.gpu.enclave_unseal".to_string(),
+            McpTool {
+                name: "sandbox.gpu.enclave_unseal".to_string(),
+                description: "Verify any attached ML-DSA-65 attestation and unseal a GCPU --cc-explicit enclave envelope."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": { "type": "string" },
+                        "sandbox_id": { "type": "string" },
+                        "key_id": { "type": "string" },
+                        "nonce": { "type": "string" },
+                        "ciphertext_b64": { "type": "string" },
+                        "tag_b64": { "type": "string" },
+                        "aad_b64": { "type": "string" },
+                        "pqc_attestation": { "type": "object" }
+                    },
+                    "required": ["tenant_id", "key_id", "nonce", "ciphertext_b64"]
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -2731,6 +2894,87 @@ impl McpServer {
         })
     }
 
+    /// Run a `sandbox.gpu.*` tool against an installed
+    /// [`GpuSandboxHost`](crate::gpu_sandbox_host::GpuSandboxHost).
+    async fn dispatch_to_gpu_sandbox_host(
+        &self,
+        tool_name: &str,
+        params: &JsonValue,
+    ) -> Option<Result<JsonValue, String>> {
+        if !tool_name.starts_with("sandbox.gpu.") {
+            return None;
+        }
+
+        let Some(host) = self.gpu_sandbox_host() else {
+            return Some(Err(
+                "no GPU sandbox host is installed, so there is nothing that could confine a GCPU workload. Install one with McpServer::set_gpu_sandbox_host; running unconfined is not the fallback"
+                    .to_string(),
+            ));
+        };
+
+        Some(match tool_name {
+            "sandbox.gpu.capabilities" => {
+                serde_json::to_value(host.capabilities().await).map_err(|e| e.to_string())
+            }
+            "sandbox.gpu.fork" => {
+                match serde_json::from_value::<crate::gpu_sandbox_host::GpuForkToolRequest>(
+                    params.clone(),
+                ) {
+                    Err(e) => Err(format!("invalid sandbox.gpu.fork request: {e}")),
+                    Ok(req) => host
+                        .fork(req)
+                        .await
+                        .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                }
+            }
+            "sandbox.gpu.exec" => {
+                match serde_json::from_value::<crate::gpu_sandbox_host::GpuExecToolRequest>(
+                    params.clone(),
+                ) {
+                    Err(e) => Err(format!("invalid sandbox.gpu.exec request: {e}")),
+                    Ok(req) => host
+                        .exec(req)
+                        .await
+                        .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                }
+            }
+            "sandbox.gpu.diff" => {
+                match serde_json::from_value::<crate::gpu_sandbox_host::GpuDiffToolRequest>(
+                    params.clone(),
+                ) {
+                    Err(e) => Err(format!("invalid sandbox.gpu.diff request: {e}")),
+                    Ok(req) => host
+                        .diff(req)
+                        .await
+                        .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                }
+            }
+            "sandbox.gpu.enclave_seal" => {
+                match serde_json::from_value::<crate::gpu_sandbox_host::GpuEnclaveSealToolRequest>(
+                    params.clone(),
+                ) {
+                    Err(e) => Err(format!("invalid sandbox.gpu.enclave_seal request: {e}")),
+                    Ok(req) => host
+                        .enclave_seal(req)
+                        .await
+                        .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                }
+            }
+            "sandbox.gpu.enclave_unseal" => {
+                match serde_json::from_value::<crate::gpu_sandbox_host::GpuEnclaveUnsealToolRequest>(
+                    params.clone(),
+                ) {
+                    Err(e) => Err(format!("invalid sandbox.gpu.enclave_unseal request: {e}")),
+                    Ok(req) => host
+                        .enclave_unseal(req)
+                        .await
+                        .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string())),
+                }
+            }
+            other => Err(format!("unknown GPU sandbox tool {other}")),
+        })
+    }
+
     /// Run a `context.*` tool against an installed
     /// [`ContextHost`](crate::context_host::ContextHost).
     ///
@@ -2970,6 +3214,9 @@ impl McpServer {
             return result;
         }
         if let Some(result) = self.dispatch_to_gpu_host(tool_name, params, session).await {
+            return result;
+        }
+        if let Some(result) = self.dispatch_to_gpu_sandbox_host(tool_name, params).await {
             return result;
         }
         if let Some(result) = self.dispatch_to_sandbox_host(tool_name, params).await {

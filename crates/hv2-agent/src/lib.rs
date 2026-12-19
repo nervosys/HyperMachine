@@ -50,6 +50,7 @@ pub mod context_host;
 pub mod events;
 pub mod governed;
 pub mod gpu_host;
+pub mod gpu_sandbox_host;
 pub mod guest_agent;
 pub mod image_host;
 pub mod learning;
@@ -96,6 +97,12 @@ pub use events::{
     EventReceiver, EventResult, EventSeverity, VmEvent,
 };
 pub use gpu_host::{GpuDescriptor, GpuHost, InMemoryGpuHost};
+pub use gpu_sandbox_host::{
+    GpuDiffToolRequest, GpuEnclaveSealToolRequest, GpuEnclaveSealToolResponse,
+    GpuEnclaveUnsealToolRequest, GpuEnclaveUnsealToolResponse, GpuExecToolRequest,
+    GpuExecToolResponse, GpuForkToolRequest, GpuForkToolResponse, GpuPqcAttestation,
+    GpuSandboxCapabilities, GpuSandboxHost, LocalGpuSandboxHost,
+};
 pub use guest_agent::{
     is_hook_shields_unavailable, is_syscall_shields_unavailable, is_unsupported_op, GuestAgent,
     GuestChannel, GuestExec, GuestOutput, VsockChannel, VsockStream, HOOK_SHIELDS_UNAVAILABLE,

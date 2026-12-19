@@ -224,3 +224,237 @@ fn no_network_is_enforced_or_refused_never_dropped_quietly() {
         other => panic!("exit {other:?}: {raw}"),
     }
 }
+
+fn exec_with_args(args: &[&str], stdin_payload: Option<&str>) -> (Option<i32>, Value, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hm"));
+    cmd.args(["sandbox", "exec"]);
+    cmd.args(args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if stdin_payload.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn().expect("start hm");
+    if let Some(payload) = stdin_payload {
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.as_bytes())
+            .expect("write stdin");
+    }
+    let output = child.wait_with_output().expect("wait for hm");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let response = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+    (
+        output.status.code(),
+        response,
+        format!("{stdout}{}", String::from_utf8_lossy(&output.stderr)),
+    )
+}
+
+#[test]
+fn process_backend_refuses_cubin_flag_as_invalid() {
+    let (code, response, raw) = exec_with_args(&["--cubin", "kernel.cubin"], None);
+    assert_eq!(code, Some(2), "{raw}");
+    assert_eq!(response["error"]["kind"], "invalid", "{raw}");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn gpu_backend_refuses_locally_on_windows_with_unsupported_and_exit_two() {
+    let tmp_cubin = std::env::temp_dir().join(format!("hm-cli-win-{}.cubin", std::process::id()));
+    std::fs::write(&tmp_cubin, b"\x7fELFstub").unwrap();
+    let cubin_str = tmp_cubin.to_string_lossy().into_owned();
+
+    let (code, response, raw) = exec_with_args(
+        &[
+            "--backend",
+            "gpu",
+            "--cubin",
+            &cubin_str,
+            "--cubin-arch",
+            "sm_80",
+            "--timeout-ms",
+            "1500",
+        ],
+        None,
+    );
+    let _ = std::fs::remove_file(&tmp_cubin);
+
+    assert_eq!(code, Some(2), "{raw}");
+    assert_eq!(response["backend"], "gpu", "{raw}");
+    assert_eq!(response["os"], "windows", "{raw}");
+    assert_eq!(response["error"]["kind"], "unsupported", "{raw}");
+    assert_eq!(response["deadlineMs"], 1500, "{raw}");
+    // Never claim Linux filesystem/process controls on GPU backend.
+    for row in response["controls"].as_array().into_iter().flatten() {
+        let name = row["control"].as_str().unwrap_or("");
+        assert!(!name.contains("filesystem"), "{raw}");
+        assert!(!name.contains("process"), "{raw}");
+    }
+}
+
+#[test]
+fn gpu_backend_execs_cubin_and_refuses_linux_controls_against_mock_gcpu() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        // 1) GET capabilities + 1) POST cubin + 1) GET capabilities for negative test
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("GET");
+            let path = parts.next().unwrap_or("/");
+            let mut content_len = 0usize;
+            loop {
+                let mut h = String::new();
+                reader.read_line(&mut h).unwrap();
+                if h == "\r\n" || h == "\n" || h.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body_bytes = vec![0u8; content_len];
+            if content_len > 0 {
+                reader.read_exact(&mut body_bytes).unwrap();
+            }
+            let body = String::from_utf8_lossy(&body_bytes);
+            let resp_json = match (method, path) {
+                ("GET", "/v1/sandbox/capabilities") => json!({
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "isWsl2": false,
+                    "cudaDriverAvailable": true,
+                    "cudaVersion": "12.8",
+                    "mpsAvailable": true,
+                    "ccExplicitAvailable": true,
+                    "trustDomainIsolated": true,
+                    "device": {
+                        "deviceId": "gpu-0",
+                        "model": "NVIDIA H100 80GB HBM3",
+                        "arch": "sm_80",
+                        "cudaVersion": "12.8",
+                        "vramTotalMib": 81920,
+                        "sandboxVramFreeMib": 81000,
+                        "mpsAvailable": true
+                    }
+                })
+                .to_string(),
+                ("POST", "/v1/sandbox/cubin") => {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    json!({
+                        "sandboxId": "sbx-cubin-cli",
+                        "exitCode": 0,
+                        "stdout": format!(
+                            "ok:{}:{}:{}",
+                            parsed["arch"].as_str().unwrap_or(""),
+                            parsed["entry"].as_str().unwrap_or(""),
+                            parsed["tenantId"].as_str().unwrap_or("")
+                        ),
+                        "stderr": "",
+                        "elapsedMs": 3,
+                        "deadlineMs": parsed["deadlineMs"],
+                        "device": {
+                            "deviceId": "gpu-0",
+                            "model": "NVIDIA H100 80GB HBM3",
+                            "arch": "sm_80",
+                            "mpsAvailable": true
+                        }
+                    })
+                    .to_string()
+                }
+                _ => json!({"error": "unexpected"}).to_string(),
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_json.len(),
+                resp_json
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let endpoint = format!("http://{addr}");
+    let tmp_cubin = std::env::temp_dir().join(format!("hm-cli-ok-{}.cubin", std::process::id()));
+    std::fs::write(&tmp_cubin, b"\x7fELFcubin-sm80").unwrap();
+    let cubin_str = tmp_cubin.to_string_lossy().into_owned();
+
+    let (code, response, raw) = exec_with_args(
+        &[
+            "--backend",
+            "gpu",
+            "--gcpu-endpoint",
+            &endpoint,
+            "--gcpu-token",
+            "tok",
+            "--cubin",
+            &cubin_str,
+            "--cubin-arch",
+            "sm_80",
+            "--cubin-entry",
+            "tile_matmul",
+            "--cubin-grid",
+            "8,1,1",
+            "--cubin-block",
+            "128,1,1",
+            "--timeout-ms",
+            "2000",
+            "--tenant-id",
+            "abinitio-conformance",
+            "--enclave",
+        ],
+        None,
+    );
+    let _ = std::fs::remove_file(&tmp_cubin);
+
+    assert_eq!(code, Some(0), "{raw}");
+    assert_eq!(response["backend"], "gpu", "{raw}");
+    assert_eq!(response["exitCode"], 0, "{raw}");
+    assert_eq!(response["deadlineMs"], 2000, "{raw}");
+    assert_eq!(response["device"]["arch"], "sm_80", "{raw}");
+    assert_eq!(
+        response["stdout"], "ok:sm_80:tile_matmul:abinitio-conformance",
+        "{raw}"
+    );
+    assert_eq!(response["unenforced"], json!([]), "{raw}");
+
+    // Asking for Linux process isolation on --backend gpu MUST fail closed with exit 2.
+    let linux_controls_req = json!({
+        "version": 1,
+        "command": ["python3"],
+        "isolateProcesses": true,
+        "network": { "egress": "deny" }
+    })
+    .to_string();
+    let (bad_code, bad_resp, bad_raw) = exec_with_args(
+        &[
+            "--backend",
+            "gpu",
+            "--gcpu-endpoint",
+            &endpoint,
+            "--gcpu-token",
+            "tok",
+        ],
+        Some(&linux_controls_req),
+    );
+    assert_eq!(bad_code, Some(2), "{bad_raw}");
+    assert_eq!(bad_resp["error"]["kind"], "unsupported", "{bad_raw}");
+
+    server.join().unwrap();
+}

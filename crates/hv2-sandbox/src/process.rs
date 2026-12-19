@@ -277,22 +277,36 @@ pub(crate) fn trappable_syscalls() -> Vec<&'static str> {
 
 /// Probe what this host enforces.
 fn probe() -> Controls {
-    #[cfg(target_os = "linux")]
-    {
-        linux::probe()
+    let controls = {
+        #[cfg(target_os = "linux")]
+        {
+            linux::probe()
+        }
+        #[cfg(windows)]
+        {
+            windows::probe()
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            unix_fallback::probe()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Controls::none()
+        }
+    };
+    without_gpu_controls(controls)
+}
+
+/// ProcessSandbox confines host CPU processes, never CUDA MPS VRAM arenas; mark
+/// every GPU-native control unavailable with an actionable reason.
+fn without_gpu_controls(mut controls: Controls) -> Controls {
+    const REASON: &str =
+        "ProcessSandbox confines host CPU processes, not GPU CUDA arenas; use GpuSandbox (--backend gpu)";
+    for control in Control::GPU_ALL {
+        controls = controls.without(control, REASON);
     }
-    #[cfg(windows)]
-    {
-        windows::probe()
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        unix_fallback::probe()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Controls::none()
-    }
+    controls
 }
 
 /// Run `command` under `spec` on this platform.
