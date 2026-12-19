@@ -331,8 +331,10 @@ pub struct GpuSandboxPlacementRequest {
 impl GpuSandboxPlacementRequest {
     /// Create a GCPU sandbox placement request for a specific tenant.
     pub fn new(tenant_id: impl Into<String>) -> Self {
-        let mut req = GpuRequirements::default();
-        req.min_compute_capability = hv2_gpu::gcpu::MIN_GCPU_COMPUTE_CAPABILITY;
+        let req = GpuRequirements {
+            min_compute_capability: hv2_gpu::gcpu::MIN_GCPU_COMPUTE_CAPABILITY,
+            ..GpuRequirements::default()
+        };
         Self {
             tenant_id: tenant_id.into(),
             requirements: req,
