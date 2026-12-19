@@ -1177,21 +1177,21 @@ impl McpServer {
             "sandbox.gpu.fork".to_string(),
             McpTool {
                 name: "sandbox.gpu.fork".to_string(),
-                description: "O(1) Copy-on-Write GPU VRAM workspace fork via GCPU, bound to an authenticated tenant trust domain (1 non-MIG GPU context = 1 tenant)."
+                description: "O(1) Copy-on-Write GPU VRAM workspace fork via GCPU, bound to the calling session's agent as its tenant (1 non-MIG GPU context = 1 tenant). Confinement is GCPU's: HyperMachine only forwards the request, and a remote GCPU worker trusts whoever holds its bearer token."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "tenant_id": { "type": "string", "description": "Tenant principal owning this GPU trust domain" },
+                        "tenant_id": { "type": "string", "description": "Optional; the tenant is always this session's agent id, and naming any other is refused" },
                         "base_sandbox_id": { "type": "string", "description": "Optional parent sandbox id to fork from" },
                         "vram_arena_bytes": { "type": "integer", "description": "VRAM arena limit in bytes" },
                         "no_host_network": { "type": "boolean", "description": "Disable host egress (--gpu-only); defaults to true" },
                         "encrypted_enclave": { "type": "boolean", "description": "Enable HBM-only --cc-explicit enclave" },
-                        "device_id": { "type": "string" },
-                        "pci_address": { "type": "string" },
-                        "mig_slice_id": { "type": "string" }
+                        "device_id": { "type": "string", "description": "Pin the fork to this GPU (as `sandbox.gpu.capabilities` names it); another tenant holding a non-MIG GPU is refused" },
+                        "pci_address": { "type": "string", "description": "Pin the fork to the GPU at this PCI address" },
+                        "mig_slice_id": { "type": "string", "description": "Pin the fork to this MIG slice; distinct slices of one GPU may hold distinct tenants" }
                     },
-                    "required": ["tenant_id"]
+                    "required": []
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -1208,20 +1208,20 @@ impl McpServer {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "tenant_id": { "type": "string" },
-                        "sandbox_id": { "type": "string" },
-                        "program": { "type": "string" },
-                        "args": { "type": "array", "items": { "type": "string" } },
-                        "cubin_path": { "type": "string" },
-                        "cubin_entry": { "type": "string" },
-                        "cubin_arch": { "type": "string" },
-                        "vram_arena_bytes": { "type": "integer" },
-                        "timeout_ms": { "type": "integer" },
-                        "allow_host_network": { "type": "boolean" },
-                        "encrypted_enclave": { "type": "boolean" },
-                        "best_effort": { "type": "boolean" }
+                        "tenant_id": { "type": "string", "description": "Optional; the tenant is always this session's agent id, and naming any other is refused" },
+                        "sandbox_id": { "type": "string", "description": "The forked GPU sandbox to act on, as `sandbox.gpu.fork` returned it; it must belong to this session's tenant" },
+                        "program": { "type": "string", "description": "Program to run inside GPU confinement; required unless `cubin_path` is given" },
+                        "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments to `program`" },
+                        "cubin_path": { "type": "string", "description": "Path, on the GCPU host, of a compiled CUDA .cubin kernel to launch instead of a program" },
+                        "cubin_entry": { "type": "string", "description": "Kernel entry point in the .cubin" },
+                        "cubin_arch": { "type": "string", "description": "GPU architecture the .cubin was built for, e.g. `sm_90`" },
+                        "vram_arena_bytes": { "type": "integer", "description": "VRAM arena ceiling in bytes (GpuVramArena)" },
+                        "timeout_ms": { "type": "integer", "description": "GPU wall-clock deadline in milliseconds (GpuWallClockDeadline)" },
+                        "allow_host_network": { "type": "boolean", "description": "Let the workload reach the host network; by default it may not (GpuNoHostNetwork)" },
+                        "encrypted_enclave": { "type": "boolean", "description": "Require GCPU's HBM-only --cc-explicit enclave (GpuEncryptedEnclave)" },
+                        "best_effort": { "type": "boolean", "description": "Run with the GPU controls this host has and report the rest, instead of refusing; Windows and WSL2 refuse regardless" }
                     },
-                    "required": ["tenant_id"]
+                    "required": []
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -1239,12 +1239,12 @@ impl McpServer {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "tenant_id": { "type": "string" },
-                        "sandbox_id": { "type": "string" },
-                        "base_sandbox_id": { "type": "string" },
-                        "include_patch": { "type": "boolean" }
+                        "tenant_id": { "type": "string", "description": "Optional; the tenant is always this session's agent id, and naming any other is refused" },
+                        "sandbox_id": { "type": "string", "description": "The forked GPU sandbox to act on, as `sandbox.gpu.fork` returned it; it must belong to this session's tenant" },
+                        "base_sandbox_id": { "type": "string", "description": "The sandbox to compare against; when absent GCPU chooses the base" },
+                        "include_patch": { "type": "boolean", "description": "Ask GCPU for a patch as well as the changed names (default true)" }
                     },
-                    "required": ["tenant_id", "sandbox_id"]
+                    "required": ["sandbox_id"]
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -1261,12 +1261,12 @@ impl McpServer {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "tenant_id": { "type": "string" },
-                        "sandbox_id": { "type": "string" },
-                        "plaintext_b64": { "type": "string" },
-                        "aad_b64": { "type": "string" }
+                        "tenant_id": { "type": "string", "description": "Optional; the tenant is always this session's agent id, and naming any other is refused" },
+                        "sandbox_id": { "type": "string", "description": "The forked GPU sandbox to act on, as `sandbox.gpu.fork` returned it; it must belong to this session's tenant" },
+                        "plaintext_b64": { "type": "string", "description": "Base64 of the bytes to seal" },
+                        "aad_b64": { "type": "string", "description": "Base64 of additional authenticated data bound to the envelope" }
                     },
-                    "required": ["tenant_id", "plaintext_b64"]
+                    "required": ["plaintext_b64"]
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -1283,16 +1283,16 @@ impl McpServer {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "tenant_id": { "type": "string" },
-                        "sandbox_id": { "type": "string" },
-                        "key_id": { "type": "string" },
-                        "nonce": { "type": "string" },
-                        "ciphertext_b64": { "type": "string" },
-                        "tag_b64": { "type": "string" },
-                        "aad_b64": { "type": "string" },
-                        "pqc_attestation": { "type": "object" }
+                        "tenant_id": { "type": "string", "description": "Optional; the tenant is always this session's agent id, and naming any other is refused" },
+                        "sandbox_id": { "type": "string", "description": "The forked GPU sandbox to act on, as `sandbox.gpu.fork` returned it; it must belong to this session's tenant" },
+                        "key_id": { "type": "string", "description": "`keyId` from the sealed envelope" },
+                        "nonce": { "type": "string", "description": "`nonce` from the sealed envelope" },
+                        "ciphertext_b64": { "type": "string", "description": "`ciphertextB64` from the sealed envelope" },
+                        "tag_b64": { "type": "string", "description": "`tagB64` from the sealed envelope" },
+                        "aad_b64": { "type": "string", "description": "Base64 of additional authenticated data bound to the envelope" },
+                        "pqc_attestation": { "type": "object", "description": "`pqcAttestation` from the sealed envelope; verified against this host's key, and without it the envelope is unsealed unchecked" }
                     },
-                    "required": ["tenant_id", "key_id", "nonce", "ciphertext_b64"]
+                    "required": ["key_id", "nonce", "ciphertext_b64"]
                 }),
                 category: ToolCategory::Security,
                 required_capabilities: vec![AgentCapability::HostExec],
@@ -2901,10 +2901,35 @@ impl McpServer {
         &self,
         tool_name: &str,
         params: &JsonValue,
+        session: &AgentSession,
     ) -> Option<Result<JsonValue, String>> {
         if !tool_name.starts_with("sandbox.gpu.") {
             return None;
         }
+        // The tenant is the session's own agent, never what the arguments
+        // say: a trust domain is only as good as the name it is bound to, and
+        // one session naming another tenant would run in its sandbox, unseal
+        // its enclave or release its lease.
+        let mut params = params.clone();
+        if tool_name != "sandbox.gpu.capabilities" {
+            let own = session.agent_id.trim();
+            match params.get("tenant_id") {
+                None | Some(JsonValue::Null) => {}
+                Some(JsonValue::String(named)) if named.trim() == own => {}
+                Some(other) => {
+                    return Some(Err(format!(
+                        "tenant_id {other} is not this session's tenant ({own:?}): a session acts for its own agent only"
+                    )));
+                }
+            }
+            match params.as_object_mut() {
+                Some(fields) => {
+                    fields.insert("tenant_id".to_string(), JsonValue::String(own.to_string()));
+                }
+                None => return Some(Err(format!("{tool_name} takes an object of arguments"))),
+            }
+        }
+        let params = &params;
 
         let Some(host) = self.gpu_sandbox_host() else {
             return Some(Err(
@@ -3217,7 +3242,10 @@ impl McpServer {
         if let Some(result) = self.dispatch_to_gpu_host(tool_name, params, session).await {
             return result;
         }
-        if let Some(result) = self.dispatch_to_gpu_sandbox_host(tool_name, params).await {
+        if let Some(result) = self
+            .dispatch_to_gpu_sandbox_host(tool_name, params, session)
+            .await
+        {
             return result;
         }
         if let Some(result) = self.dispatch_to_sandbox_host(tool_name, params).await {

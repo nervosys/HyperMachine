@@ -434,12 +434,21 @@ impl PqcAttestor {
         let pk_bytes = base64::engine::general_purpose::STANDARD
             .decode(&att.public_key_b64)
             .map_err(|e| format!("invalid attestation public key base64: {e}"))?;
+        // Verify against this host's key, never the one the envelope carries:
+        // anyone can sign a transcript with a key of their own and attach it.
+        if pk_bytes != self.secret_key.public.data {
+            return Err(
+                "enclave PQC attestation was not signed by this host's attestation key \
+                 (forged, or sealed by another process: the key lives as long as the host)"
+                    .to_string(),
+            );
+        }
         let sig_bytes = base64::engine::general_purpose::STANDARD
             .decode(&att.signature_b64)
             .map_err(|e| format!("invalid attestation signature base64: {e}"))?;
 
         let pk = MlDsaPublicKey {
-            data: pk_bytes,
+            data: self.secret_key.public.data.clone(),
             parameter_set: MlDsaParameterSet::MlDsa65,
         };
         let sig = MlDsaSignature {
@@ -883,5 +892,62 @@ impl GpuSandboxHost for LocalGpuSandboxHost {
             unsealed,
             pqc_verified,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sealed() -> GcpuEnclaveSealResult {
+        GcpuEnclaveSealResult {
+            key_id: "k1".to_string(),
+            nonce: "n1".to_string(),
+            ciphertext_b64: "Y2lwaGVy".to_string(),
+            tag_b64: Some("dGFn".to_string()),
+            algorithm: default_alg_for_tests(),
+            hbm_zero_host_plaintext: true,
+        }
+    }
+
+    fn default_alg_for_tests() -> String {
+        "X25519+HKDF-SHA256+ChaCha20-Poly1305".to_string()
+    }
+
+    fn verify(by: &PqcAttestor, att: &GpuPqcAttestation) -> Result<(), String> {
+        let s = sealed();
+        by.verify_unseal_transcript(
+            "tenant-a",
+            Some("sbx-1"),
+            &s.key_id,
+            &s.nonce,
+            &s.ciphertext_b64,
+            s.tag_b64.as_deref(),
+            att,
+        )
+    }
+
+    #[test]
+    fn an_attestation_signed_with_another_key_is_refused() {
+        let host = PqcAttestor::new().expect("host attestor");
+        let forger = PqcAttestor::new().expect("forger attestor");
+
+        let genuine = host
+            .sign_seal_transcript("tenant-a", Some("sbx-1"), &sealed())
+            .unwrap();
+        verify(&host, &genuine).expect("the host's own attestation verifies");
+
+        // A self-consistent forgery: signed and keyed by someone else.
+        let forged = forger
+            .sign_seal_transcript("tenant-a", Some("sbx-1"), &sealed())
+            .unwrap();
+        let err = verify(&host, &forged).expect_err("a forged key must not verify");
+        assert!(err.contains("not signed by this host"), "got: {err}");
+
+        // The host's key with a signature it did not make.
+        let mut spliced = forged.clone();
+        spliced.public_key_b64 = genuine.public_key_b64.clone();
+        let err = verify(&host, &spliced).expect_err("a spliced signature must not verify");
+        assert!(err.contains("verification failed"), "got: {err}");
     }
 }

@@ -1669,6 +1669,44 @@ impl HyperMachineOntology {
                     .to_string(),
                 reference: "docs/VARSTORE.md#snapshots".to_string(),
             },
+            Guardrail {
+                id: "gpu-sandbox-confinement-is-gcpus-and-unverified".to_string(),
+                severity: GuardrailSeverity::Warning,
+                title: "GPU sandboxes are confined by an external GCPU server, never verified \
+                    here, and its tenant bookkeeping is lost on restart"
+                    .to_string(),
+                description: "The `sandbox.gpu.*` tools and `hm sandbox exec --backend gpu` \
+                    forward a workload to a GCPU sandbox server outside this repository; the \
+                    VRAM arena, GPU deadline, no-host-network, HBM enclave and \
+                    one-tenant-per-GPU controls are what that server reports, and nothing here \
+                    enforces them. They are tested only against a mock server, with no GPU. A \
+                    remote GCPU worker is reached over HTTPS and trusts any holder of its bearer \
+                    token. A session acts as the tenant named by its own agent id, but which \
+                    GPU each tenant holds is kept in the serving process's memory, so after a \
+                    restart a GPU still in use is not known to be. Enclave attestations are \
+                    signed with a key generated at start-up: an envelope sealed before a restart \
+                    no longer verifies, and one with no attestation is unsealed unchecked."
+                    .to_string(),
+                applies_to: strings(&[
+                    "sandbox.gpu.capabilities",
+                    "sandbox.gpu.fork",
+                    "sandbox.gpu.exec",
+                    "sandbox.gpu.diff",
+                    "sandbox.gpu.enclave_seal",
+                    "sandbox.gpu.enclave_unseal",
+                ]),
+                condition: "A GPU sandbox host is installed (the tools fail closed without one) \
+                    and a GCPU server is reachable; on Windows, WSL2, non-x86-64 hosts or \
+                    without CUDA MPS every GPU control is reported unsupported and refused."
+                    .to_string(),
+                mitigation: "Treat the GCPU server as part of the trusted base and verify it \
+                    on the GPU host before relying on any GPU control. Give its bearer token \
+                    through `GCPU_AUTH_TOKEN`, not `--gcpu-token`, and keep it from agents. \
+                    Drain GPU sandboxes before restarting the host that serves the tools, and \
+                    require an attestation on every unseal that matters."
+                    .to_string(),
+                reference: "docs/SANDBOXES.md#a-gpu-backend-gcpu".to_string(),
+            },
         ]
     }
 }

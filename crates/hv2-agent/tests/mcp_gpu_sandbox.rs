@@ -19,8 +19,13 @@ use hv2_sandbox::{GcpuTransportConfig, GpuSandbox};
 use serde_json::{json, Value};
 
 fn session(server: &McpServer) -> Arc<AgentSession> {
+    tenant_session(server, "tenant-a")
+}
+
+/// A session acts for its own agent, so a tenant is a session.
+fn tenant_session(server: &McpServer, agent: &str) -> Arc<AgentSession> {
     server
-        .create_session("gpu-agent", AgentCapabilities::full())
+        .create_session(agent, AgentCapabilities::full())
         .unwrap()
 }
 
@@ -295,7 +300,8 @@ async fn mock_cow_fork_exec_diff_enclave_pqc_and_multi_tenant_refusal() {
     let (host, _handle) = mock_linux_gcpu_host();
     let server = McpServer::new();
     server.set_gpu_sandbox_host(Arc::clone(&host) as Arc<dyn GpuSandboxHost>);
-    let session = session(&server);
+    let session = tenant_session(&server, "tenant-alpha");
+    let beta = tenant_session(&server, "tenant-beta");
 
     let caps = call(&server, &session, "sandbox.gpu.capabilities", json!({}))
         .await
@@ -322,7 +328,7 @@ async fn mock_cow_fork_exec_diff_enclave_pqc_and_multi_tenant_refusal() {
     // 2. Tenant Beta attempting to co-locate on the same non-MIG physical GPU MUST be refused.
     let collision = call(
         &server,
-        &session,
+        &beta,
         "sandbox.gpu.fork",
         json!({
             "tenant_id": "tenant-beta",
@@ -421,4 +427,40 @@ async fn mock_cow_fork_exec_diff_enclave_pqc_and_multi_tenant_refusal() {
     .await
     .expect_err("tampered PQC attestation must be rejected");
     assert!(tampered_err.contains("mismatch"), "got: {tampered_err}");
+}
+
+#[tokio::test]
+async fn a_session_cannot_name_another_tenant() {
+    let (host, _handle) = mock_linux_gcpu_host();
+    let server = McpServer::new();
+    server.set_gpu_sandbox_host(host);
+    let beta = tenant_session(&server, "tenant-beta");
+
+    for (tool, params) in [
+        ("sandbox.gpu.fork", json!({ "tenant_id": "tenant-alpha" })),
+        (
+            "sandbox.gpu.exec",
+            json!({ "tenant_id": "tenant-alpha", "sandbox_id": "sbx-gpu-cow-1", "program": "x" }),
+        ),
+        (
+            "sandbox.gpu.diff",
+            json!({ "tenant_id": "tenant-alpha", "sandbox_id": "sbx-gpu-cow-1" }),
+        ),
+        (
+            "sandbox.gpu.enclave_unseal",
+            json!({ "tenant_id": "tenant-alpha", "key_id": "k", "nonce": "n", "ciphertext_b64": "" }),
+        ),
+        ("sandbox.gpu.fork", json!({ "tenant_id": 7 })),
+    ] {
+        let err = call(&server, &beta, tool, params)
+            .await
+            .expect_err("a session must not act for another tenant");
+        assert!(err.contains("not this session's tenant"), "{tool}: {err}");
+    }
+
+    // Leaving it out binds the session's own tenant.
+    let forked = call(&server, &beta, "sandbox.gpu.fork", json!({}))
+        .await
+        .expect("fork as the session's own tenant");
+    assert!(forked["sandboxId"].is_string(), "got: {forked}");
 }

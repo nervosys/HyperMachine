@@ -876,6 +876,45 @@ every sandbox mounting it together, and count apparent sizes: a sparse file
 counts what it claims. They are not per user and do not stop a guest from
 filling its own disks or its sandbox's memory, which have their own limits.
 
+## A GPU backend: GCPU
+
+`hv2_sandbox::GpuSandbox` (`hm sandbox exec --backend gpu`, and the
+`sandbox.gpu.*` MCP tools) does not confine anything itself. It fronts an
+external GCPU sandbox server (`gcpu_sandbox_serve.py` / `libsbx_sandbox_gpu.so`),
+which is not part of this repository, and the five GPU controls (VRAM arena,
+GPU wall-clock deadline, no host network, `--cc-explicit` HBM enclave, one
+tenant per non-MIG GPU) are what that server reports it enforces. The process
+backends never report them.
+
+Where it runs: Linux on x86-64 with the NVIDIA driver and CUDA MPS, and a GCPU
+server reachable through one of three transports:
+
+- a Unix socket (`unix://PATH`, or `GCPU_SANDBOX_SOCKET`);
+- plaintext HTTP to a loopback address only (`http://127.0.0.1:PORT`);
+- HTTPS to a remote worker (`https://...`), which requires a bearer token
+  (`--gcpu-token`, or `GCPU_AUTH_TOKEN`; the variable keeps the token out of the
+  process list). The worker trusts whoever holds that token.
+
+On Windows the probe is passive (it never opens a GPU) and reports every GPU
+control unsupported; WSL2, non-x86-64 hosts and a host without MPS or a GCPU
+server do the same, and a request needing a control the host lacks is refused,
+as with every backend.
+
+What is checked here, and what is not: the client, its HTTP parsing, the
+tenant rule and the MCP tools are tested against a mock GCPU server on
+loopback (`crates/hv2-agent/tests/mcp_gpu_sandbox.rs`), with no GPU. Nothing has
+run against a real GCPU server or a CUDA device, so none of the GPU controls'
+enforcement has been verified by this repository.
+
+Tenants: an MCP session acts as the tenant named by its own agent id; a
+`tenant_id` argument naming anyone else is refused. The "one tenant per non-MIG
+GPU" bookkeeping is held in the serving process's memory and starts empty after
+a restart, so a GPU in use when the process restarts is not known to be in use.
+Enclave seals may carry an ML-DSA-65 attestation signed with a key generated
+when the host starts: unsealing checks it against that key, so an envelope sealed
+before a restart no longer verifies, and an envelope without an attestation is
+unsealed unchecked.
+
 ## What this does not replace
 
 `hv2-agent`'s `Sandbox` still bounds Rhai scripts in-process, and that is a

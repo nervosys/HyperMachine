@@ -8991,6 +8991,7 @@ mod tests {
             "wasm-backend-is-software-isolation",
             "varstore-erase-and-import-are-operator-only",
             "varstore-is-never-restored-from-snapshots",
+            "gpu-sandbox-confinement-is-gcpus-and-unverified",
         ];
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for id in ids {

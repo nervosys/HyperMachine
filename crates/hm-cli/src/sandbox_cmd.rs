@@ -463,7 +463,9 @@ pub struct ExecArgs {
     #[arg(long = "gcpu-endpoint", value_name = "URL")]
     pub gcpu_endpoint: Option<String>,
 
-    /// Bearer token for authenticated remote/loopback GCPU worker.
+    /// Bearer token for an authenticated remote/loopback GCPU worker.
+    /// Prefer the `GCPU_AUTH_TOKEN` environment variable, read when this is
+    /// absent: a command line is visible to every user on the host.
     #[arg(long = "gcpu-token", value_name = "TOKEN")]
     pub gcpu_token: Option<String>,
 
@@ -729,7 +731,11 @@ async fn exec_gpu(args: ExecArgs) -> Result<(serde_json::Value, i32)> {
     };
 
     let endpoint = args.gcpu_endpoint.clone();
-    let token = args.gcpu_token.clone();
+    let token = args
+        .gcpu_token
+        .clone()
+        .or_else(|| std::env::var("GCPU_AUTH_TOKEN").ok())
+        .filter(|t| !t.is_empty());
     let fallback_deadline = spec
         .gpu
         .as_ref()

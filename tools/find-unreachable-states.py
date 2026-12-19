@@ -138,6 +138,10 @@ ACCEPTED = {
         'hm sandbox run --report none: clap builds it from the command line '
         '(ValueEnum), which this script cannot see.'
     ),
+    ('ExecBackend', 'Gpu'): (
+        'hm sandbox exec --backend gpu: clap builds it from the command line '
+        '(ValueEnum), which this script cannot see.'
+    ),
     ('WHV_RUN_VP_EXIT_REASON', 'WHvRunVpExitReasonMemoryAccess'): (
         'FFI: WHvRunVirtualProcessor writes the exit reason into the exit '
         'context, so Rust never constructs it. The guard compares the context '
