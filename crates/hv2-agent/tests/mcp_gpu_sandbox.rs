@@ -284,7 +284,10 @@ async fn windows_local_gpu_host_refuses_with_sandbox_error_unsupported() {
     )
     .await
     .expect_err("Windows must refuse even with best_effort");
-    assert!(exec_err.contains("this host cannot enforce"), "got: {exec_err}");
+    assert!(
+        exec_err.contains("this host cannot enforce"),
+        "got: {exec_err}"
+    );
 }
 
 #[tokio::test]

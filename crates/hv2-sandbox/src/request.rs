@@ -421,7 +421,11 @@ impl GpuRequest {
         parse_request_version(text)?;
         let invalid = |e: serde_json::Error| SandboxError::InvalidSpec(format!("request: {e}"));
         let request: Self = serde_json::from_str(text).map_err(invalid)?;
-        let has_cubin = request.gpu.as_ref().and_then(|g| g.cubin.as_ref()).is_some();
+        let has_cubin = request
+            .gpu
+            .as_ref()
+            .and_then(|g| g.cubin.as_ref())
+            .is_some();
         if !has_cubin && request.command.first().is_none_or(|p| p.trim().is_empty()) {
             return Err(SandboxError::InvalidSpec(
                 "request has no command or gpu.cubin to run".to_string(),

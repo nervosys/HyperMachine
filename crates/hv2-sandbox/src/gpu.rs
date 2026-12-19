@@ -134,9 +134,8 @@ fn split_host_port(host_port: &str, default_port: u16) -> Result<(String, u16), 
             )));
         };
         let port = if let Some(p) = rest.strip_prefix(':') {
-            p.parse::<u16>().map_err(|_| {
-                SandboxError::InvalidSpec(format!("invalid port in {host_port:?}"))
-            })?
+            p.parse::<u16>()
+                .map_err(|_| SandboxError::InvalidSpec(format!("invalid port in {host_port:?}")))?
         } else if rest.is_empty() {
             default_port
         } else {
@@ -696,6 +695,19 @@ impl GcpuClient {
 
     /// Destroy a GCPU CoW sandbox (`DELETE /v1/sandbox/{id}`).
     pub fn destroy(&self, sandbox_id: &str, tenant_id: Option<&str>) -> Result<(), SandboxError> {
+        // Part of the path: an id that could add a segment (`/`, `..`) or
+        // end the request line would reach another sandbox.
+        if sandbox_id.is_empty()
+            || sandbox_id == "."
+            || sandbox_id == ".."
+            || !sandbox_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(SandboxError::InvalidSpec(format!(
+                "GCPU sandbox id {sandbox_id:?}: letters, digits, `-`, `_` and `.` only"
+            )));
+        }
         let path = format!("/v1/sandbox/{sandbox_id}");
         let _: serde_json::Value = self.request_json("DELETE", &path, None, tenant_id)?;
         Ok(())
@@ -722,6 +734,22 @@ impl GcpuClient {
                 ..
             } => (format!("{host}:{port}"), Some(bearer_token.as_str())),
         };
+
+        // Each goes into the request's head: a CR or LF in one would end its
+        // line and let it add headers (a second `X-Tenant-Id`, say) or a
+        // request of its own.
+        for (what, value) in [
+            ("path", Some(path)),
+            ("bearer token", bearer),
+            ("tenant id", tenant_id),
+            ("host", Some(host_header.as_str())),
+        ] {
+            if value.is_some_and(|v| v.bytes().any(|b| b.is_ascii_control())) {
+                return Err(SandboxError::InvalidSpec(format!(
+                    "GCPU request {what} holds a control character"
+                )));
+            }
+        }
 
         let payload = body.unwrap_or(&[]);
         let mut req_bytes = Vec::with_capacity(256 + payload.len());
@@ -757,9 +785,7 @@ impl GcpuClient {
         }
 
         serde_json::from_slice(&resp_body).map_err(|e| {
-            SandboxError::Runtime(format!(
-                "invalid JSON from GCPU worker ({status}): {e}"
-            ))
+            SandboxError::Runtime(format!("invalid JSON from GCPU worker ({status}): {e}"))
         })
     }
 
@@ -800,10 +826,7 @@ impl GcpuClient {
                 send_and_read(&mut stream, req_bytes)
             }
             GcpuTransportConfig::RemoteHttps {
-                host,
-                port,
-                ca_pem,
-                ..
+                host, port, ca_pem, ..
             } => {
                 let addrs: Vec<SocketAddr> = (host.as_str(), *port)
                     .to_socket_addrs()
@@ -814,9 +837,12 @@ impl GcpuClient {
                 let addr = addrs.first().copied().ok_or_else(|| {
                     SandboxError::Runtime(format!("no addresses resolved for {host}:{port}"))
                 })?;
-                let tcp = TcpStream::connect_timeout(&addr, DEFAULT_CONNECT_TIMEOUT).map_err(|e| {
-                    SandboxError::Runtime(format!("connecting to GCPU worker at {host}:{port}: {e}"))
-                })?;
+                let tcp =
+                    TcpStream::connect_timeout(&addr, DEFAULT_CONNECT_TIMEOUT).map_err(|e| {
+                        SandboxError::Runtime(format!(
+                            "connecting to GCPU worker at {host}:{port}: {e}"
+                        ))
+                    })?;
                 let _ = tcp.set_read_timeout(Some(DEFAULT_IO_TIMEOUT));
                 let _ = tcp.set_write_timeout(Some(DEFAULT_CONNECT_TIMEOUT));
 
@@ -840,8 +866,10 @@ impl GcpuClient {
                 .map_err(|e| SandboxError::Runtime(format!("TLS config: {e}")))?
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-                let server_name = rustls::pki_types::ServerName::try_from(host.clone())
-                    .map_err(|e| SandboxError::InvalidSpec(format!("TLS server name {host:?}: {e}")))?;
+                let server_name =
+                    rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| {
+                        SandboxError::InvalidSpec(format!("TLS server name {host:?}: {e}"))
+                    })?;
                 let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
                     .map_err(|e| SandboxError::Runtime(format!("TLS handshake init: {e}")))?;
                 let mut tls = rustls::StreamOwned::new(conn, tcp);
@@ -851,7 +879,10 @@ impl GcpuClient {
     }
 }
 
-fn send_and_read(stream: &mut (impl Read + Write), req_bytes: &[u8]) -> Result<Vec<u8>, SandboxError> {
+fn send_and_read(
+    stream: &mut (impl Read + Write),
+    req_bytes: &[u8],
+) -> Result<Vec<u8>, SandboxError> {
     stream
         .write_all(req_bytes)
         .map_err(|e| SandboxError::Runtime(format!("writing GCPU request: {e}")))?;
@@ -874,9 +905,7 @@ fn send_and_read(stream: &mut (impl Read + Write), req_bytes: &[u8]) -> Result<V
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                return Err(SandboxError::Runtime(format!(
-                    "reading GCPU response: {e}"
-                )));
+                return Err(SandboxError::Runtime(format!("reading GCPU response: {e}")));
             }
         }
     }
@@ -899,26 +928,49 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), SandboxError> {
         .nth(1)
         .and_then(|code| code.parse().ok())
         .ok_or_else(|| {
-            SandboxError::Runtime(format!("invalid HTTP status line from GCPU: {status_line:?}"))
+            SandboxError::Runtime(format!(
+                "invalid HTTP status line from GCPU: {status_line:?}"
+            ))
         })?;
 
-    let is_chunked = lines.any(|line| {
+    let mut is_chunked = false;
+    let mut content_length = None;
+    for line in lines {
         let lower = line.to_ascii_lowercase();
-        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
-    });
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            is_chunked = true;
+        } else if let Some(value) = lower.strip_prefix("content-length:") {
+            content_length = Some(value.trim().parse::<usize>().map_err(|_| {
+                SandboxError::Runtime(format!("invalid Content-Length from GCPU: {line:?}"))
+            })?);
+        }
+    }
 
     let body = &raw[header_end + 4..];
     if !is_chunked {
-        return Ok((status, body.to_vec()));
+        // The connection is closed after one response, so a body shorter
+        // than it said was cut off: refused rather than read as whole.
+        return match content_length {
+            Some(len) if body.len() < len => Err(SandboxError::Runtime(format!(
+                "truncated HTTP body from GCPU ({} of {len} bytes)",
+                body.len()
+            ))),
+            Some(len) => Ok((status, body[..len].to_vec())),
+            None => Ok((status, body.to_vec())),
+        };
     }
     decode_chunked_body(body).map(|b| (status, b))
 }
 
+/// A chunked body, whole: one that ends before its zero-length last chunk
+/// is refused as truncated, never returned as if it were complete.
 fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, SandboxError> {
     let mut out = Vec::new();
     loop {
         let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
+            return Err(SandboxError::Runtime(
+                "truncated chunked HTTP body from GCPU (no last chunk)".into(),
+            ));
         };
         let size_line = std::str::from_utf8(&data[..pos])
             .map_err(|e| SandboxError::Runtime(format!("malformed chunked response: {e}")))?;
@@ -963,11 +1015,9 @@ fn map_gcpu_http_error(status: u16, body: &[u8]) -> SandboxError {
                     .map(str::to_string),
             )
         } else {
-            let msg = parsed.message.or_else(|| {
-                parsed
-                    .error
-                    .and_then(|v| v.as_str().map(str::to_string))
-            });
+            let msg = parsed
+                .message
+                .or_else(|| parsed.error.and_then(|v| v.as_str().map(str::to_string)));
             (parsed.kind, msg)
         };
         let message = msg.unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
@@ -1068,9 +1118,11 @@ impl GpuSandbox {
                 controls: vec![self.probe.refusal_summary()],
             });
         }
-        self.client.as_ref().ok_or_else(|| SandboxError::Unsupported {
-            controls: vec![self.probe.refusal_summary()],
-        })
+        self.client
+            .as_ref()
+            .ok_or_else(|| SandboxError::Unsupported {
+                controls: vec![self.probe.refusal_summary()],
+            })
     }
 
     /// Telemetry from the most recent [`Sandbox::run`] / [`Sandbox::run_with`].
@@ -1173,7 +1225,9 @@ impl Sandbox for GpuSandbox {
             .as_ref()
             .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
         {
-            return Err(SandboxError::Runtime("cancelled before execution".to_string()));
+            return Err(SandboxError::Runtime(
+                "cancelled before execution".to_string(),
+            ));
         }
 
         let exec_result = if let Some(cubin) = eff_gpu.and_then(|g| g.cubin.as_ref()) {
@@ -1230,9 +1284,7 @@ impl Sandbox for GpuSandbox {
             Some("deadline" | "gpu_wall_clock_deadline" | "GPU wall-clock deadline") => {
                 Some(Control::GpuWallClockDeadline)
             }
-            Some("vram_arena" | "gpu_vram_arena" | "GPU VRAM arena") => {
-                Some(Control::GpuVramArena)
-            }
+            Some("vram_arena" | "gpu_vram_arena" | "GPU VRAM arena") => Some(Control::GpuVramArena),
             _ => None,
         };
 
@@ -1411,43 +1463,48 @@ fn probe_local_host() -> (GpuHostProbe, Option<GcpuTransportConfig>) {
             .as_deref()
             .and_then(|ep| GcpuTransportConfig::from_endpoint_str(ep, token).ok());
 
-        let (gcpu_runtime_available, cc_explicit_available, trust_domain_isolated, trust_conflict, device) =
-            if let Some(ref t) = transport {
-                match GcpuClient::new(t.clone()).and_then(|c| c.capabilities()) {
-                    Ok(caps) => (
-                        true,
-                        caps.cc_explicit_available,
-                        caps.trust_domain_isolated,
-                        caps.trust_domain_conflict,
-                        caps.device,
-                    ),
-                    Err(e) => {
-                        let mut probe = GpuHostProbe {
-                            os,
-                            arch,
-                            is_wsl2: false,
-                            cuda_driver_available,
-                            cuda_version,
-                            mps_available,
-                            gcpu_runtime_available: false,
-                            cc_explicit_available: false,
-                            trust_domain_isolated: false,
-                            trust_domain_conflict: None,
-                            device: None,
-                            remote_verified: false,
-                            failure_reason: Some(format!(
-                                "GCPU standalone server configured but unreachable: {e}"
-                            )),
-                        };
-                        if !cuda_driver_available || !mps_available {
-                            probe.failure_reason = Some(probe.refusal_summary());
-                        }
-                        return (probe, None);
+        let (
+            gcpu_runtime_available,
+            cc_explicit_available,
+            trust_domain_isolated,
+            trust_conflict,
+            device,
+        ) = if let Some(ref t) = transport {
+            match GcpuClient::new(t.clone()).and_then(|c| c.capabilities()) {
+                Ok(caps) => (
+                    true,
+                    caps.cc_explicit_available,
+                    caps.trust_domain_isolated,
+                    caps.trust_domain_conflict,
+                    caps.device,
+                ),
+                Err(e) => {
+                    let mut probe = GpuHostProbe {
+                        os,
+                        arch,
+                        is_wsl2: false,
+                        cuda_driver_available,
+                        cuda_version,
+                        mps_available,
+                        gcpu_runtime_available: false,
+                        cc_explicit_available: false,
+                        trust_domain_isolated: false,
+                        trust_domain_conflict: None,
+                        device: None,
+                        remote_verified: false,
+                        failure_reason: Some(format!(
+                            "GCPU standalone server configured but unreachable: {e}"
+                        )),
+                    };
+                    if !cuda_driver_available || !mps_available {
+                        probe.failure_reason = Some(probe.refusal_summary());
                     }
+                    return (probe, None);
                 }
-            } else {
-                (false, false, false, None, None)
-            };
+            }
+        } else {
+            (false, false, false, None, None)
+        };
 
         let mut probe = GpuHostProbe {
             os,
@@ -1495,8 +1552,8 @@ fn read_linux_cuda_version() -> Option<String> {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn detect_linux_mps() -> bool {
-    let pipe_dir = std::env::var("CUDA_MPS_PIPE_DIRECTORY")
-        .unwrap_or_else(|_| "/tmp/nvidia-mps".to_string());
+    let pipe_dir =
+        std::env::var("CUDA_MPS_PIPE_DIRECTORY").unwrap_or_else(|_| "/tmp/nvidia-mps".to_string());
     let control = PathBuf::from(pipe_dir).join("control");
     control.exists()
 }
@@ -1614,6 +1671,56 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
+    /// A client for a port nothing listens on: a request it refuses before
+    /// connecting says so; one it sends fails to connect.
+    fn unconnected_client() -> GcpuClient {
+        GcpuClient::new(GcpuTransportConfig::LoopbackHttp {
+            addr: "127.0.0.1:9".parse().unwrap(),
+            bearer_token: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_line_break_in_a_tenant_or_sandbox_id_never_reaches_the_request() {
+        let client = unconnected_client();
+        for tenant in ["a\r\nX-Tenant-Id: b", "a\nb", "a\0b"] {
+            let err = client.destroy("sbx-1", Some(tenant)).unwrap_err();
+            assert!(
+                matches!(err, SandboxError::InvalidSpec(ref m) if m.contains("tenant id")),
+                "{tenant:?}: {err}"
+            );
+        }
+        for id in ["", ".", "..", "a/b", "../x", "a b", "a\r\nb", "a?x=1"] {
+            let err = client.destroy(id, Some("t")).unwrap_err();
+            assert!(
+                matches!(err, SandboxError::InvalidSpec(ref m) if m.contains("sandbox id")),
+                "{id:?}: {err}"
+            );
+        }
+        // A good id gets as far as connecting.
+        let err = client.destroy("sbx-1.a_b", Some("t")).unwrap_err();
+        assert!(matches!(err, SandboxError::Runtime(_)), "{err}");
+    }
+
+    #[test]
+    fn a_body_cut_short_is_refused_not_read_as_whole() {
+        // Chunked, with no last chunk.
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n";
+        assert!(parse_http_response(raw).is_err());
+        // The same, finished.
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        assert_eq!(parse_http_response(raw).unwrap(), (200, b"{}".to_vec()));
+        // Shorter than its Content-Length.
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{\"a\":";
+        assert!(parse_http_response(raw).is_err());
+        // Exactly it, and anything after it ignored.
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}junk";
+        assert_eq!(parse_http_response(raw).unwrap(), (200, b"{}".to_vec()));
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n{}";
+        assert!(parse_http_response(raw).is_err());
+    }
+
     fn linux_capable_probe() -> GpuHostProbe {
         GpuHostProbe {
             os: "linux".to_string(),
@@ -1674,9 +1781,7 @@ mod tests {
                         if let Some(v) = lower.strip_prefix("content-length:") {
                             content_len = v.trim().parse().unwrap_or(0);
                         } else if lower.starts_with("x-tenant-id:") {
-                            tenant_id = line
-                                .split_once(':')
-                                .map(|(_, v)| v.trim().to_string());
+                            tenant_id = line.split_once(':').map(|(_, v)| v.trim().to_string());
                         }
                     }
 
@@ -1798,7 +1903,10 @@ mod tests {
             .expect_err("Linux namespace controls must be refused by GpuSandbox");
         let msg = err.to_string();
         assert!(matches!(err, SandboxError::Unsupported { .. }));
-        assert!(msg.contains("filesystem isolation") && msg.contains("process isolation"), "{msg}");
+        assert!(
+            msg.contains("filesystem isolation") && msg.contains("process isolation"),
+            "{msg}"
+        );
     }
 
     #[test]

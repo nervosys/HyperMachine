@@ -260,6 +260,7 @@ pub fn spec_of(args: &RunArgs) -> Result<SandboxSpec> {
         run_as: None,
         id_range: None,
         cgroup_watch: None,
+        gpu: None,
     })
 }
 
@@ -672,8 +673,7 @@ fn build_gpu_exec_inputs(
             apply_cubin_cli_overrides(launch, args, cli_grid, cli_block);
         } else {
             return Err(SandboxError::InvalidSpec(
-                "--cubin-* launch options require --cubin or gpu.cubin in the request"
-                    .to_string(),
+                "--cubin-* launch options require --cubin or gpu.cubin in the request".to_string(),
             ));
         }
     }
@@ -720,7 +720,10 @@ async fn exec_gpu(args: ExecArgs) -> Result<(serde_json::Value, i32)> {
             resp["backend"] = json!("gpu");
             resp["os"] = json!(std::env::consts::OS);
             resp["device"] = serde_json::Value::Null;
-            resp["deadlineMs"] = args.timeout_ms.map(|ms| json!(ms)).unwrap_or(serde_json::Value::Null);
+            resp["deadlineMs"] = args
+                .timeout_ms
+                .map(|ms| json!(ms))
+                .unwrap_or(serde_json::Value::Null);
             return Ok((resp, code));
         }
     };
@@ -815,8 +818,7 @@ pub async fn exec(args: ExecArgs) -> Result<i32> {
         return Ok(code);
     }
 
-    let text = read_request_source(args.request.as_deref(), false)?
-        .unwrap_or_default();
+    let text = read_request_source(args.request.as_deref(), false)?.unwrap_or_default();
     let (response, code) = match hv2_sandbox::request::Request::from_json(&text) {
         Err(refused) => response_of(None, Err(refused)),
         Ok(request) => {

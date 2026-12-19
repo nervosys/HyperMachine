@@ -444,7 +444,7 @@ impl Scheduler {
             }
         }
 
-        let mut committed = Vec::with_capacity(gpu_placement.gpu_ids.len());
+        let mut committed: Vec<String> = Vec::with_capacity(gpu_placement.gpu_ids.len());
         for gpu_id in &gpu_placement.gpu_ids {
             if let Err(err) = topology.bind_gpu_trust_domain(gpu_id, tenant, reserve_vram_mib) {
                 for prev in &committed {
@@ -723,6 +723,7 @@ impl Scheduler {
 mod tests {
     use super::*;
     use crate::pool::VmSlotState;
+    use crate::topology::GpuDevice;
 
     fn test_vms() -> Vec<VmEntry> {
         vec![
@@ -978,7 +979,7 @@ mod tests {
         let matching = WorkloadDescriptor::new("wl-alpha", "sess-a")
             .tenant("tenant-alpha")
             .gcpu_sandbox(true);
-        let mut topology_free = Scheduler::new(SchedulerConfig::default());
+        let topology_free = Scheduler::new(SchedulerConfig::default());
         topology_free.submit(matching).unwrap();
         let ok = topology_free.schedule_next(&vms).unwrap().unwrap();
         assert_eq!(ok.vm_id, "vm-gpu-locked");

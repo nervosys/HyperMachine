@@ -468,8 +468,7 @@ impl CapacityManager {
             .entry(device.id.clone())
             .and_modify(|entry| {
                 entry.leases += 1;
-                entry.reserved_vram_mib =
-                    entry.reserved_vram_mib.saturating_add(reserve_vram_mib);
+                entry.reserved_vram_mib = entry.reserved_vram_mib.saturating_add(reserve_vram_mib);
             })
             .or_insert_with(|| GpuTrustLease {
                 binding: candidate,
@@ -540,22 +539,23 @@ impl CapacityManager {
             .mps(require_mps);
         sandbox_req.requirements = base_req;
 
-        let placement = topology
-            .find_gpu_sandbox_placement(&sandbox_req)
-            .map_err(|err| match err {
-                TopologyError::TrustDomainConflict {
-                    device_id,
-                    existing_tenant,
-                    requested_tenant,
-                } => CapacityError::TrustDomainConflict {
-                    device_id,
-                    existing_tenant,
-                    requested_tenant,
-                },
-                other => CapacityError::InvalidConfig(format!(
-                    "class '{class_name}' has no valid GCPU GPU placement: {other}"
-                )),
-            })?;
+        let placement =
+            topology
+                .find_gpu_sandbox_placement(&sandbox_req)
+                .map_err(|err| match err {
+                    TopologyError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    } => CapacityError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    },
+                    other => CapacityError::InvalidConfig(format!(
+                        "class '{class_name}' has no valid GCPU GPU placement: {other}"
+                    )),
+                })?;
 
         let mut committed: Vec<String> = Vec::with_capacity(placement.gpu_ids.len());
         for gpu_id in &placement.gpu_ids {
@@ -1147,10 +1147,12 @@ mod tests {
         assert_eq!(fork.gpu_ids, vec!["gpu-0"]);
 
         // Releasing both leases unlocks the GPU for tenant-beta.
-        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096).unwrap();
+        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
         topo.release_gpu_trust_domain("gpu-0", "tenant-alpha", 4096)
             .unwrap();
-        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096).unwrap();
+        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
         topo.release_gpu_trust_domain("gpu-0", "tenant-alpha", 4096)
             .unwrap();
 

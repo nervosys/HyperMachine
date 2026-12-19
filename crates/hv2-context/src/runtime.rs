@@ -355,11 +355,7 @@ impl GpuSandboxRuntime {
 
     /// Execute a compiled PTX/`nvidia-tile` `.cubin` kernel launch directly
     /// under this runtime's [`SandboxSpec`] (or `best_effort` relaxation).
-    pub fn exec_cubin(
-        &self,
-        cubin: GpuCubinLaunch,
-        best_effort: bool,
-    ) -> Result<RuntimeOutput> {
+    pub fn exec_cubin(&self, cubin: GpuCubinLaunch, best_effort: bool) -> Result<RuntimeOutput> {
         let mut spec = if best_effort {
             self.spec.clone().best_effort()
         } else {

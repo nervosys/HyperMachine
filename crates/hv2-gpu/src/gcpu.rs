@@ -87,9 +87,11 @@ impl GpuSandboxFabricInfo {
     pub fn ensure_local_gcpu_ready(&self) -> Result<()> {
         let host = detect_local_gpu_sandbox_support();
         if !host.supported {
-            return Err(GpuError::Unsupported(host.unsupported_reason.unwrap_or_else(
-                || "GCPU GPU sandbox requires Linux x86-64 with CUDA MPS".to_string(),
-            )));
+            return Err(GpuError::Unsupported(
+                host.unsupported_reason.unwrap_or_else(|| {
+                    "GCPU GPU sandbox requires Linux x86-64 with CUDA MPS".to_string()
+                }),
+            ));
         }
         if !self.mps_available {
             return Err(GpuError::Unsupported(format!(
@@ -130,7 +132,12 @@ pub fn detect_local_gpu_sandbox_support() -> GpuHostSupportReport {
     let unsupported_reason = if probe.is_executable() {
         None
     } else {
-        Some(probe.failure_reason.unwrap_or_else(|| probe.refusal_summary()))
+        Some(
+            probe
+                .failure_reason
+                .clone()
+                .unwrap_or_else(|| probe.refusal_summary()),
+        )
     };
 
     GpuHostSupportReport {
@@ -172,12 +179,8 @@ mod tests {
             None,
             "tenant-alpha",
         )];
-        let second_context_same_pci = GpuTrustDomainBinding::new(
-            "gpu-0-ctx-2",
-            "0000:86:00.0",
-            None,
-            "tenant-beta",
-        );
+        let second_context_same_pci =
+            GpuTrustDomainBinding::new("gpu-0-ctx-2", "0000:86:00.0", None, "tenant-beta");
 
         let err = validate_gpu_tenant_binding(&existing, &second_context_same_pci).unwrap_err();
         assert!(matches!(err, GpuError::TrustDomainConflict(_)));

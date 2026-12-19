@@ -1233,8 +1233,9 @@ impl McpServer {
             "sandbox.gpu.diff".to_string(),
             McpTool {
                 name: "sandbox.gpu.diff".to_string(),
-                description: "Compute a host-git-free CoW VRAM VFS diff for a forked GCPU GPU sandbox."
-                    .to_string(),
+                description:
+                    "Compute a host-git-free CoW VRAM VFS diff for a forked GCPU GPU sandbox."
+                        .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
