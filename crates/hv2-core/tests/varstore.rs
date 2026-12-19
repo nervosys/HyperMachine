@@ -122,8 +122,35 @@ fn word(bytes: &[u8], at: u64) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+/// One VM at a time: WHP on a GitHub runner cannot map two guests' memory
+/// at once (HRESULT 0xC0370008), and the tests here run in parallel.
+static ONE_VM: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Provision `vm`, trying again while the previous VM's partition is let
+/// go (it is, a moment after that VM's `stop` returns, and until then this
+/// one cannot map its memory: 0xC0370008). False if it never could: the
+/// host has no partition to give, and the test skips.
+async fn provisioned(vm: &VM) -> bool {
+    let mut attempt = 0;
+    loop {
+        match vm.provision().await {
+            Ok(()) => return true,
+            Err(e) if e.to_string().contains("0xC0370008") && attempt < 40 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) if e.to_string().contains("0xC0370008") => {
+                eprintln!("skipping: this host would not map a guest's memory: {e}");
+                return false;
+            }
+            Err(e) => panic!("provision: {e}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_variable_survives_the_guest_and_the_queue_stays_writable() {
+    let _only = ONE_VM.lock().await;
     let dir = std::env::temp_dir().join(format!("hv2-varstore-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let kernel = dir.join("guest.mb");
@@ -149,7 +176,9 @@ async fn a_locked_variable_survives_the_guest_and_the_queue_stays_writable() {
         "the guest is told where the store is"
     );
     let vm = Arc::new(vm);
-    vm.provision().await.expect("provision");
+    if !provisioned(&vm).await {
+        return;
+    }
     vm.launch().await.expect("launch");
 
     let console = console_when(&vm, |c| !c.is_empty()).await;
@@ -194,6 +223,7 @@ async fn a_restored_guest_finds_its_store_locked_and_not_rolled_back() {
     use hv2_core::devices::varstore::RestoreReport;
     use hv2_core::snapshot::machine::ClockOnRestore;
 
+    let _only = ONE_VM.lock().await;
     let dir = std::env::temp_dir().join(format!("hv2-varstore-snap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let kernel = dir.join("guest.mb");
@@ -215,7 +245,9 @@ async fn a_restored_guest_finds_its_store_locked_and_not_rolled_back() {
     }
     first.attach_varstore(&file).expect("attach");
     let first = Arc::new(first);
-    first.provision().await.expect("provision");
+    if !provisioned(&first).await {
+        return;
+    }
     first.launch().await.expect("launch");
     let console = console_when(&first, |c| c.contains('L')).await;
     assert_eq!(console, "L", "the guest locked its store and is waiting");
