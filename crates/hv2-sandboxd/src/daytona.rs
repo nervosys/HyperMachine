@@ -1339,6 +1339,18 @@ fn start_command(
     script: String,
     timeout: Duration,
 ) {
+    let hist_n = crate::history::begin(
+        sandbox,
+        crate::history::Begun {
+            source: "daytona",
+            cmd: command.to_string(),
+            cwd: cwd.as_deref(),
+            user: None,
+            tag: session.as_deref(),
+            pid: None,
+            pty: false,
+        },
+    );
     let (tx, rx) = watch::channel(false);
     remember(
         sandbox,
@@ -1361,6 +1373,16 @@ fn start_command(
     tokio::spawn(async move {
         let _active = active;
         let ran = run(&vm, &facts, script, timeout).await;
+        match &ran {
+            Ok(ran) => {
+                crate::history::printed(&sandbox, hist_n, &ran.stdout, &ran.stderr, (0, 0));
+                let timed_out = ran
+                    .timed_out
+                    .then_some("it ran past its timeout and was killed");
+                crate::history::ended(&sandbox, hist_n, Some(ran.exit_code), None, timed_out);
+            }
+            Err(e) => crate::history::ended(&sandbox, hist_n, None, None, Some(&e.message)),
+        }
         {
             let mut records = RECORDS.lock();
             if let Some(r) = records.by_key.get_mut(&(sandbox.clone(), id.clone())) {
@@ -1781,7 +1803,32 @@ async fn toolbox_v0_call(state: &AppState, id: &str, call: Call) -> Result<Respo
             let env = env_of(body.get("envs"));
             let timeout = command_timeout(body.get("timeout").and_then(Value::as_u64));
             let script = dt::oneoff_script(command, cwd, &env, true);
-            let ran = run(&vm, &facts, script, timeout).await?;
+            let hist_n = crate::history::begin(
+                id,
+                crate::history::Begun {
+                    source: "daytona",
+                    cmd: command.to_string(),
+                    cwd,
+                    user: None,
+                    tag: None,
+                    pid: None,
+                    pty: false,
+                },
+            );
+            let ran = match run(&vm, &facts, script, timeout).await {
+                Ok(ran) => {
+                    crate::history::printed(id, hist_n, &ran.stdout, &ran.stderr, (0, 0));
+                    let timed_out = ran
+                        .timed_out
+                        .then_some("it ran past its timeout and was killed");
+                    crate::history::ended(id, hist_n, Some(ran.exit_code), None, timed_out);
+                    ran
+                }
+                Err(e) => {
+                    crate::history::ended(id, hist_n, None, None, Some(&e.message));
+                    return Err(e);
+                }
+            };
             drop(active);
             Ok(ok(
                 json!({ "exitCode": ran.exit_code, "result": ran.stdout }),

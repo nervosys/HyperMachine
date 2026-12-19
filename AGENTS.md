@@ -11,9 +11,9 @@ Task-focused playbooks live under `.agents/skills/` (Agent Skills format):
 
 ## Workspace Architecture
 
-`Cargo.toml` defines **29 workspace members** and **4 excluded packages**:
+`Cargo.toml` defines **30 workspace members** and **4 excluded packages**:
 
-- **Sandbox & Cluster stack:** `hv2-sandboxd` (`hv2-sandboxd` daemon), `hv2-cluster` (`hv2-control-plane`, `hv2-native-gateway`), `hv2-guest-agent` (`hv2-guest-agentd`), `hv2-sandbox`, `hv2-quotafs`, `hv2-dockerfile`, `hv2-shield`, `hv2-shield-bpf`, `hv2-tls`, `hv2-urltrace`.
+- **Sandbox & Cluster stack:** `hv2-sandboxd` (`hv2-sandboxd` daemon), `hv2-cluster` (`hv2-control-plane`, `hv2-native-gateway`), `hv2-guest-agent` (`hv2-guest-agentd`), `hv2-sandbox`, `hv2-quotafs`, `hv2-dockerfile`, `hv2-replay` (`hv2-replay` episode record/replay/compare CLI), `hv2-shield`, `hv2-shield-bpf`, `hv2-tls`, `hv2-urltrace`.
 - **Core Type-2 hypervisor & runtime:** `hv2-core`, `hv2-cpu`, `hv2-gpu`, `hv2-net`, `hv2-agent`, `hv2-agent-proto`, `hv2-api`, `hv2-runtime`, `hv2-jobs`, `hv2-context`, `hv2-swarm`, `hv2-infer`, `hypermachine` (re-export facade).
 - **Frontends:** `hm-cli` (`hm`), `hv2-cli` (`hv2`), `hm-gui` (`hypermachine-gui`), `hm-tui` (`hm-tui`).
 - **Type-1 bare-metal:** `hv1-core` (`hv1-kernel`, x86_64 only), `hv1-arm` (ARM64 EL2).
@@ -29,6 +29,7 @@ Key design and parity references:
 - [docs/DAYTONA.md](docs/DAYTONA.md) — Daytona 0.x and 2.x SDK parity, contexts, builds, and limitations.
 - [docs/ADMISSION_QUEUE.md](docs/ADMISSION_QUEUE.md) — Shared Redis FIFO admission queue, core reservations, and rollout/rollback.
 - [deploy/slurm/README.md](deploy/slurm/README.md) — Slurm pilot deployment and shared digest-keyed image cache.
+- [replay/README.md](replay/README.md) — Episode record, replay without a model, comparison gates, and scale runbook.
 - [docs/OPEN_DAYTONA_PARITY.md](docs/OPEN_DAYTONA_PARITY.md) — Feature matrix and gap tracker.
 - [docs/ontology-operations.json](docs/ontology-operations.json) & [.well-known/ironstack.json](.well-known/ironstack.json) — Machine-readable API and capability manifests.
 

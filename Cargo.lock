@@ -3120,6 +3120,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv2-replay"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "form_urlencoded",
+ "parking_lot",
+ "rand 0.10.3",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "hv2-runtime"
 version = "1.2.0"
 dependencies = [

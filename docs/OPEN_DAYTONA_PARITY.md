@@ -86,7 +86,7 @@ Linux.
 | Multi-node placement | least load, image locality preferred, 503 moves on | least loaded among nodes that have the template; 503 moves on; in a cluster mixing microVM and wasm nodes, a multi-vCPU create goes to a microVM node and a paused sandbox resumes only on its own kind | `crates/hv2-cluster/src/scheduler.rs`, `control.rs` |
 | Admission queue | FIFO across the pool at 0.8 core per sandbox, queue ids, retry-in-place | `--admission-wait` shares FIFO tickets and atomic per-node slot + core reservations across Redis-backed replicas, fast-rejects impossible requests (`400`/`404`/`422`), forwards `x-hm-queue-ticket` across E2B and Daytona 0.x/2.x, recovers from replica `SIGKILL` and node loss, and exports queue depth, oldest wait, reserved cores and expiry metrics. The memory store keeps a local queue. | [Admission](ADMISSION_QUEUE.md), [two-replica test](../tools/check-shared-admission.sh), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
 | HPC scheduler (Slurm) | pilot jobs, a shared registry, autoscaling, relay over SSH | Pilot launch, discovery, placement withdrawal and a hardened digest-keyed shared unpacked-image cache (completion markers, cross-process locks, stale recovery). Verified on a live two-node Slurm `24.11.5` cluster (two isolated netns/UTS compute nodes on WSL2 + local shared ext4 cache, Jobs `23`–`27`): two-node `sbatch`, cross-node cache reuse (`6.43 s` cold -> `0.017 s` hit), mixed E2B + Daytona 0.x/2.x two-replica FIFO placement, drain-under-load + replacement, `scontrol reconfigure`, `scontrol requeue`, wall-clock `--signal=B:TERM@20` expiry and `SIGKILL` Redis TTL recovery; physical multi-host NFS/Lustre validation remains site-specific. | [Slurm pilots](../deploy/slurm/README.md), [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md), [recovery & pilot-drain test](../tools/check-shared-admission-recovery.sh) |
-| Record and replay of episodes | `replay/`: record, replay with no model, compare | command history only, no replay or compare | `crates/hv2-sandboxd/src/history.rs` |
+| Record and replay of episodes | `replay/`: record, replay with no model, compare | `hv2-replay` (`crates/hv2-replay`, `replay/`): transparent HTTP recording proxy + live sandbox history exporter (`from-sandbox`, covering E2B, envd, and Daytona 0.x/2.x), deterministic corpus generator, high-concurrency async replay without an LLM across Daytona 0.x/2.x and E2B (with `x-hm-queue-ticket` retries and `/metrics` scraping), and Markdown/JSON comparison with regression gates | `crates/hv2-replay`, [replay/README.md](../replay/README.md), `crates/hv2-sandboxd/src/history.rs` |
 | Agent-native repository | `AGENTS.md`, `CLAUDE.md`, skills for deploy and connect | `AGENTS.md`, `CLAUDE.md`, Agent Skills under `.agents/skills/` (`deploy-hypermachine-node`, `connect-agent-harness`, verified in CI by `tools/test-agent-skills.py`), MCP stdio/HTTP servers (`hm sandbox vm mcp` / `mcp-http`), and `/agentic/ontology` | [AGENTS.md](../AGENTS.md), [CLAUDE.md](../CLAUDE.md), [deploy-hypermachine-node](../.agents/skills/deploy-hypermachine-node/SKILL.md), [connect-agent-harness](../.agents/skills/connect-agent-harness/SKILL.md), `crates/hm-cli/src/sandbox_vm_mcp.rs`, `/agentic/ontology` |
 | TLS on the API | no: one gateway over plain HTTP | yes, mTLS between nodes, TLS on the API, FIPS option | `crates/hv2-tls` |
 | Policy over running sandboxes | no | signed shields: syscalls, network, BPF LSM hooks | `SHIELDS.md` |
@@ -105,8 +105,18 @@ here: create one at a time 18.89 ms median cold and 0.65 ms from the warm pool
 ([report](benchmarks/2026-10-08/warm-pool-kvm/README.md)); 100 cold creates at
 once P50 4.3 to 5.1 s with 16 boot slots
 ([report](benchmarks/2026-10-03/current-admission-sixteen/README.md)); all on
-nested KVM under WSL2 on one workstation. There is no kept figure for command
-round trip under hundreds of live sandboxes, and none at 1,536.
+nested KVM under WSL2 on one workstation. On rootless `--backend process`
+(2 nodes + Redis 8.0.2 + 2 control planes on one 24-thread WSL2 workstation,
+minimal busybox rootfs, `--process-disk-fuse off`), `hv2-replay` measured
+**119** simultaneously live sandboxes (`128/128` ok, `create_to_ready` p50
+`6.82 s`, `command_rtt` p50 `17.20 ms` / p95 `306.01 ms`), **204**
+simultaneously live sandboxes (`256/256` ok, `create_to_ready` p50 `9.70 s`,
+`command_rtt` p50 `13.82 ms` / p95 `229.67 ms`), and **1,536/1,536** recorded
+episodes (`6,144` commands) through shared Redis FIFO admission (`command_rtt`
+p50 `7.88 ms` / p95 `23.67 ms`, `0` errors, `0` exit-code mismatches, `0`
+leaked cores; [report](benchmarks/2026-12-18/episode-replay-scale/README.md)).
+There is still no kept multi-node bare-metal 48–96 core HPC measurement with
+1,536 simultaneously live sandboxes.
 
 ## Where open-daytona is ahead
 
@@ -231,9 +241,23 @@ Ranked by what an RL team choosing between the two would hit first:
    and mixed E2B + Daytona 0.x/2.x load across two live Slurm `24.11.5`
    compute nodes and two control-plane replicas (Jobs `23`–`25`,
    [completion plan](OPEN_DAYTONA_COMPLETION_PLAN.md)).
-5. **Measured at their scale.** Command round trip and create-to-ready with
-   1,536 sandboxes, from recorded episodes; and the record, replay and compare
-   tool that makes such a run repeatable.
+5. **Measured at their scale.** *Tooling closed; single-workstation WSL2
+   measurements recorded; bare-metal multi-node HPC scale remains
+   site-specific:* `crates/hv2-replay` (`hv2-replay` + [replay/](../replay/README.md))
+   provides transparent HTTP episode recording (`record proxy`), live sandbox
+   history export (`record from-sandbox` across E2B and Daytona 0.x/2.x),
+   deterministic corpus generation, high-concurrency async replay with no LLM
+   (with `x-hm-queue-ticket` FIFO retries and Prometheus `/metrics` scraping),
+   and Markdown/JSON run comparison with CI regression gates. Verified live on
+   a single 24-thread WSL2 workstation running two rootless `--backend process`
+   nodes, Redis 8.0.2, and two control planes: **204** simultaneously live
+   sandboxes (`256/256` ok, `command_rtt` p50 `13.82 ms`, `create_to_ready`
+   p50 `9.70 s`) and **1,536/1,536** queued FIFO episodes (`6,144` commands,
+   `command_rtt` p50 `7.88 ms`, `0` errors, `0` exit-code mismatches, `0`
+   leaked cores; [report](benchmarks/2026-12-18/episode-replay-scale/README.md)).
+   Bare-metal 48–96 core multi-node HPC Slurm benchmarking at 1,536
+   simultaneously live sandboxes remains site-specific hardware validation
+   ([scaling runbook](../replay/README.md#5-scaling-to-1536-concurrent-sandboxes-on-4896-core-hpc-slurm-nodes)).
 6. **An agent-native repository.** *Closed:* [AGENTS.md](../AGENTS.md)
    (canonical AI coding agent guide with workspace map, build/test commands,
    pre-PR policy/ontology gates, and engineering invariants),
