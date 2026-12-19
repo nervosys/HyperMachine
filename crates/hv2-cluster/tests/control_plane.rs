@@ -153,7 +153,7 @@ async fn private_guest_urls_authenticate_before_open_and_strip_credentials_over_
     ])
     .unwrap();
     hv2_tls::install_default();
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = hv2_tls::server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert.cert.der().clone()],
@@ -1104,7 +1104,7 @@ async fn custom_domain_https_reaches_the_node_with_guest_routing_and_host_intact
     );
     let cert = rcgen::generate_simple_self_signed(vec!["app.example.com".into()]).unwrap();
     hv2_tls::install_default();
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = hv2_tls::server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert.cert.der().clone()],

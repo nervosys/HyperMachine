@@ -12,14 +12,17 @@ categories.workspace = true
 description = "The one place HyperMachine chooses its TLS crypto provider: ring, or AWS-LC's FIPS module"
 
 [features]
-default = []
+# `http_client`, a reqwest builder on the same provider. Off for crates that
+# only need `provider` and would rather not build an HTTP client for it.
+default = ["http-client"]
+http-client = ["dep:reqwest"]
 # Build every TLS endpoint and HTTP client on AWS-LC's FIPS 140-3 validated
 # module (through aws-lc-rs). Needs CMake, Go and a C compiler at build time.
 fips = ["rustls/aws_lc_rs", "rustls/fips"]
 
 [dependencies]
 rustls = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 webpki-roots = "1"
 
 [lints]

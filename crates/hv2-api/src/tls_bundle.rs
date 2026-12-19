@@ -89,7 +89,7 @@ impl TlsBundle {
     #[must_use]
     pub fn server_config(self: &Arc<Self>) -> rustls::ServerConfig {
         hv2_tls::install_default();
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = hv2_tls::server_config_builder()
             .with_no_client_auth()
             .with_cert_resolver(self.clone());
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -402,7 +402,7 @@ mod tests {
         roots.add(second_der.clone()).unwrap();
         roots.add(other_der.clone()).unwrap();
         let client = tokio_rustls::TlsConnector::from(Arc::new(
-            rustls::ClientConfig::builder()
+            hv2_tls::client_config_builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         ));

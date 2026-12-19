@@ -41,7 +41,7 @@ pub fn build_rustls_config(tls: &TlsConfig) -> crate::Result<Arc<rustls::ServerC
     let key = load_key(Path::new(&tls.key_path))?;
 
     hv2_tls::install_default();
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = hv2_tls::server_config_builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| crate::ApiError::Transport(format!("TLS config error: {}", e)))?;

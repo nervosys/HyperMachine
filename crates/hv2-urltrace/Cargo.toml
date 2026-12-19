@@ -13,6 +13,7 @@ description = "Fetches one hop of an untrusted URL inside a throwaway guest and 
 
 [dependencies]
 base64 = "0.22"
+hv2-tls = { path = "../hv2-tls", version = "1.2.0", default-features = false }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

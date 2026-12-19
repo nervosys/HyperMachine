@@ -3219,6 +3219,7 @@ name = "hv2-sandbox"
 version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
+ "hv2-tls",
  "libc",
  "rustls",
  "serde",
@@ -3323,6 +3324,7 @@ name = "hv2-urltrace"
 version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
+ "hv2-tls",
  "rustls",
  "serde",
  "serde_json",
