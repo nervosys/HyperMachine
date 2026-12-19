@@ -1399,6 +1399,9 @@ const COMPLETE_MARKER: &str = "etc/hv2/.image-complete";
 /// Age after which a cross-process `.lock-*` file is treated as abandoned by a
 /// dead/crashed puller and reclaimed.
 const STALE_LOCK_AGE: Duration = Duration::from_secs(120);
+/// Maximum time a concurrent puller waits for another puller holding
+/// `.lock-*` (including one actively refreshing its heartbeat) before timing out.
+const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// Age after which abandoned `.unpack-*` / `.broken-*` staging trees are swept.
 const STALE_STAGING_AGE: Duration = Duration::from_secs(600);
 
@@ -1456,6 +1459,27 @@ fn write_complete_marker(staging: &Path, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_file_best_effort(path: &Path) {
+    #[cfg(windows)]
+    {
+        for _ in 0..8 {
+            match std::fs::remove_file(path) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return,
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn fs_now(dir: &Path) -> std::time::SystemTime {
     let probe = dir.join(format!(".now-{}", uuid::Uuid::new_v4().simple()));
     let now = std::fs::OpenOptions::new()
@@ -1465,7 +1489,7 @@ fn fs_now(dir: &Path) -> std::time::SystemTime {
         .and_then(|f| f.metadata())
         .and_then(|m| m.modified())
         .unwrap_or_else(|_| std::time::SystemTime::now());
-    let _ = std::fs::remove_file(&probe);
+    remove_file_best_effort(&probe);
     now
 }
 
@@ -1500,6 +1524,7 @@ fn sweep_stale_staging(images_dir: &Path, stale_age: Duration) {
 
 struct LockFileGuard {
     path: PathBuf,
+    #[cfg(unix)]
     file: std::fs::File,
     token: String,
     #[cfg(unix)]
@@ -1521,8 +1546,14 @@ impl LockFileGuard {
             use std::os::unix::fs::MetadataExt;
             file.metadata().ok().map(|m| (m.dev(), m.ino()))
         };
+        // On Windows, keeping the handle open across remove_file leaves the
+        // path in STATUS_DELETE_PENDING until Drop finishes, causing concurrent
+        // create_new callers to fail with PermissionDenied instead of AlreadyExists.
+        #[cfg(not(unix))]
+        drop(file);
         Ok(Self {
             path,
+            #[cfg(unix)]
             file,
             token,
             #[cfg(unix)]
@@ -1531,7 +1562,18 @@ impl LockFileGuard {
     }
 
     fn refresh(&self) {
-        let _ = self.file.set_modified(std::time::SystemTime::now());
+        #[cfg(unix)]
+        {
+            let _ = self.file.set_modified(std::time::SystemTime::now());
+        }
+        #[cfg(not(unix))]
+        {
+            if self.still_owns_path() {
+                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&self.path) {
+                    let _ = file.set_modified(std::time::SystemTime::now());
+                }
+            }
+        }
     }
 
     fn still_owns_path(&self) -> bool {
@@ -1549,7 +1591,7 @@ impl LockFileGuard {
 impl Drop for LockFileGuard {
     fn drop(&mut self) {
         if self.still_owns_path() {
-            let _ = std::fs::remove_file(&self.path);
+            remove_file_best_effort(&self.path);
         }
     }
 }
@@ -1573,7 +1615,7 @@ fn try_reclaim_stale_lock(
                     .ok()
                     .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
                 {
-                    let _ = std::fs::remove_file(&reclaim_path);
+                    remove_file_best_effort(&reclaim_path);
                 }
             }
             return;
@@ -1589,7 +1631,7 @@ fn try_reclaim_stale_lock(
             .ok()
             .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
         {
-            let _ = std::fs::remove_file(lock_path);
+            remove_file_best_effort(lock_path);
         }
     }
     drop(reclaim_guard);
@@ -1600,9 +1642,15 @@ fn acquire_image_lock(
     dest: &Path,
     key: &str,
     stale_lock_age: Duration,
+    wait_timeout: Duration,
 ) -> Result<Option<LockFileGuard>, String> {
     let lock_path = safe_join(images_dir, &format!(".lock-{key}"))?;
     let started = std::time::Instant::now();
+    let poll = Duration::from_millis(50)
+        .min(wait_timeout / 4)
+        .max(Duration::from_millis(5));
+    #[cfg(windows)]
+    let mut perm_denied_retries = 0u32;
     loop {
         if is_complete_image(dest, key) {
             return Ok(None);
@@ -1610,6 +1658,10 @@ fn acquire_image_lock(
         match LockFileGuard::open_new(lock_path.clone()) {
             Ok(guard) => return Ok(Some(guard)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                #[cfg(windows)]
+                {
+                    perm_denied_retries = 0;
+                }
                 if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
                     let now = fs_now(images_dir);
                     if meta
@@ -1618,15 +1670,30 @@ fn acquire_image_lock(
                         .is_some_and(|m| elapsed_on_fs(m, now) >= stale_lock_age)
                     {
                         try_reclaim_stale_lock(images_dir, &lock_path, key, stale_lock_age);
-                        continue;
+                        if started.elapsed() < wait_timeout {
+                            continue;
+                        }
                     }
                 }
-                if started.elapsed() >= stale_lock_age {
+                if started.elapsed() >= wait_timeout {
                     return Err(format!(
                         "timed out waiting for concurrent image install of {key}"
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(poll);
+            }
+            #[cfg(windows)]
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && perm_denied_retries < 20
+                    && started.elapsed() < wait_timeout =>
+            {
+                // On Windows, a lock file just unlinked by another thread or
+                // briefly opened by a concurrent reader/scanner can return
+                // ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING) on create_new
+                // until the last handle closes.
+                perm_denied_retries += 1;
+                std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
                 return Err(format!("locking image cache {}: {e}", lock_path.display()));
@@ -1643,7 +1710,14 @@ pub(crate) fn install_image(
     key: &str,
     image: &Image,
 ) -> Result<PathBuf, String> {
-    install_image_with_timeouts(images_dir, key, image, STALE_LOCK_AGE, STALE_STAGING_AGE)
+    install_image_with_timeouts(
+        images_dir,
+        key,
+        image,
+        STALE_LOCK_AGE,
+        LOCK_WAIT_TIMEOUT,
+        STALE_STAGING_AGE,
+    )
 }
 
 fn install_image_with_timeouts(
@@ -1651,6 +1725,7 @@ fn install_image_with_timeouts(
     key: &str,
     image: &Image,
     stale_lock_age: Duration,
+    wait_timeout: Duration,
     stale_staging_age: Duration,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(images_dir).map_err(|e| format!("{}: {e}", images_dir.display()))?;
@@ -1659,7 +1734,8 @@ fn install_image_with_timeouts(
         return Ok(dest);
     }
 
-    let Some(lock) = acquire_image_lock(images_dir, &dest, key, stale_lock_age)? else {
+    let Some(lock) = acquire_image_lock(images_dir, &dest, key, stale_lock_age, wait_timeout)?
+    else {
         return Ok(dest);
     };
     sweep_stale_staging(images_dir, stale_staging_age);
@@ -2207,6 +2283,7 @@ mod tests {
             &key,
             &image,
             Duration::from_secs(5),
+            Duration::from_secs(5),
             Duration::ZERO,
         )
         .unwrap();
@@ -2228,6 +2305,8 @@ mod tests {
 
     #[test]
     fn install_image_coordinates_concurrent_pulls_and_reclaims_stale_locks() {
+        use std::io::Write;
+
         let dir = tempfile::tempdir().unwrap();
         let key = format!("sha256-{}", "2".repeat(64));
         let mut entries = BTreeMap::new();
@@ -2243,10 +2322,23 @@ mod tests {
             digest: format!("sha256:{}", "2".repeat(64)),
             ..Image::default()
         });
-        // Plant an abandoned lock file and wait past stale_lock_age so it is reclaimed.
+        // Plant an abandoned lock file backdated past stale_lock_age so it is
+        // deterministically reclaimed without risking premature expiration of
+        // the winning live puller's lock under slow CI I/O.
         let lock = dir.path().join(format!(".lock-{key}"));
-        std::fs::write(&lock, "pid=999999\n").unwrap();
-        std::thread::sleep(Duration::from_millis(40));
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&lock)
+                .unwrap();
+            writeln!(f, "pid=999999").unwrap();
+            let stale_time = fs_now(dir.path())
+                .checked_sub(Duration::from_secs(60))
+                .unwrap();
+            f.set_modified(stale_time).unwrap();
+        }
 
         let mut handles = Vec::new();
         for _ in 0..6 {
@@ -2258,7 +2350,8 @@ mod tests {
                     &root,
                     &k,
                     &img,
-                    Duration::from_millis(20),
+                    Duration::from_secs(30),
+                    Duration::from_secs(30),
                     Duration::from_secs(60),
                 )
             }));
@@ -2281,6 +2374,96 @@ mod tests {
         assert!(
             leftovers.is_empty(),
             "no staging/lock leftovers: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn acquire_image_lock_wait_timeout_is_independent_of_stale_lock_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = format!("sha256-{}", "3".repeat(64));
+        let dest = dir.path().join(&key);
+        let lock_path = dir.path().join(format!(".lock-{key}"));
+
+        // Hold an active lock whose mtime stays non-stale (future-dated to
+        // model an actively heartbeating puller without scheduler sensitivity).
+        let guard = LockFileGuard::open_new(lock_path.clone()).unwrap();
+        // Verify refresh() updates a backdated lock cleanly across platforms.
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            let old = fs_now(dir.path())
+                .checked_sub(Duration::from_secs(60))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        }
+        guard.refresh();
+        let refreshed_mtime = std::fs::symlink_metadata(&lock_path)
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(
+            elapsed_on_fs(refreshed_mtime, fs_now(dir.path())) < Duration::from_secs(10),
+            "refresh() should advance lock mtime"
+        );
+
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            f.set_modified(fs_now(dir.path()) + Duration::from_secs(60))
+                .unwrap();
+        }
+
+        // Complete the image after longer than stale_lock_age (20ms); a waiter
+        // with a larger wait_timeout must wait for completion instead of failing
+        // at stale_lock_age.
+        let staging = dir.path().join(".unpack-active-test");
+        let dest_bg = dest.clone();
+        let key_bg = key.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = guard;
+            std::thread::sleep(Duration::from_millis(60));
+            std::fs::create_dir_all(&staging).unwrap();
+            write_complete_marker(&staging, &key_bg).unwrap();
+            std::fs::rename(&staging, &dest_bg).unwrap();
+        });
+
+        let acquired = acquire_image_lock(
+            dir.path(),
+            &dest,
+            &key,
+            Duration::from_millis(20),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(
+            acquired.is_none(),
+            "waiter should observe completed image after waiting past stale_lock_age"
+        );
+        holder.join().unwrap();
+        assert!(is_complete_image(&dest, &key));
+        assert!(!lock_path.exists());
+
+        // When no completion arrives before wait_timeout, the waiter times out.
+        let key2 = format!("sha256-{}", "4".repeat(64));
+        let dest2 = dir.path().join(&key2);
+        let lock_path2 = dir.path().join(format!(".lock-{key2}"));
+        let _guard2 = LockFileGuard::open_new(lock_path2.clone()).unwrap();
+        let err = acquire_image_lock(
+            dir.path(),
+            &dest2,
+            &key2,
+            Duration::from_secs(60),
+            Duration::from_millis(30),
+        )
+        .err()
+        .expect("should time out once wait_timeout elapses");
+        assert!(
+            err.contains("timed out waiting for concurrent image install"),
+            "unexpected timeout error: {err}"
         );
     }
 }
