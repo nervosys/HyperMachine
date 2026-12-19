@@ -84,7 +84,9 @@ pub use billing::{
     BillingConfig, BillingError, BillingEvent, BillingResult, BillingTier, Invoice, LineItem,
     MeterReading, MeteringEngine, ResourceMeter, UsageSummary,
 };
-pub use capacity::{CapacityManager, Reservation, ReservationState, SlaTier, VmClass};
+pub use capacity::{
+    CapacityError, CapacityManager, CapacityResult, Reservation, ReservationState, SlaTier, VmClass,
+};
 pub use fleet::{
     ArtifactKind, ArtifactVersion, FleetHost, FleetManager, HostUpdatePhase, RolloutConfig,
     RolloutPhase, RolloutStrategy,
@@ -113,7 +115,8 @@ pub use store::{
     WatchEventType,
 };
 pub use topology::{
-    GpuDevice, GpuInterconnect, GpuPlacement, GpuRequirements, GpuTopologyMap, TopologyLink,
+    GpuDevice, GpuInterconnect, GpuPlacement, GpuRequirements, GpuSandboxPlacementRequest,
+    GpuTopologyMap, TopologyError, TopologyLink,
 };
 pub use workflow::{
     StepContext, StepError, StepOutcome, StepResult, StepSpec, WorkflowBuilder, WorkflowConfig,

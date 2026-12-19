@@ -10,10 +10,12 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
+use hv2_gpu::{validate_gpu_tenant_binding, GpuError, GpuTrustDomainBinding};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use crate::pool::VmEntry;
+use crate::topology::{GpuPlacement, GpuSandboxPlacementRequest, GpuTopologyMap, TopologyError};
 
 /// Schedule operation result
 pub type ScheduleResult<T> = Result<T, ScheduleError>;
@@ -40,6 +42,10 @@ pub enum ScheduleError {
     /// Invalid configuration
     #[error("Invalid config: {0}")]
     InvalidConfig(String),
+
+    /// GCPU non-MIG GPU trust-domain collision
+    #[error("GPU trust-domain conflict: {0}")]
+    TrustDomainConflict(String),
 }
 
 /// Placement strategy
@@ -98,6 +104,12 @@ pub struct WorkloadDescriptor {
     pub requires_gpu: bool,
     /// Priority (higher = more important)
     pub priority: u32,
+    /// Optional authenticated tenant owning the workload (`X-Tenant-Id`)
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// Whether this workload executes inside a GCPU GPU sandbox trust domain
+    #[serde(default)]
+    pub requires_gcpu_sandbox: bool,
     /// Constraints on placement
     pub constraints: Vec<PlacementConstraint>,
     /// When this workload was submitted
@@ -118,6 +130,8 @@ impl WorkloadDescriptor {
             required_memory: 512 * 1024 * 1024, // 512 MB
             requires_gpu: false,
             priority: 50,
+            tenant_id: None,
+            requires_gcpu_sandbox: false,
             constraints: Vec::new(),
             submitted_at: SystemTime::now(),
             placement_timeout: Duration::from_secs(30),
@@ -140,6 +154,21 @@ impl WorkloadDescriptor {
     /// Require GPU
     pub fn gpu(mut self, required: bool) -> Self {
         self.requires_gpu = required;
+        self
+    }
+
+    /// Set authenticated tenant owner (`X-Tenant-Id`) for trust-domain isolation
+    pub fn tenant(mut self, tenant_id: impl Into<String>) -> Self {
+        self.tenant_id = Some(tenant_id.into());
+        self
+    }
+
+    /// Mark whether this workload uses a GCPU GPU sandbox (implies GPU required)
+    pub fn gcpu_sandbox(mut self, enabled: bool) -> Self {
+        self.requires_gcpu_sandbox = enabled;
+        if enabled {
+            self.requires_gpu = true;
+        }
         self
     }
 
@@ -230,6 +259,8 @@ pub struct Scheduler {
     pending: RwLock<Vec<WorkloadDescriptor>>,
     /// Active placements (workload_id -> Placement)
     active: RwLock<HashMap<String, Placement>>,
+    /// Active GCPU GPU trust-domain bindings (workload_id -> GPU bindings held)
+    gpu_bindings: RwLock<HashMap<String, Vec<GpuTrustDomainBinding>>>,
     /// Placement history for analytics
     history: RwLock<Vec<Placement>>,
 }
@@ -241,6 +272,7 @@ impl Scheduler {
             config,
             pending: RwLock::new(Vec::new()),
             active: RwLock::new(HashMap::new()),
+            gpu_bindings: RwLock::new(HashMap::new()),
             history: RwLock::new(Vec::new()),
         }
     }
@@ -325,12 +357,197 @@ impl Scheduler {
         results
     }
 
-    /// Complete a workload (remove from active tracking)
+    /// Complete a workload (remove from active tracking and release GPU bindings)
     pub fn complete(&self, workload_id: &str) -> ScheduleResult<Placement> {
-        self.active
+        let placement = self
+            .active
             .write()
             .remove(workload_id)
-            .ok_or_else(|| ScheduleError::WorkloadNotFound(workload_id.to_string()))
+            .ok_or_else(|| ScheduleError::WorkloadNotFound(workload_id.to_string()))?;
+        self.gpu_bindings.write().remove(workload_id);
+        Ok(placement)
+    }
+
+    /// Place a GCPU GPU sandbox workload on both a VM slot and physical GPU(s)
+    /// while strictly enforcing `1 non-MIG GPU context = 1 tenant`.
+    pub fn schedule_gpu_sandbox(
+        &self,
+        workload: &WorkloadDescriptor,
+        available_vms: &[VmEntry],
+        topology: &mut GpuTopologyMap,
+        reserve_vram_mib: u64,
+        require_mps: bool,
+    ) -> ScheduleResult<(Placement, GpuPlacement)> {
+        let tenant = workload
+            .tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ScheduleError::InvalidConfig(format!(
+                    "workload '{}' requires a non-empty tenant_id for GCPU GPU scheduling",
+                    workload.id
+                ))
+            })?;
+
+        let mut gpu_wl = workload.clone();
+        gpu_wl.requires_gpu = true;
+        gpu_wl.requires_gcpu_sandbox = true;
+
+        let vm_placement = self.find_placement(&gpu_wl, available_vms)?;
+
+        let req = GpuSandboxPlacementRequest::new(tenant)
+            .vram_mib(reserve_vram_mib)
+            .mps(require_mps);
+        let gpu_placement = topology
+            .find_gpu_sandbox_placement(&req)
+            .map_err(|err| match err {
+                TopologyError::TrustDomainConflict {
+                    device_id,
+                    existing_tenant,
+                    requested_tenant,
+                } => ScheduleError::TrustDomainConflict(format!(
+                    "GCPU 1-tenant-per-non-MIG-GPU invariant violated on {device_id}: \
+                     bound to tenant '{existing_tenant}', refusing tenant '{requested_tenant}'"
+                )),
+                other => ScheduleError::NoPlacement(other.to_string()),
+            })?;
+
+        // Cross-check active scheduler GPU bindings before mutating topology.
+        let mut new_bindings = Vec::with_capacity(gpu_placement.gpu_ids.len());
+        {
+            let active_gpu_bindings: Vec<GpuTrustDomainBinding> = self
+                .gpu_bindings
+                .read()
+                .values()
+                .flat_map(|v| v.iter().cloned())
+                .collect();
+            for gpu_id in &gpu_placement.gpu_ids {
+                let dev = topology.device(gpu_id).ok_or_else(|| {
+                    ScheduleError::NoPlacement(format!("missing GPU device {gpu_id}"))
+                })?;
+                let candidate = GpuTrustDomainBinding::new(
+                    dev.id.clone(),
+                    dev.pci_address.clone(),
+                    dev.mig_slice_id.clone(),
+                    tenant,
+                );
+                validate_gpu_tenant_binding(&active_gpu_bindings, &candidate).map_err(|err| {
+                    match err {
+                        GpuError::TrustDomainConflict(msg) => {
+                            ScheduleError::TrustDomainConflict(msg)
+                        }
+                        other => ScheduleError::ConstraintViolated(other.to_string()),
+                    }
+                })?;
+                new_bindings.push(candidate);
+            }
+        }
+
+        let mut committed: Vec<String> = Vec::with_capacity(gpu_placement.gpu_ids.len());
+        for gpu_id in &gpu_placement.gpu_ids {
+            if let Err(err) = topology.bind_gpu_trust_domain(gpu_id, tenant, reserve_vram_mib) {
+                for prev in &committed {
+                    let _ = topology.release_gpu_trust_domain(prev, tenant, reserve_vram_mib);
+                }
+                return Err(match err {
+                    TopologyError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    } => ScheduleError::TrustDomainConflict(format!(
+                        "GPU {device_id} bound to tenant '{existing_tenant}', refusing '{requested_tenant}'"
+                    )),
+                    other => ScheduleError::NoPlacement(other.to_string()),
+                });
+            }
+            committed.push(gpu_id.clone());
+        }
+
+        self.active
+            .write()
+            .insert(workload.id.clone(), vm_placement.clone());
+        self.gpu_bindings
+            .write()
+            .insert(workload.id.clone(), new_bindings);
+        self.history.write().push(vm_placement.clone());
+
+        Ok((vm_placement, gpu_placement))
+    }
+
+    /// Complete a GCPU GPU sandbox workload and release its GPU trust-domain VRAM leases.
+    pub fn complete_gpu_sandbox(
+        &self,
+        workload_id: &str,
+        tenant_id: &str,
+        topology: &mut GpuTopologyMap,
+        release_vram_mib: u64,
+    ) -> ScheduleResult<Placement> {
+        let bindings = self.gpu_bindings.write().remove(workload_id);
+        let placement = self
+            .active
+            .write()
+            .remove(workload_id)
+            .ok_or_else(|| ScheduleError::WorkloadNotFound(workload_id.to_string()))?;
+
+        if let Some(list) = bindings {
+            for binding in list {
+                let _ = topology.release_gpu_trust_domain(
+                    &binding.device_id,
+                    tenant_id,
+                    release_vram_mib,
+                );
+            }
+        }
+        Ok(placement)
+    }
+
+    fn validate_vm_tenant_domain(
+        &self,
+        workload: &WorkloadDescriptor,
+        vm: &VmEntry,
+    ) -> Result<(), ScheduleError> {
+        if !(workload.requires_gpu || workload.requires_gcpu_sandbox) {
+            return Ok(());
+        }
+        let Some(req_tenant) = workload
+            .tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+
+        let mut existing: Vec<GpuTrustDomainBinding> = self
+            .gpu_bindings
+            .read()
+            .values()
+            .flat_map(|v| v.iter().cloned())
+            .collect();
+
+        if let Some(ref vm_binding) = vm.gpu_trust_domain {
+            existing.push(vm_binding.clone());
+            let candidate = GpuTrustDomainBinding::new(
+                vm_binding.device_id.clone(),
+                vm_binding.pci_address.clone(),
+                vm_binding.mig_slice_id.clone(),
+                req_tenant,
+            );
+            validate_gpu_tenant_binding(&existing, &candidate).map_err(|err| match err {
+                GpuError::TrustDomainConflict(msg) => ScheduleError::TrustDomainConflict(msg),
+                other => ScheduleError::ConstraintViolated(other.to_string()),
+            })?;
+        } else if let Some(vm_tenant) = vm.tenant_id.as_deref().map(str::trim) {
+            if !vm_tenant.is_empty() && vm_tenant != req_tenant {
+                return Err(ScheduleError::TrustDomainConflict(format!(
+                    "VM '{}' is bound to tenant '{}', refusing tenant '{}' on non-MIG GPU context",
+                    vm.id, vm_tenant, req_tenant
+                )));
+            }
+        }
+
+        Ok(())
     }
 
     /// Get pending workload count
@@ -365,9 +582,19 @@ impl Scheduler {
     ) -> ScheduleResult<Placement> {
         let mut best_score: Option<PlacementScore> = None;
         let mut best_vm_id: Option<String> = None;
+        let mut trust_conflict: Option<String> = None;
 
         for vm in available_vms {
             if !vm.state.is_assignable() {
+                continue;
+            }
+
+            if let Err(ScheduleError::TrustDomainConflict(msg)) =
+                self.validate_vm_tenant_domain(workload, vm)
+            {
+                if trust_conflict.is_none() {
+                    trust_conflict = Some(msg);
+                }
                 continue;
             }
 
@@ -388,13 +615,19 @@ impl Scheduler {
                 strategy: self.config.strategy,
                 decided_at: SystemTime::now(),
             }),
-            _ => Err(ScheduleError::NoPlacement(format!(
-                "No VM satisfies workload {} (need {}vCPU/{}MB{})",
-                workload.id,
-                workload.required_vcpus,
-                workload.required_memory / (1024 * 1024),
-                if workload.requires_gpu { "/GPU" } else { "" },
-            ))),
+            _ => {
+                if let Some(conflict) = trust_conflict {
+                    Err(ScheduleError::TrustDomainConflict(conflict))
+                } else {
+                    Err(ScheduleError::NoPlacement(format!(
+                        "No VM satisfies workload {} (need {}vCPU/{}MB{})",
+                        workload.id,
+                        workload.required_vcpus,
+                        workload.required_memory / (1024 * 1024),
+                        if workload.requires_gpu { "/GPU" } else { "" },
+                    )))
+                }
+            }
         }
     }
 
@@ -490,6 +723,7 @@ impl Scheduler {
 mod tests {
     use super::*;
     use crate::pool::VmSlotState;
+    use crate::topology::GpuDevice;
 
     fn test_vms() -> Vec<VmEntry> {
         vec![
@@ -501,6 +735,8 @@ mod tests {
                 vcpus: 4,
                 memory: 4 * 1024 * 1024 * 1024,
                 gpu: false,
+                tenant_id: None,
+                gpu_trust_domain: None,
             },
             VmEntry {
                 id: "vm-2".to_string(),
@@ -510,6 +746,8 @@ mod tests {
                 vcpus: 8,
                 memory: 16 * 1024 * 1024 * 1024,
                 gpu: true,
+                tenant_id: None,
+                gpu_trust_domain: None,
             },
             VmEntry {
                 id: "vm-3".to_string(),
@@ -519,6 +757,8 @@ mod tests {
                 vcpus: 2,
                 memory: 2 * 1024 * 1024 * 1024,
                 gpu: false,
+                tenant_id: None,
+                gpu_trust_domain: None,
             },
         ]
     }
@@ -665,5 +905,83 @@ mod tests {
         let scheduler = Scheduler::new(SchedulerConfig::default());
         let err = scheduler.complete("unknown").unwrap_err();
         assert!(matches!(err, ScheduleError::WorkloadNotFound(_)));
+    }
+
+    #[test]
+    fn gcpu_scheduler_refuses_multi_tenant_non_mig_collision() {
+        let scheduler = Scheduler::new(SchedulerConfig::default());
+        let mut topology = GpuTopologyMap::new();
+        topology.add_device(
+            GpuDevice::new("gpu-0", "host-1", "H100")
+                .pci("0000:3b:00.0")
+                .vram(80 * 1024 * 1024 * 1024)
+                .capability(90)
+                .mps(true),
+        );
+
+        let vms = test_vms();
+        let wl_alpha = WorkloadDescriptor::new("sbx-alpha", "sess-a")
+            .tenant("tenant-alpha")
+            .gcpu_sandbox(true);
+        let (vm_place, gpu_place) = scheduler
+            .schedule_gpu_sandbox(&wl_alpha, &vms, &mut topology, 2048, true)
+            .unwrap();
+        assert_eq!(vm_place.vm_id, "vm-2");
+        assert_eq!(gpu_place.gpu_ids, vec!["gpu-0"]);
+
+        // Competing tenant cannot reuse or co-schedule onto non-MIG physical GPU 0.
+        let wl_beta = WorkloadDescriptor::new("sbx-beta", "sess-b")
+            .tenant("tenant-beta")
+            .gcpu_sandbox(true);
+        let err = scheduler
+            .schedule_gpu_sandbox(&wl_beta, &vms, &mut topology, 2048, true)
+            .unwrap_err();
+        assert!(matches!(err, ScheduleError::TrustDomainConflict(_)));
+
+        // Releasing alpha's workload cleans up topology & scheduler trust bindings.
+        scheduler
+            .complete_gpu_sandbox("sbx-alpha", "tenant-alpha", &mut topology, 2048)
+            .unwrap();
+
+        let (_vm_place_b, gpu_place_b) = scheduler
+            .schedule_gpu_sandbox(&wl_beta, &vms, &mut topology, 2048, true)
+            .unwrap();
+        assert_eq!(gpu_place_b.gpu_ids, vec!["gpu-0"]);
+    }
+
+    #[test]
+    fn gcpu_scheduler_refuses_slot_with_conflicting_gpu_trust_domain() {
+        let scheduler = Scheduler::new(SchedulerConfig::default());
+        let vms = vec![VmEntry {
+            id: "vm-gpu-locked".to_string(),
+            state: VmSlotState::Warm,
+            assignment_count: 1,
+            assignee: None,
+            vcpus: 8,
+            memory: 16 * 1024 * 1024 * 1024,
+            gpu: true,
+            tenant_id: Some("tenant-alpha".to_string()),
+            gpu_trust_domain: Some(GpuTrustDomainBinding::new(
+                "gpu-0",
+                "0000:3b:00.0",
+                None,
+                "tenant-alpha",
+            )),
+        }];
+
+        let competing = WorkloadDescriptor::new("wl-beta", "sess-b")
+            .tenant("tenant-beta")
+            .gcpu_sandbox(true);
+        scheduler.submit(competing).unwrap();
+        let err = scheduler.schedule_next(&vms).unwrap_err();
+        assert!(matches!(err, ScheduleError::TrustDomainConflict(_)));
+
+        let matching = WorkloadDescriptor::new("wl-alpha", "sess-a")
+            .tenant("tenant-alpha")
+            .gcpu_sandbox(true);
+        let topology_free = Scheduler::new(SchedulerConfig::default());
+        topology_free.submit(matching).unwrap();
+        let ok = topology_free.schedule_next(&vms).unwrap().unwrap();
+        assert_eq!(ok.vm_id, "vm-gpu-locked");
     }
 }

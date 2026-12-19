@@ -58,7 +58,7 @@ pub use index::{EvictionIndex, Headline, IndexBlock, IndexEntry, Status};
 pub use log::{Event, EventDraft, EventLog, Role, Seq};
 pub use payload::{Handle, Payload, PayloadStore};
 pub use resident::{ResidentRuntime, ResidentSpec};
-pub use runtime::{ContextRuntime, RuntimeCall, RuntimeOutput, SandboxRuntime};
+pub use runtime::{ContextRuntime, GpuSandboxRuntime, RuntimeCall, RuntimeOutput, SandboxRuntime};
 pub use search::{Filter, Hit, SearchIndex};
 pub use session::{SessionEnvironment, SessionId};
 pub use view::{Budget, Eviction, ViewEntry, WorkingView};

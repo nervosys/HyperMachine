@@ -45,6 +45,7 @@
 //! | [`ProcessSandbox`] on Linux | this crate | user/PID/mount/net/IPC namespaces, `pivot_root` onto a named root, cgroup v2 memory and PID caps, `RLIMIT_*`, `no_new_privs`; a network of one relayed port |
 //! | [`ProcessSandbox`] on Windows | this crate | job object memory, process count, and CPU-time caps, kill-on-close; no network, by an AppContainer |
 //! | [`ProcessSandbox`] on macOS | this crate | `RLIMIT_CPU`; no network or one port of it, confinement to granted paths and denied paths, by the system's sandbox |
+//! | [`GpuSandbox`] on Linux x86-64 | this crate | GCPU CUDA MPS VRAM arena, GPU wall-clock deadline, `--gpu-only` no-host-network, `--cc-explicit` enclave, 1-tenant-per-context trust domain; refuses on Windows/WSL2 or missing MPS |
 //! | microVM | `hv2-agent` | a whole guest, reached over vsock |
 //!
 //! The microVM backend lives in `hv2-agent` because it needs a VM and a guest
@@ -58,6 +59,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod gpu;
 pub mod process;
 pub mod request;
 
@@ -84,6 +86,13 @@ pub mod seccomp_notify {
     pub use crate::{GateVerdict, SyscallGate, TrappedCall};
 }
 
+pub use gpu::{
+    validate_non_mig_gpu_trust_domain, GcpuClient, GcpuCubinExecRequest, GcpuDiffRequest,
+    GcpuDiffResult, GcpuEnclaveSealRequest, GcpuEnclaveSealResult, GcpuEnclaveUnsealRequest,
+    GcpuEnclaveUnsealResult, GcpuExecRequest, GcpuExecResult, GcpuForkRequest, GcpuForkResult,
+    GcpuTransportConfig, GpuDeviceInfo, GpuHostProbe, GpuSandbox, GpuSandboxRunTelemetry,
+    GpuTrustDomainBinding, GpuTrustDomainError,
+};
 pub use process::ProcessSandbox;
 
 /// One thing a sandbox can enforce.
@@ -161,11 +170,34 @@ pub enum Control {
     /// Linux only: `cpu.max` in the workload's cgroup v2, so it needs the
     /// `cpu` controller delegated, as [`Control::Memory`] needs `memory`.
     CpuRate,
+    /// Hard ceiling on the GPU VRAM arena a GPU sandbox may allocate (CoW VRAM
+    /// VFS + runtime heap).
+    ///
+    /// GPU backend only ([`GpuSandbox`]); process and microVM sandboxes do not
+    /// confine CUDA MPS VRAM arenas.
+    GpuVramArena,
+    /// GPU-enforced wall-clock cancellation deadline (`AGENTD_CALL_DEADLINE_S`
+    /// / CUDA context deadline stop).
+    ///
+    /// Distinct from [`Control::WallClock`], which kills a host OS process tree.
+    GpuWallClockDeadline,
+    /// Strict `--gpu-only` isolation: no host network access from inside the
+    /// GPU sandbox runtime.
+    ///
+    /// Distinct from [`Control::NetworkIsolation`], which creates a host OS
+    /// network namespace (`CLONE_NEWNET`) or Windows AppContainer.
+    GpuNoHostNetwork,
+    /// Confidential-computing HBM-only encrypted enclave (`--cc-explicit`:
+    /// X25519 + HKDF-SHA256 + ChaCha20-Poly1305 with zero host-RAM plaintext).
+    GpuEncryptedEnclave,
+    /// Single-tenant / MIG trust-domain isolation: GCPU's invariant that
+    /// 1 non-MIG GPU CUDA context belongs to at most 1 tenant principal.
+    GpuTrustDomainIsolated,
 }
 
 impl Control {
-    /// Every control, for a backend that wants to describe a full set.
-    pub const ALL: [Control; 14] = [
+    /// Every CPU/OS-level control.
+    pub const CPU_ALL: [Control; 14] = [
         Control::Memory,
         Control::ProcessCount,
         Control::CpuTime,
@@ -181,6 +213,51 @@ impl Control {
         Control::SyscallShield,
         Control::CpuRate,
     ];
+
+    /// Every GPU-native control enforced by [`GpuSandbox`].
+    pub const GPU_ALL: [Control; 5] = [
+        Control::GpuVramArena,
+        Control::GpuWallClockDeadline,
+        Control::GpuNoHostNetwork,
+        Control::GpuEncryptedEnclave,
+        Control::GpuTrustDomainIsolated,
+    ];
+
+    /// Every control, for a backend that wants to describe a full set.
+    pub const ALL: [Control; 19] = [
+        Control::Memory,
+        Control::ProcessCount,
+        Control::CpuTime,
+        Control::WallClock,
+        Control::NetworkIsolation,
+        Control::FilesystemIsolation,
+        Control::ProcessIsolation,
+        Control::NoNewPrivileges,
+        Control::PathConfinement,
+        Control::PathDenial,
+        Control::UiIsolation,
+        Control::NetworkProxy,
+        Control::SyscallShield,
+        Control::CpuRate,
+        Control::GpuVramArena,
+        Control::GpuWallClockDeadline,
+        Control::GpuNoHostNetwork,
+        Control::GpuEncryptedEnclave,
+        Control::GpuTrustDomainIsolated,
+    ];
+
+    /// Whether this control describes a GPU-native confinement guarantee.
+    #[must_use]
+    pub const fn is_gpu(self) -> bool {
+        matches!(
+            self,
+            Self::GpuVramArena
+                | Self::GpuWallClockDeadline
+                | Self::GpuNoHostNetwork
+                | Self::GpuEncryptedEnclave
+                | Self::GpuTrustDomainIsolated
+        )
+    }
 }
 
 impl fmt::Display for Control {
@@ -200,6 +277,11 @@ impl fmt::Display for Control {
             Self::NetworkProxy => "network through a proxy",
             Self::SyscallShield => "syscall shield",
             Self::CpuRate => "CPU rate limit",
+            Self::GpuVramArena => "GPU VRAM arena",
+            Self::GpuWallClockDeadline => "GPU wall-clock deadline",
+            Self::GpuNoHostNetwork => "GPU host-network isolation",
+            Self::GpuEncryptedEnclave => "GPU encrypted enclave",
+            Self::GpuTrustDomainIsolated => "GPU trust-domain isolation",
         };
         f.write_str(name)
     }
@@ -513,6 +595,68 @@ pub struct SandboxSpec {
     /// Told the id of the cgroup the workload runs in, before it starts and
     /// after it ends. Linux only; see [`CgroupWatch`].
     pub cgroup_watch: Option<CgroupWatcher>,
+    /// GPU-native confinement policy for [`GpuSandbox`].
+    ///
+    /// Left `None` for CPU process/microVM sandboxes so existing callers do not
+    /// ask CPU backends for GPU-native controls.
+    pub gpu: Option<GpuSpec>,
+}
+
+/// Parameters for launching an assembled `.cubin` kernel (`ptx-nvidia-tile` /
+/// `sm_80`+) inside [`GpuSandbox`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuCubinLaunch {
+    /// Path to the assembled `.cubin` binary.
+    pub path: PathBuf,
+    /// Optional kernel entry symbol name (defaults to module primary entry).
+    pub entry: Option<String>,
+    /// Target SM architecture (e.g. `"sm_80"`, `"sm_86"`, `"sm_90"`).
+    pub arch: Option<String>,
+    /// CUDA grid dimensions `[gx, gy, gz]`.
+    pub grid: [u32; 3],
+    /// CUDA thread block dimensions `[bx, by, bz]`.
+    pub block: [u32; 3],
+    /// Dynamic shared memory bytes per block.
+    pub shared_mem_bytes: u32,
+    /// Optional JSON-encoded kernel arguments / buffer descriptors.
+    pub params_json: Option<String>,
+}
+
+impl Default for GpuCubinLaunch {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            entry: None,
+            arch: None,
+            grid: [1, 1, 1],
+            block: [1, 1, 1],
+            shared_mem_bytes: 0,
+            params_json: None,
+        }
+    }
+}
+
+/// GPU-native confinement policy for [`GpuSandbox`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GpuSpec {
+    /// Hard VRAM arena ceiling in bytes. Requires [`Control::GpuVramArena`].
+    pub vram_arena_bytes: Option<u64>,
+    /// GPU-enforced wall-clock deadline. Requires [`Control::GpuWallClockDeadline`].
+    pub wall_clock: Option<Duration>,
+    /// Refuse host network egress (`--gpu-only`). Requires [`Control::GpuNoHostNetwork`].
+    pub no_host_network: bool,
+    /// Require GCPU confidential-computing HBM-only encrypted enclave (`--cc-explicit`).
+    /// Requires [`Control::GpuEncryptedEnclave`].
+    pub encrypted_enclave: bool,
+    /// Require single-tenant / MIG trust-domain isolation. Requires
+    /// [`Control::GpuTrustDomainIsolated`].
+    pub trust_domain_isolated: bool,
+    /// Tenant principal (`X-Tenant-Id`) bound to this GPU CUDA context.
+    pub tenant_id: Option<String>,
+    /// Optional existing CoW sandbox id to execute inside.
+    pub sandbox_id: Option<String>,
+    /// Optional `.cubin` kernel launch specification (`ptx-nvidia-tile`).
+    pub cubin: Option<GpuCubinLaunch>,
 }
 
 /// The user a workload runs as, when it is not the caller's.
@@ -702,6 +846,29 @@ impl SandboxSpec {
             run_as: None,
             id_range: None,
             cgroup_watch: None,
+            gpu: None,
+        }
+    }
+
+    /// A strict GPU-native sandbox spec targeting [`GpuSandbox`]: asks only for
+    /// GPU-native controls (`GpuVramArena`, `GpuWallClockDeadline`,
+    /// `GpuNoHostNetwork`, `GpuTrustDomainIsolated`) and never requests host
+    /// Linux namespace controls (`FilesystemIsolation`, `ProcessIsolation`,
+    /// `NetworkIsolation`).
+    pub fn gpu_isolated(vram_arena_bytes: u64, wall_clock: Duration) -> Self {
+        Self {
+            network: NetworkPolicy::Host,
+            gpu: Some(GpuSpec {
+                vram_arena_bytes: Some(vram_arena_bytes),
+                wall_clock: Some(wall_clock),
+                no_host_network: true,
+                encrypted_enclave: false,
+                trust_domain_isolated: true,
+                tenant_id: None,
+                sandbox_id: None,
+                cubin: None,
+            }),
+            ..Self::default()
         }
     }
 
@@ -755,6 +922,23 @@ impl SandboxSpec {
         if self.syscall_shield.is_some() || !self.denied_syscalls.is_empty() {
             wanted.push(Control::SyscallShield);
         }
+        if let Some(gpu) = &self.gpu {
+            if gpu.vram_arena_bytes.is_some() {
+                wanted.push(Control::GpuVramArena);
+            }
+            if gpu.wall_clock.is_some() {
+                wanted.push(Control::GpuWallClockDeadline);
+            }
+            if gpu.no_host_network {
+                wanted.push(Control::GpuNoHostNetwork);
+            }
+            if gpu.encrypted_enclave {
+                wanted.push(Control::GpuEncryptedEnclave);
+            }
+            if gpu.trust_domain_isolated {
+                wanted.push(Control::GpuTrustDomainIsolated);
+            }
+        }
         wanted.sort();
         wanted
     }
@@ -805,6 +989,31 @@ impl SandboxSpec {
                 Control::SyscallShield => {
                     spec.syscall_shield = None;
                     spec.denied_syscalls.clear();
+                }
+                Control::GpuVramArena => {
+                    if let Some(gpu) = &mut spec.gpu {
+                        gpu.vram_arena_bytes = None;
+                    }
+                }
+                Control::GpuWallClockDeadline => {
+                    if let Some(gpu) = &mut spec.gpu {
+                        gpu.wall_clock = None;
+                    }
+                }
+                Control::GpuNoHostNetwork => {
+                    if let Some(gpu) = &mut spec.gpu {
+                        gpu.no_host_network = false;
+                    }
+                }
+                Control::GpuEncryptedEnclave => {
+                    if let Some(gpu) = &mut spec.gpu {
+                        gpu.encrypted_enclave = false;
+                    }
+                }
+                Control::GpuTrustDomainIsolated => {
+                    if let Some(gpu) = &mut spec.gpu {
+                        gpu.trust_domain_isolated = false;
+                    }
                 }
             }
         }

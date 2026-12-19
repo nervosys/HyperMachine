@@ -18,6 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
+use hv2_gpu::{validate_gpu_tenant_binding, GpuTrustDomainBinding};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -51,6 +52,10 @@ pub enum PoolError {
     /// Pool is shut down
     #[error("Pool is shut down")]
     Shutdown,
+
+    /// GCPU non-MIG GPU trust-domain collision
+    #[error("GPU trust-domain conflict: {0}")]
+    TrustDomainConflict(String),
 }
 
 /// State of a VM slot in the pool
@@ -149,6 +154,10 @@ pub struct VmSlot {
     pub memory: u64,
     /// GPU enabled
     pub gpu: bool,
+    /// Optional tenant trust-domain owner
+    pub tenant_id: Option<String>,
+    /// Optional GPU trust-domain binding assigned to this slot
+    pub gpu_trust_domain: Option<GpuTrustDomainBinding>,
 }
 
 impl VmSlot {
@@ -165,6 +174,8 @@ impl VmSlot {
             vcpus: config.default_vcpus,
             memory: config.default_memory,
             gpu: config.default_gpu,
+            tenant_id: None,
+            gpu_trust_domain: None,
         }
     }
 
@@ -238,6 +249,12 @@ pub struct VmEntry {
     pub memory: u64,
     /// GPU enabled
     pub gpu: bool,
+    /// Optional tenant owning this VM's trust domain
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// Optional GCPU GPU trust-domain binding for this VM slot
+    #[serde(default)]
+    pub gpu_trust_domain: Option<GpuTrustDomainBinding>,
 }
 
 impl From<&VmSlot> for VmEntry {
@@ -250,6 +267,8 @@ impl From<&VmSlot> for VmEntry {
             vcpus: slot.vcpus,
             memory: slot.memory,
             gpu: slot.gpu,
+            tenant_id: slot.tenant_id.clone(),
+            gpu_trust_domain: slot.gpu_trust_domain.clone(),
         }
     }
 }
@@ -377,6 +396,47 @@ impl VmPool {
     ///
     /// Returns the VM slot ID. The caller is responsible for creating
     /// the `AgentVM` session using the returned slot.
+    /// Assign a warm VM to a tenant, optionally binding a GCPU physical GPU
+    /// or MIG slice while enforcing `1 non-MIG GPU context = 1 tenant` across
+    /// all currently assigned VM slots.
+    pub fn acquire_for_tenant(
+        &self,
+        session_id: &str,
+        tenant_id: &str,
+        device_id: Option<&str>,
+        pci_address: Option<&str>,
+        mig_slice_id: Option<&str>,
+    ) -> PoolResult<String> {
+        let candidate_binding = device_id.map(|dev_id| {
+            GpuTrustDomainBinding::new(
+                dev_id,
+                pci_address.unwrap_or_default(),
+                mig_slice_id.map(str::to_string),
+                tenant_id,
+            )
+        });
+
+        if let Some(ref candidate) = candidate_binding {
+            let slots = self.slots.read();
+            let active_bindings: Vec<GpuTrustDomainBinding> = slots
+                .values()
+                .filter(|s| matches!(s.state, VmSlotState::Assigned | VmSlotState::Draining))
+                .filter_map(|s| s.gpu_trust_domain.clone())
+                .collect();
+            validate_gpu_tenant_binding(&active_bindings, candidate)
+                .map_err(|err| PoolError::TrustDomainConflict(err.to_string()))?;
+        }
+
+        let vm_id = self.acquire(session_id)?;
+        let mut slots = self.slots.write();
+        if let Some(slot) = slots.get_mut(&vm_id) {
+            slot.tenant_id = Some(tenant_id.trim().to_string());
+            slot.gpu_trust_domain = candidate_binding;
+        }
+        Ok(vm_id)
+    }
+
+    /// Acquire a warm VM slot from the pool
     pub fn acquire(&self, session_id: &str) -> PoolResult<String> {
         // Pop from warm queue
         let vm_id = self.warm_queue.write().pop_front().ok_or_else(|| {
@@ -459,6 +519,8 @@ impl VmPool {
             slot.state = VmSlotState::Warm;
             slot.state_changed_at = Instant::now();
             slot.assignee = None;
+            slot.tenant_id = None;
+            slot.gpu_trust_domain = None;
         }
         drop(slots);
 

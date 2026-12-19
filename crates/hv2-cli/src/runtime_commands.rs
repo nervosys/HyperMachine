@@ -281,6 +281,8 @@ fn exec_workload(runtime: &Runtime, cmd: &WorkloadCommands) -> anyhow::Result<()
                 submitted_at: SystemTime::now(),
                 placement_timeout: Duration::from_secs(*timeout),
                 attempts: 0,
+                tenant_id: None,
+                requires_gcpu_sandbox: false,
             };
 
             let result = runtime.submit_workload(descriptor)?;

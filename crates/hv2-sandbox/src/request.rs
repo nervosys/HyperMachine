@@ -38,7 +38,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::{
-    FilesystemPolicy, NetworkPolicy, PathGrants, SandboxCommand, SandboxError, SandboxSpec,
+    FilesystemPolicy, GpuCubinLaunch, GpuSpec, NetworkPolicy, PathGrants, SandboxCommand,
+    SandboxError, SandboxSpec,
 };
 
 /// The request format this build reads.
@@ -162,6 +163,26 @@ pub struct Filesystem {
     pub confine: bool,
 }
 
+fn parse_request_version(text: &str) -> Result<(), SandboxError> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: Option<u32>,
+    }
+    let invalid = |e: serde_json::Error| SandboxError::InvalidSpec(format!("request: {e}"));
+    match serde_json::from_str::<Versioned>(text)
+        .map_err(invalid)?
+        .version
+    {
+        Some(VERSION) => Ok(()),
+        Some(other) => Err(SandboxError::InvalidSpec(format!(
+            "request version {other} is not one this build reads (it reads {VERSION})"
+        ))),
+        None => Err(SandboxError::InvalidSpec(
+            "request has no version".to_string(),
+        )),
+    }
+}
+
 impl Request {
     /// Read a request.
     ///
@@ -171,30 +192,8 @@ impl Request {
     /// JSON, a field this version does not know, a missing command, or a
     /// version this build does not read.
     pub fn from_json(text: &str) -> Result<Self, SandboxError> {
-        // The version first, by itself, so a document from a later release is
-        // told it is from a later release and not that its new fields are
-        // unknown.
-        #[derive(Deserialize)]
-        struct Versioned {
-            version: Option<u32>,
-        }
+        parse_request_version(text)?;
         let invalid = |e: serde_json::Error| SandboxError::InvalidSpec(format!("request: {e}"));
-        match serde_json::from_str::<Versioned>(text)
-            .map_err(invalid)?
-            .version
-        {
-            Some(VERSION) => {}
-            Some(other) => {
-                return Err(SandboxError::InvalidSpec(format!(
-                    "request version {other} is not one this build reads (it reads {VERSION})"
-                )))
-            }
-            None => {
-                return Err(SandboxError::InvalidSpec(
-                    "request has no version".to_string(),
-                ))
-            }
-        }
         let request: Self = serde_json::from_str(text).map_err(invalid)?;
         if request.command.first().is_none_or(|p| p.trim().is_empty()) {
             return Err(SandboxError::InvalidSpec(
@@ -268,8 +267,268 @@ impl Request {
             run_as: None,
             id_range: None,
             cgroup_watch: None,
+            gpu: None,
         };
         (command, spec)
+    }
+
+    /// Convert a standard v1 request for execution on [`crate::GpuSandbox`].
+    ///
+    /// GPU-native isolation maps `network.egress == "deny"` onto
+    /// `Control::GpuNoHostNetwork`, `limits.timeoutMs` onto
+    /// `Control::GpuWallClockDeadline`, and `limits.memoryBytes` onto
+    /// `Control::GpuVramArena`. Any requested Linux/CPU controls
+    /// (`filesystem`, `isolateProcesses`, `noNewPrivileges`, `isolateUi`,
+    /// `limits.cpuTimeMs`, `limits.cpuMillicores`, `limits.maxProcesses`) are
+    /// intentionally kept on [`SandboxSpec`] so `GpuSandbox` refuses them with
+    /// [`SandboxError::Unsupported`] rather than silently dropping them.
+    pub fn into_gpu_parts(self) -> Result<(SandboxCommand, SandboxSpec), SandboxError> {
+        if !self.network.allow.is_empty() {
+            return Err(SandboxError::InvalidSpec(
+                "network.allow requires a loopback host proxy, which GpuSandbox (--gpu-only) does not provide"
+                    .to_string(),
+            ));
+        }
+        let no_host_network = self.network.egress == Egress::Deny;
+        let vram_arena_bytes = self.limits.memory_bytes;
+        let wall_clock = self.limits.timeout_ms.map(Duration::from_millis);
+
+        let mut request = self;
+        request.network.egress = Egress::Host;
+        request.limits.memory_bytes = None;
+        request.limits.timeout_ms = None;
+
+        let (command, mut spec) = request.into_parts();
+        spec.gpu = Some(GpuSpec {
+            vram_arena_bytes,
+            wall_clock,
+            no_host_network,
+            encrypted_enclave: false,
+            trust_domain_isolated: true,
+            tenant_id: None,
+            sandbox_id: None,
+            cubin: None,
+        });
+        Ok((command, spec))
+    }
+}
+
+/// GPU-specific options for [`GpuRequest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GpuOptions {
+    /// Hard GPU VRAM arena ceiling in bytes.
+    #[serde(default)]
+    pub vram_arena_bytes: Option<u64>,
+    /// GPU wall-clock deadline in milliseconds (overrides `limits.timeoutMs` when both are set).
+    #[serde(default)]
+    pub deadline_ms: Option<u64>,
+    /// Enforce `--gpu-only` no host network. Defaults to `true`.
+    #[serde(default)]
+    pub no_host_network: Option<bool>,
+    /// Require GCPU `--cc-explicit` HBM-only encrypted enclave.
+    #[serde(default)]
+    pub enclave: bool,
+    /// Require 1-tenant-per-non-MIG-GPU-context trust-domain isolation. Defaults to `true`.
+    #[serde(default)]
+    pub trust_domain_isolated: Option<bool>,
+    /// Tenant principal (`X-Tenant-Id`).
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// Existing GCPU CoW sandbox ID to run inside.
+    #[serde(default)]
+    pub sandbox_id: Option<String>,
+    /// Optional `.cubin` kernel launch specification (`ptx-nvidia-tile`).
+    #[serde(default)]
+    pub cubin: Option<GpuCubinRequest>,
+}
+
+/// `.cubin` kernel launch payload inside [`GpuRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GpuCubinRequest {
+    /// Path to the assembled `.cubin` module.
+    pub path: PathBuf,
+    /// Kernel entry symbol name.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// Target SM architecture (e.g. `"sm_80"`).
+    #[serde(default)]
+    pub arch: Option<String>,
+    /// CUDA grid dimensions `[gx, gy, gz]`.
+    #[serde(default)]
+    pub grid: Option<[u32; 3]>,
+    /// CUDA thread block dimensions `[bx, by, bz]`.
+    #[serde(default)]
+    pub block: Option<[u32; 3]>,
+    /// Shared memory bytes per block.
+    #[serde(default)]
+    pub shared_mem_bytes: Option<u32>,
+    /// Optional JSON-encoded kernel arguments / buffer bindings.
+    #[serde(default)]
+    pub params_json: Option<String>,
+}
+
+/// One GPU sandboxed run (`hm sandbox exec --backend gpu`), accepting either a
+/// standard v1 request or GPU-native `gpu` / `cubin` fields.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GpuRequest {
+    /// The format's version. Must be [`VERSION`].
+    pub version: u32,
+    /// Program and arguments (required unless `gpu.cubin` is provided).
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Workload environment.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Working directory inside the sandbox.
+    #[serde(default)]
+    pub working_dir: Option<PathBuf>,
+    /// Standard input text.
+    #[serde(default)]
+    pub stdin: Option<String>,
+    /// Resource limits.
+    #[serde(default)]
+    pub limits: Limits,
+    /// Network policy.
+    #[serde(default)]
+    pub network: Network,
+    /// Filesystem policy (refused by `GpuSandbox` unless Host, so Linux
+    /// filesystem isolation requests are never silently dropped).
+    #[serde(default)]
+    pub filesystem: Filesystem,
+    /// Refused by `GpuSandbox` rather than silently dropped.
+    #[serde(default)]
+    pub isolate_processes: bool,
+    /// Refused by `GpuSandbox` rather than silently dropped.
+    #[serde(default)]
+    pub no_new_privileges: bool,
+    /// Refused by `GpuSandbox` rather than silently dropped.
+    #[serde(default)]
+    pub isolate_ui: bool,
+    /// Best-effort relaxation flag.
+    #[serde(default)]
+    pub best_effort: bool,
+    /// GPU-specific policy and `.cubin` launch parameters.
+    #[serde(default)]
+    pub gpu: Option<GpuOptions>,
+}
+
+impl GpuRequest {
+    /// Parse a GPU execution request from JSON.
+    pub fn from_json(text: &str) -> Result<Self, SandboxError> {
+        parse_request_version(text)?;
+        let invalid = |e: serde_json::Error| SandboxError::InvalidSpec(format!("request: {e}"));
+        let request: Self = serde_json::from_str(text).map_err(invalid)?;
+        let has_cubin = request
+            .gpu
+            .as_ref()
+            .and_then(|g| g.cubin.as_ref())
+            .is_some();
+        if !has_cubin && request.command.first().is_none_or(|p| p.trim().is_empty()) {
+            return Err(SandboxError::InvalidSpec(
+                "request has no command or gpu.cubin to run".to_string(),
+            ));
+        }
+        if request.network.egress == Egress::Host && !request.network.allow.is_empty() {
+            return Err(SandboxError::InvalidSpec(
+                "network.allow lists what is let through a closed network; with egress \"host\" \
+                 everything already is"
+                    .to_string(),
+            ));
+        }
+        if !request.network.allow.is_empty() {
+            return Err(SandboxError::InvalidSpec(
+                "network.allow requires a loopback host proxy, which GpuSandbox (--gpu-only) does not provide"
+                    .to_string(),
+            ));
+        }
+        Ok(request)
+    }
+
+    /// Convert into `(SandboxCommand, SandboxSpec)` for [`crate::GpuSandbox`].
+    pub fn into_parts(self) -> Result<(SandboxCommand, SandboxSpec), SandboxError> {
+        let gpu_opts = self.gpu.unwrap_or_default();
+        let command = if self.command.is_empty() {
+            let mut cmd = SandboxCommand::new("");
+            cmd.env = self.env;
+            cmd.working_dir = self.working_dir;
+            cmd.stdin = self.stdin.map(String::into_bytes);
+            cmd
+        } else {
+            let mut words = self.command.into_iter();
+            let mut cmd = SandboxCommand::new(words.next().unwrap_or_default()).args(words);
+            cmd.env = self.env;
+            cmd.working_dir = self.working_dir;
+            cmd.stdin = self.stdin.map(String::into_bytes);
+            cmd
+        };
+
+        let (filesystem, read_only) = match self.filesystem.root {
+            Some(root) => (
+                FilesystemPolicy::Isolated {
+                    root,
+                    read_only: self.filesystem.read_only,
+                },
+                Vec::new(),
+            ),
+            None => (FilesystemPolicy::Host, self.filesystem.read_only),
+        };
+
+        let no_host_network = gpu_opts
+            .no_host_network
+            .unwrap_or(self.network.egress == Egress::Deny);
+        let vram_arena_bytes = gpu_opts.vram_arena_bytes.or(self.limits.memory_bytes);
+        let wall_clock = gpu_opts
+            .deadline_ms
+            .or(self.limits.timeout_ms)
+            .map(Duration::from_millis);
+        let cubin = gpu_opts.cubin.map(|c| GpuCubinLaunch {
+            path: c.path,
+            entry: c.entry,
+            arch: c.arch,
+            grid: c.grid.unwrap_or([1, 1, 1]),
+            block: c.block.unwrap_or([1, 1, 1]),
+            shared_mem_bytes: c.shared_mem_bytes.unwrap_or(0),
+            params_json: c.params_json,
+        });
+
+        let spec = SandboxSpec {
+            memory_bytes: None,
+            max_processes: self.limits.max_processes,
+            cpu_time: self.limits.cpu_time_ms.map(Duration::from_millis),
+            cpu_millicores: self.limits.cpu_millicores,
+            wall_clock: None,
+            network: NetworkPolicy::Host,
+            filesystem,
+            grants: PathGrants {
+                read_only,
+                read_write: self.filesystem.read_write,
+                denied: self.filesystem.denied,
+            },
+            confine_paths: self.filesystem.confine,
+            isolate_processes: self.isolate_processes,
+            no_new_privileges: self.no_new_privileges,
+            isolate_ui: self.isolate_ui,
+            best_effort: self.best_effort,
+            syscall_shield: None,
+            denied_syscalls: Vec::new(),
+            run_as: None,
+            id_range: None,
+            cgroup_watch: None,
+            gpu: Some(GpuSpec {
+                vram_arena_bytes,
+                wall_clock,
+                no_host_network,
+                encrypted_enclave: gpu_opts.enclave,
+                trust_domain_isolated: gpu_opts.trust_domain_isolated.unwrap_or(true),
+                tenant_id: gpu_opts.tenant_id,
+                sandbox_id: gpu_opts.sandbox_id,
+                cubin,
+            }),
+        };
+        Ok((command, spec))
     }
 }
 

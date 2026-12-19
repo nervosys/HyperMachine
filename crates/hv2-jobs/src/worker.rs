@@ -455,6 +455,7 @@ pub fn sandbox_spec(spec: &JobSpec) -> std::result::Result<SandboxSpec, String> 
         run_as: None,
         id_range: None,
         cgroup_watch: None,
+        gpu: None,
     })
 }
 

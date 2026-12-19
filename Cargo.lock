@@ -2814,6 +2814,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "criterion",
  "hv2-context",
  "hv2-core",
@@ -3029,7 +3030,9 @@ dependencies = [
  "ash",
  "async-trait",
  "hv2-core",
+ "hv2-sandbox",
  "libc",
+ "serde",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3151,6 +3154,8 @@ dependencies = [
  "chrono",
  "hv2-agent",
  "hv2-core",
+ "hv2-gpu",
+ "hv2-sandbox",
  "parking_lot",
  "proptest",
  "serde",
@@ -3166,11 +3171,14 @@ dependencies = [
 name = "hv2-sandbox"
 version = "1.2.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "webpki-roots",
  "windows-sys 0.61.2",
 ]
 

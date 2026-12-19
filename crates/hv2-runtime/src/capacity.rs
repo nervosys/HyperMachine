@@ -8,7 +8,11 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use crate::topology::{GpuPlacement, GpuRequirements, GpuTopologyMap};
+use crate::topology::{
+    GpuDevice, GpuPlacement, GpuRequirements, GpuSandboxPlacementRequest, GpuTopologyMap,
+    TopologyError,
+};
+use hv2_gpu::{validate_gpu_tenant_binding, GpuError, GpuTrustDomainBinding};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -46,6 +50,16 @@ pub enum CapacityError {
     /// Invalid configuration
     #[error("Invalid config: {0}")]
     InvalidConfig(String),
+
+    /// GCPU non-MIG single-tenant trust-domain collision
+    #[error(
+        "GPU trust-domain conflict on {device_id}: bound to tenant '{existing_tenant}', refusing tenant '{requested_tenant}'"
+    )]
+    TrustDomainConflict {
+        device_id: String,
+        existing_tenant: String,
+        requested_tenant: String,
+    },
 }
 
 /// SLA tier with uptime guarantees
@@ -314,6 +328,13 @@ impl Reservation {
     }
 }
 
+#[derive(Debug, Clone)]
+struct GpuTrustLease {
+    binding: GpuTrustDomainBinding,
+    leases: u32,
+    reserved_vram_mib: u64,
+}
+
 /// Capacity manager
 ///
 /// Manages VM class definitions and capacity reservations. The scheduler
@@ -323,6 +344,8 @@ pub struct CapacityManager {
     classes: RwLock<HashMap<String, VmClass>>,
     /// Active reservations (reservation_id -> Reservation)
     reservations: RwLock<HashMap<String, Reservation>>,
+    /// Active GCPU GPU trust-domain leases keyed by `device_id`.
+    gpu_trust_domains: RwLock<HashMap<String, GpuTrustLease>>,
     /// Reservation counter
     counter: std::sync::atomic::AtomicU64,
 }
@@ -333,6 +356,7 @@ impl CapacityManager {
         Self {
             classes: RwLock::new(HashMap::new()),
             reservations: RwLock::new(HashMap::new()),
+            gpu_trust_domains: RwLock::new(HashMap::new()),
             counter: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -376,6 +400,199 @@ impl CapacityManager {
                 ))
             }),
         }
+    }
+
+    /// Bind a GPU trust-domain lease for `tenant_id` in `CapacityManager`,
+    /// enforcing GCPU's `1 non-MIG GPU context = 1 tenant` rule across all active
+    /// capacity leases and `device`'s own trust-domain metadata.
+    pub fn bind_gpu_tenant(
+        &self,
+        device: &GpuDevice,
+        tenant_id: &str,
+        reserve_vram_mib: u64,
+    ) -> CapacityResult<()> {
+        let req_tenant = tenant_id.trim();
+        let candidate = GpuTrustDomainBinding::new(
+            device.id.clone(),
+            device.pci_address.clone(),
+            device.mig_slice_id.clone(),
+            req_tenant,
+        );
+
+        let mut leases = self.gpu_trust_domains.write();
+        let mut active: Vec<GpuTrustDomainBinding> =
+            leases.values().map(|l| l.binding.clone()).collect();
+        if let Some(dev_binding) = device.trust_domain_binding() {
+            active.push(dev_binding);
+        }
+
+        validate_gpu_tenant_binding(&active, &candidate).map_err(|err| match err {
+            GpuError::TrustDomainConflict(_) => {
+                let existing_tenant = active
+                    .iter()
+                    .find(|b| {
+                        (b.device_id == device.id
+                            || (!b.pci_address.is_empty()
+                                && !device.pci_address.is_empty()
+                                && b.pci_address.eq_ignore_ascii_case(&device.pci_address)))
+                            && b.tenant_id.trim() != req_tenant
+                    })
+                    .map(|b| b.tenant_id.clone())
+                    .unwrap_or_default();
+                CapacityError::TrustDomainConflict {
+                    device_id: device.id.clone(),
+                    existing_tenant,
+                    requested_tenant: req_tenant.to_string(),
+                }
+            }
+            other => CapacityError::InvalidConfig(other.to_string()),
+        })?;
+
+        let total_vram_mib = device.vram_bytes / (1024 * 1024);
+        let already_reserved = leases
+            .get(&device.id)
+            .map(|l| l.reserved_vram_mib)
+            .unwrap_or(0);
+        let free_mib = device
+            .sandbox_vram_free_mib
+            .min(total_vram_mib.saturating_sub(already_reserved));
+        if free_mib < reserve_vram_mib {
+            return Err(CapacityError::InsufficientCapacity {
+                resource: format!("gpu_vram_mib:{}", device.id),
+                needed: reserve_vram_mib,
+                available: free_mib,
+            });
+        }
+
+        leases
+            .entry(device.id.clone())
+            .and_modify(|entry| {
+                entry.leases += 1;
+                entry.reserved_vram_mib = entry.reserved_vram_mib.saturating_add(reserve_vram_mib);
+            })
+            .or_insert_with(|| GpuTrustLease {
+                binding: candidate,
+                leases: 1,
+                reserved_vram_mib: reserve_vram_mib,
+            });
+        Ok(())
+    }
+
+    /// Release one GCPU trust-domain lease on `device_id` for `tenant_id`.
+    pub fn release_gpu_tenant(
+        &self,
+        device_id: &str,
+        tenant_id: &str,
+        release_vram_mib: u64,
+    ) -> CapacityResult<()> {
+        let req_tenant = tenant_id.trim();
+        let mut leases = self.gpu_trust_domains.write();
+        if let Some(entry) = leases.get_mut(device_id) {
+            if entry.binding.tenant_id != req_tenant {
+                return Err(CapacityError::TrustDomainConflict {
+                    device_id: device_id.to_string(),
+                    existing_tenant: entry.binding.tenant_id.clone(),
+                    requested_tenant: req_tenant.to_string(),
+                });
+            }
+            entry.leases = entry.leases.saturating_sub(1);
+            entry.reserved_vram_mib = entry.reserved_vram_mib.saturating_sub(release_vram_mib);
+            if entry.leases == 0 {
+                leases.remove(device_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Return all active GPU trust-domain bindings tracked by this manager.
+    pub fn active_gpu_trust_bindings(&self) -> Vec<GpuTrustDomainBinding> {
+        let mut out: Vec<GpuTrustDomainBinding> = self
+            .gpu_trust_domains
+            .read()
+            .values()
+            .map(|l| l.binding.clone())
+            .collect();
+        out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        out
+    }
+
+    /// Place a registered VM class on the fabric for `tenant_id` using GCPU's
+    /// single-tenant-per-non-MIG-GPU trust-domain enforcement, committing both
+    /// topology VRAM locks and manager leases atomically.
+    pub fn place_class_for_tenant(
+        &self,
+        class_name: &str,
+        tenant_id: &str,
+        topology: &mut GpuTopologyMap,
+        reserve_vram_mib: u64,
+        require_mps: bool,
+    ) -> CapacityResult<Option<GpuPlacement>> {
+        let class = self
+            .get_class(class_name)
+            .ok_or_else(|| CapacityError::VmClassNotFound(class_name.to_string()))?;
+        let Some(base_req) = class.gpu_requirements() else {
+            return Ok(None);
+        };
+
+        let mut sandbox_req = GpuSandboxPlacementRequest::new(tenant_id)
+            .vram_mib(reserve_vram_mib)
+            .mps(require_mps);
+        sandbox_req.requirements = base_req;
+
+        let placement =
+            topology
+                .find_gpu_sandbox_placement(&sandbox_req)
+                .map_err(|err| match err {
+                    TopologyError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    } => CapacityError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    },
+                    other => CapacityError::InvalidConfig(format!(
+                        "class '{class_name}' has no valid GCPU GPU placement: {other}"
+                    )),
+                })?;
+
+        let mut committed: Vec<String> = Vec::with_capacity(placement.gpu_ids.len());
+        for gpu_id in &placement.gpu_ids {
+            let dev_snapshot = topology
+                .device(gpu_id)
+                .cloned()
+                .ok_or_else(|| CapacityError::InvalidConfig(format!("missing GPU {gpu_id}")))?;
+            if let Err(err) = self.bind_gpu_tenant(&dev_snapshot, tenant_id, reserve_vram_mib) {
+                for prev_id in &committed {
+                    let _ = self.release_gpu_tenant(prev_id, tenant_id, reserve_vram_mib);
+                    let _ = topology.release_gpu_trust_domain(prev_id, tenant_id, reserve_vram_mib);
+                }
+                return Err(err);
+            }
+            if let Err(err) = topology.bind_gpu_trust_domain(gpu_id, tenant_id, reserve_vram_mib) {
+                let _ = self.release_gpu_tenant(gpu_id, tenant_id, reserve_vram_mib);
+                for prev_id in &committed {
+                    let _ = self.release_gpu_tenant(prev_id, tenant_id, reserve_vram_mib);
+                    let _ = topology.release_gpu_trust_domain(prev_id, tenant_id, reserve_vram_mib);
+                }
+                return Err(match err {
+                    TopologyError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    } => CapacityError::TrustDomainConflict {
+                        device_id,
+                        existing_tenant,
+                        requested_tenant,
+                    },
+                    other => CapacityError::InvalidConfig(other.to_string()),
+                });
+            }
+            committed.push(gpu_id.clone());
+        }
+
+        Ok(Some(placement))
     }
 
     /// List all VM classes
@@ -880,5 +1097,108 @@ mod tests {
             cm.place_class("gpu-future", &topo).unwrap_err(),
             CapacityError::InvalidConfig(_)
         ));
+    }
+
+    #[test]
+    fn gcpu_capacity_refuses_multi_tenant_non_mig_gpu_collision() {
+        let mut topo = GpuTopologyMap::new();
+        topo.add_device(
+            GpuDevice::new("gpu-0", "host-1", "H100")
+                .pci("0000:3b:00.0")
+                .vram(80 * 1024 * 1024 * 1024)
+                .capability(90)
+                .mps(true),
+        );
+
+        let cm = CapacityManager::new();
+        cm.register_class(
+            VmClass::new("gpu-sandbox-1x", SlaTier::Premium)
+                .gpus(1, "H100")
+                .gpu_compute_capability(80),
+        )
+        .unwrap();
+
+        let alpha = cm
+            .place_class_for_tenant("gpu-sandbox-1x", "tenant-alpha", &mut topo, 4096, true)
+            .unwrap()
+            .expect("gpu placement");
+        assert_eq!(alpha.gpu_ids, vec!["gpu-0"]);
+
+        // Second tenant MUST be refused on the same non-MIG physical GPU.
+        let err = cm
+            .place_class_for_tenant("gpu-sandbox-1x", "tenant-beta", &mut topo, 4096, true)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CapacityError::TrustDomainConflict {
+                ref device_id,
+                ref existing_tenant,
+                ref requested_tenant,
+            } if device_id == "gpu-0"
+                && existing_tenant == "tenant-alpha"
+                && requested_tenant == "tenant-beta"
+        ));
+
+        // Same tenant can re-enter its non-MIG trust domain (e.g., CoW fork).
+        let fork = cm
+            .place_class_for_tenant("gpu-sandbox-1x", "tenant-alpha", &mut topo, 4096, true)
+            .unwrap()
+            .expect("fork placement");
+        assert_eq!(fork.gpu_ids, vec!["gpu-0"]);
+
+        // Releasing both leases unlocks the GPU for tenant-beta.
+        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
+        topo.release_gpu_trust_domain("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
+        cm.release_gpu_tenant("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
+        topo.release_gpu_trust_domain("gpu-0", "tenant-alpha", 4096)
+            .unwrap();
+
+        let beta = cm
+            .place_class_for_tenant("gpu-sandbox-1x", "tenant-beta", &mut topo, 4096, true)
+            .unwrap()
+            .expect("gpu now free");
+        assert_eq!(beta.gpu_ids, vec!["gpu-0"]);
+    }
+
+    #[test]
+    fn gcpu_capacity_allows_separate_mig_slices_across_tenants() {
+        let mut topo = GpuTopologyMap::new();
+        topo.add_device(
+            GpuDevice::new("gpu-0-mig-0", "host-1", "H100-1g.10gb")
+                .pci("0000:3b:00.0")
+                .mig_slice("MIG-0")
+                .vram(10 * 1024 * 1024 * 1024)
+                .capability(90)
+                .mps(true),
+        );
+        topo.add_device(
+            GpuDevice::new("gpu-0-mig-1", "host-1", "H100-1g.10gb")
+                .pci("0000:3b:00.0")
+                .mig_slice("MIG-1")
+                .vram(10 * 1024 * 1024 * 1024)
+                .capability(90)
+                .mps(true),
+        );
+
+        let cm = CapacityManager::new();
+        cm.register_class(
+            VmClass::new("gpu-mig-1x", SlaTier::Standard)
+                .gpus(1, "H100-1g.10gb")
+                .gpu_compute_capability(80),
+        )
+        .unwrap();
+
+        let a = cm
+            .place_class_for_tenant("gpu-mig-1x", "tenant-alpha", &mut topo, 1024, true)
+            .unwrap()
+            .unwrap();
+        let b = cm
+            .place_class_for_tenant("gpu-mig-1x", "tenant-beta", &mut topo, 1024, true)
+            .unwrap()
+            .unwrap();
+        assert_ne!(a.gpu_ids, b.gpu_ids);
     }
 }

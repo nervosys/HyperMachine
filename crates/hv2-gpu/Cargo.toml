@@ -18,11 +18,13 @@ vulkan-backend = ["dep:ash"]
 
 [dependencies]
 hv2-core = { path = "../hv2-core", version = "1.2.0" }
+hv2-sandbox = { path = "../hv2-sandbox", version = "1.2.0" }
 
 tokio = { workspace = true }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
 tracing = { workspace = true }
 
 # GPU support (optional)

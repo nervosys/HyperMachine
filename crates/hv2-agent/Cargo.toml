@@ -25,6 +25,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
+base64 = "0.22"
 # Identifiers come from the OS CSPRNG; see mcp::fresh_id.
 rand = { workspace = true }
 
