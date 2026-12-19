@@ -387,6 +387,14 @@ fn gpu_backend_execs_cubin_and_refuses_linux_controls_against_mock_gcpu() {
                 resp_json
             );
             let _ = stream.write_all(resp.as_bytes());
+            // Close the way a server should: say we are done writing, then
+            // wait for the client to hang up. Dropping a socket outright can
+            // reset it on Windows, and a reset may discard the reply before
+            // the client has read it.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut sink = [0u8; 512];
+            while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
         }
     });
 
