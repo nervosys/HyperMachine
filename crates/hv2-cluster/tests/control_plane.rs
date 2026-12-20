@@ -2092,11 +2092,18 @@ async fn per_sandbox_calls_reach_the_owning_node() {
 #[tokio::test]
 async fn a_dead_nodes_sandboxes_are_reaped() {
     let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
-    let (_a, heart) = fake_node(Arc::clone(&store), "a", 4, Duration::from_secs(1)).await;
+    let (a, heart) = fake_node(Arc::clone(&store), "a", 4, Duration::from_secs(1)).await;
     let _b = fake_node(Arc::clone(&store), "b", 4, Duration::from_secs(30)).await;
     let base = control_plane(Arc::clone(&store), None).await;
     let mut on_a = None;
     for _ in 0..4 {
+        // a's TTL is one second so the test can watch it die, and its
+        // heartbeat runs on the wall clock: on a slow runner (coverage
+        // instrumentation) a beat can come late enough that a has dropped
+        // out of the store and every sandbox lands on b. Announce a now so
+        // it is live for this placement.
+        let running = a.running.lock().len() as u32;
+        a.agent.announce(running).await.unwrap();
         let (_, d) = create(&base, json!({"templateID": "base"})).await;
         if d["nodeID"] == "a" {
             on_a = d["sandboxID"].as_str().map(str::to_string);
