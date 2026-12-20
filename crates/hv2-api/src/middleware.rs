@@ -2260,6 +2260,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> String {
 fn sha256(data: &[u8]) -> [u8; 32] {
     use ic_core::traits::Digest;
     ic_hash::Sha256::digest(data)
+        .expect("IronCrypto refuses only in its error state, after a failed self-test")
 }
 
 /// Request payload signing middleware handler.

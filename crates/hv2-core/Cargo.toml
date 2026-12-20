@@ -42,22 +42,22 @@ reqwest = { workspace = true, optional = true }
 # published, not because a rev was wanted, so a version requirement is the
 # right shape now -- and it takes `net.git-fetch-with-cli`, a CI token and a
 # BuildKit secret out of the build with it.
-ic-rsa = "0.2.3"
-ic-hash = "0.2.3"
-ic-mac = "0.2.3"
-ic-kdf = "0.2.3"
-ic-cipher = "0.2.3"
-ic-ec = "0.2.3"
-ic-core = "0.2.3"
+ic-rsa = "0.11.0"
+ic-hash = "0.11.0"
+ic-mac = "0.11.0"
+ic-kdf = "0.11.0"
+ic-cipher = "0.11.0"
+ic-ec = "0.11.0"
+ic-core = "0.11.0"
 # DER SubjectPublicKeyInfo parsing for secure boot's trusted keys.
-ic-pkix = "0.2.3"
+ic-pkix = "0.11.0"
 # The FIPS 140-3 discipline FipsMode::Enabled and ::Strict are held to:
 # ic-fips runs IronCrypto's pre-operational self-tests and answers, per
 # operation, whether an algorithm is approved; ic-drbg is the SP 800-90A
 # HMAC_DRBG those modes draw random bytes from. Neither makes this a
 # validated module -- see ic_fips::VALIDATION_STATEMENT.
-ic-fips = "0.2.3"
-ic-drbg = "0.2.3"
+ic-fips = "0.11.0"
+ic-drbg = "0.11.0"
 # Zeroization of key material on drop. A plain loop or `fill(0)` writes to
 # memory that is never read again, which the optimizer is free to delete;
 # `zeroize` uses volatile writes so the erasure actually happens.
@@ -65,8 +65,8 @@ zeroize = "1.9.0"
 # Post-quantum cryptography. ML-KEM (FIPS 203) and ML-DSA (FIPS 204) come from
 # IronCrypto, checked against NIST's ACVP vectors for every parameter set.
 # SLH-DSA (FIPS 205) is still RustCrypto's `slh-dsa`: IronCrypto has none yet.
-ic-mlkem = { version = "0.2.3", optional = true }
-ic-mldsa = { version = "0.2.3", optional = true }
+ic-mlkem = { version = "0.11.0", optional = true }
+ic-mldsa = { version = "0.11.0", optional = true }
 slh-dsa = { version = "=0.2.0", optional = true }
 
 # CPU affinity (vCPU pinning) — platform-specific syscalls.

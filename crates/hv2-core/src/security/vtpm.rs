@@ -332,9 +332,11 @@ impl PcrBank {
         input.extend_from_slice(data);
 
         match algorithm {
-            HashAlgorithm::Sha256 => Some(ic_hash::Sha256::digest(&input).to_vec()),
-            HashAlgorithm::Sha384 => Some(ic_hash::Sha384::digest(&input).to_vec()),
-            HashAlgorithm::Sha512 => Some(ic_hash::Sha512::digest(&input).to_vec()),
+            // A hash refused in IronCrypto's error state leaves the PCR
+            // unextended, as for a bank this build cannot compute.
+            HashAlgorithm::Sha256 => ic_hash::Sha256::digest(&input).ok().map(|d| d.to_vec()),
+            HashAlgorithm::Sha384 => ic_hash::Sha384::digest(&input).ok().map(|d| d.to_vec()),
+            HashAlgorithm::Sha512 => ic_hash::Sha512::digest(&input).ok().map(|d| d.to_vec()),
             HashAlgorithm::Sha1 | HashAlgorithm::Sm3 => None,
         }
     }
@@ -1152,7 +1154,7 @@ mod tests {
 
         let mut expected_input = old.clone();
         expected_input.extend_from_slice(b"payload");
-        let expected = ic_hash::Sha256::digest(&expected_input);
+        let expected = ic_hash::Sha256::digest(&expected_input).expect("SHA-256");
 
         assert_eq!(bank.read(0).expect("pcr 0"), expected.as_slice());
     }

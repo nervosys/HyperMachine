@@ -336,13 +336,15 @@ impl VarStore {
     }
 
     /// Lower-case hex SHA-256 of the region as the guest sees it now.
-    #[must_use]
-    pub fn digest(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// IronCrypto is in its error state (a self-test failed).
+    pub fn digest(&self) -> Result<String> {
         use ic_core::traits::Digest;
-        ic_hash::Sha256::digest(self.mapping.bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        let hash = ic_hash::Sha256::digest(self.mapping.bytes())
+            .map_err(|e| Error::InvalidState(format!("SHA-256 of the varstore: {e}")))?;
+        Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
 
     /// The token that tells the guest where the store is.
@@ -511,7 +513,7 @@ pub fn inspect(path: &Path) -> Result<Inspection> {
     Ok(Inspection {
         path: path.to_path_buf(),
         size: SIZE,
-        sha256: store.digest(),
+        sha256: store.digest()?,
         locked_half_erased: erased(locked),
         open_half_erased: erased(open),
     })
@@ -539,7 +541,7 @@ pub fn export(path: &Path, to: &Path) -> Result<String> {
     out.write_all(store.mapping.bytes())
         .and_then(|()| out.sync_all())
         .map_err(refuse)?;
-    Ok(store.digest())
+    store.digest()
 }
 
 /// Erase the store at `path` to [`ERASED`], as a new one is made: every
@@ -552,7 +554,7 @@ pub fn export(path: &Path, to: &Path) -> Result<String> {
 pub fn erase(path: &Path) -> Result<String> {
     let store = VarStore::open_existing(path)?;
     store.overwrite(&vec![ERASED; SIZE as usize])?;
-    Ok(store.digest())
+    store.digest()
 }
 
 /// Replace the store at `path` with the [`SIZE`]-byte file at `from`, such
@@ -578,7 +580,7 @@ pub fn import(path: &Path, from: &Path) -> Result<String> {
         )));
     }
     store.overwrite(&contents)?;
-    Ok(store.digest())
+    store.digest()
 }
 
 /// The control page, as a device.
@@ -706,14 +708,14 @@ mod tests {
         let store = VarStore::open(&path).unwrap();
         // SHA-256 of 4 MiB of 0xFF, computed independently.
         assert_eq!(
-            store.digest(),
+            store.digest().unwrap(),
             "cd3517473707d59c3d915b52a3e16213cadce80d9ffb2b4371958fb7acb51a08"
         );
         // SAFETY: the mapping is live and `SIZE` bytes long; this stands in
         // for a guest store.
         unsafe { store.mapping.ptr.add(SIZE as usize - 1).write(0) };
         assert_ne!(
-            store.digest(),
+            store.digest().unwrap(),
             "cd3517473707d59c3d915b52a3e16213cadce80d9ffb2b4371958fb7acb51a08",
             "the last byte counts"
         );
@@ -736,7 +738,7 @@ mod tests {
         // SAFETY: the mapping is live and `SIZE` bytes long; this stands in
         // for a guest store.
         unsafe { store.mapping.ptr.add(LOCKED_SIZE as usize).write(0x42) };
-        let written = store.digest();
+        let written = store.digest().unwrap();
         let busy = inspect(&path).unwrap_err().to_string();
         assert!(busy.contains("one VM at a time"), "{busy}");
         drop(store);

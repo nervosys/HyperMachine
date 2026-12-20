@@ -637,7 +637,8 @@ impl FipsCrypto {
     pub fn sha256(&self, data: &[u8]) -> CryptoResult<[u8; 32]> {
         self.require_approved("sha2-256")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha256::digest(data))
+        ic_hash::Sha256::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-256 refused: {e}")))
     }
 
     /// SHA-384 hash
@@ -648,7 +649,8 @@ impl FipsCrypto {
     pub fn sha384(&self, data: &[u8]) -> CryptoResult<[u8; 48]> {
         self.require_approved("sha2-384")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha384::digest(data))
+        ic_hash::Sha384::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-384 refused: {e}")))
     }
 
     /// SHA-512 hash
@@ -659,7 +661,8 @@ impl FipsCrypto {
     pub fn sha512(&self, data: &[u8]) -> CryptoResult<[u8; 64]> {
         self.require_approved("sha2-512")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha512::digest(data))
+        ic_hash::Sha512::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-512 refused: {e}")))
     }
 
     // ========================================================================
