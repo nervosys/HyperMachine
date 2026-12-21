@@ -147,7 +147,7 @@ async fn private_guest_urls_authenticate_before_open_and_strip_credentials_over_
             .with_web_access(policy.clone()),
         opens: opens.clone(),
     });
-    let cert = rcgen::generate_simple_self_signed(vec![
+    let cert = hv2_tls::certs::generate_simple_self_signed(vec![
         "private.example.test".into(),
         "denied.example.test".into(),
     ])
@@ -179,7 +179,7 @@ async fn private_guest_urls_authenticate_before_open_and_strip_credentials_over_
     .await
     .unwrap();
     let builder = || {
-        reqwest::Client::builder()
+        hv2_tls::http_client_builder()
             .no_proxy()
             .resolve("private.example.test", addr)
             .resolve("denied.example.test", addr)
@@ -630,7 +630,7 @@ async fn tcp_tunnels_route_authenticated_binary_streams_and_both_half_closes() {
         .put_node(&node, Duration::from_secs(60))
         .await
         .unwrap();
-    let http = reqwest::Client::builder().http1_only().build().unwrap();
+    let http = hv2_tls::http_client_builder().http1_only().build().unwrap();
     let upgrade = |path: String, key: &str| {
         http.get(path)
             .header("x-api-key", key)
@@ -793,7 +793,7 @@ async fn udp_tunnels_route_authenticated_binary_streams_and_framed_payloads() {
         .put_node(&node, Duration::from_secs(60))
         .await
         .unwrap();
-    let http = reqwest::Client::builder().http1_only().build().unwrap();
+    let http = hv2_tls::http_client_builder().http1_only().build().unwrap();
     let upgrade = |path: String, key: &str| {
         http.get(path)
             .header("x-api-key", key)
@@ -963,7 +963,7 @@ async fn udp_ipv6_tunnels_require_scoped_keys_and_preserve_framed_bytes() {
         .put_node(&node, Duration::from_secs(60))
         .await
         .unwrap();
-    let http = reqwest::Client::builder().http1_only().build().unwrap();
+    let http = hv2_tls::http_client_builder().http1_only().build().unwrap();
     let upgrade = |path: String, key: &str| {
         http.get(path)
             .header("x-api-key", key)
@@ -1102,7 +1102,7 @@ async fn custom_domain_https_reaches_the_node_with_guest_routing_and_host_intact
             .status(),
         200
     );
-    let cert = rcgen::generate_simple_self_signed(vec!["app.example.com".into()]).unwrap();
+    let cert = hv2_tls::certs::generate_simple_self_signed(vec!["app.example.com".into()]).unwrap();
     hv2_tls::install_default();
     let mut tls = hv2_tls::server_config_builder()
         .with_no_client_auth()
@@ -1129,7 +1129,7 @@ async fn custom_domain_https_reaches_the_node_with_guest_routing_and_host_intact
     .await
     .unwrap();
     let builder = || {
-        reqwest::Client::builder()
+        hv2_tls::http_client_builder()
             .no_proxy()
             .resolve("app.example.com", addr)
             .add_root_certificate(reqwest::Certificate::from_der(cert.cert.der()).unwrap())
@@ -1746,7 +1746,7 @@ async fn control_plane_with_timeout(
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::new()
+    hv2_tls::http_client_new()
 }
 
 #[tokio::test]

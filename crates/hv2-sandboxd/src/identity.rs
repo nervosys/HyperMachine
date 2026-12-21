@@ -17,8 +17,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use hv2_tls::certs::KeyPair;
 use serde_json::{json, Value};
 
 /// How long a minted token lives. Minted per request, so short costs
@@ -30,12 +29,11 @@ pub const JWT_SVID: &str = "JWT-SVID";
 
 /// A signing key, and what tokens it signs say about their issuer.
 pub struct Identity {
-    key: EcdsaKeyPair,
+    key: KeyPair,
     pkcs8: Vec<u8>,
     kid: String,
     issuer: Option<String>,
     trust_domain: String,
-    rng: SystemRandom,
 }
 
 impl std::fmt::Debug for Identity {
@@ -51,10 +49,8 @@ impl std::fmt::Debug for Identity {
 impl Identity {
     /// A fresh P-256 key.
     pub fn generate(issuer: Option<String>, trust_domain: String) -> Result<Self, String> {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "generating the identity key failed".to_string())?;
-        Self::from_pkcs8(pkcs8.as_ref(), issuer, trust_domain)
+        let key = KeyPair::generate().map_err(|e| format!("generating the identity key: {e}"))?;
+        Self::from_pkcs8(&key.serialize_der(), issuer, trust_domain)
     }
 
     /// The key in `pkcs8`, as [`Self::pkcs8`] wrote it.
@@ -63,16 +59,13 @@ impl Identity {
         issuer: Option<String>,
         trust_domain: String,
     ) -> Result<Self, String> {
-        let rng = SystemRandom::new();
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &rng)
-            .map_err(|e| format!("the identity key: {e}"))?;
+        let key = KeyPair::from_pkcs8_der(pkcs8).map_err(|e| format!("the identity key: {e}"))?;
         let mut identity = Self {
             key,
             pkcs8: pkcs8.to_vec(),
             kid: String::new(),
             issuer,
             trust_domain,
-            rng,
         };
         identity.kid = identity.thumbprint();
         Ok(identity)
@@ -87,7 +80,7 @@ impl Identity {
     /// `x` and `y` of the public key, base64url.
     fn coordinates(&self) -> (String, String) {
         // An uncompressed point: 0x04, then 32 bytes each of x and y.
-        let point = self.key.public_key().as_ref();
+        let point = self.key.public_point();
         (b64url(&point[1..33]), b64url(&point[33..65]))
     }
 
@@ -145,9 +138,9 @@ impl Identity {
         );
         let signature = self
             .key
-            .sign(&self.rng, signing_input.as_bytes())
-            .map_err(|_| "signing a workload token failed".to_string())?;
-        Ok(format!("{signing_input}.{}", b64url(signature.as_ref())))
+            .sign_fixed(signing_input.as_bytes())
+            .map_err(|e| format!("signing a workload token: {e}"))?;
+        Ok(format!("{signing_input}.{}", b64url(&signature)))
     }
 
     /// The OIDC discovery document for `issuer`.
@@ -249,12 +242,14 @@ mod tests {
         let mut point = vec![4u8];
         point.extend(b64url_decode(jwk["x"].as_str().expect("x")));
         point.extend(b64url_decode(jwk["y"].as_str().expect("y")));
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point)
-            .verify(
+        assert!(
+            hv2_tls::certs::verify_fixed(
+                &point,
                 format!("{}.{}", parts[0], parts[1]).as_bytes(),
                 &b64url_decode(parts[2]),
-            )
-            .expect("the signature verifies against the JWK");
+            ),
+            "the signature verifies against the JWK"
+        );
 
         let header: Value = serde_json::from_slice(&b64url_decode(parts[0])).expect("json");
         assert_eq!(header["alg"], "ES256");

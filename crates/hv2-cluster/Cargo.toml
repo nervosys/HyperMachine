@@ -18,7 +18,7 @@ fips = ["hv2-tls/fips", "hv2-api/fips"]
 # The envd proxy the control plane runs, with cluster-aware routes.
 hv2-api = { path = "../hv2-api", version = "1.2.0" }
 hv2-core = { path = "../hv2-core", version = "1.2.0" }
-hv2-tls = { path = "../hv2-tls", version = "1.2.0" }
+hv2-tls = { path = "../hv2-tls", version = "1.2.0", features = ["certs"] }
 zeroize = "1.9.0"
 base64 = "0.22"
 hv2-dockerfile = { path = "../hv2-dockerfile", version = "1.2.0" }
@@ -65,7 +65,7 @@ socket2 = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 
 [[bin]]
 name = "hv2-control-plane"

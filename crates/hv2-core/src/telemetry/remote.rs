@@ -155,7 +155,7 @@ impl RemoteMetricExporter {
     /// Create a new remote exporter. Call [`start_flush_task`] afterwards to
     /// begin background export.
     pub fn new(config: RemoteExporterConfig) -> Result<Self, ExporterError> {
-        let mut builder = reqwest::Client::builder()
+        let mut builder = hv2_tls::http_client_builder()
             .timeout(config.timeout)
             .pool_max_idle_per_host(4);
 

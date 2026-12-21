@@ -94,7 +94,7 @@ impl Plane {
             axum::serve(listener, router).await.unwrap();
         }));
         control.set_managed_key_secret(vec![0x5a; 48]).unwrap();
-        let made: Value = reqwest::Client::new()
+        let made: Value = hv2_tls::http_client_new()
             .post(format!("{base}/keys"))
             .header("x-api-key", "admin-key")
             .json(
@@ -116,7 +116,7 @@ impl Plane {
     }
 
     fn call(&self, method: Method, path: &str, key: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::new()
+        hv2_tls::http_client_new()
             .request(method, format!("{}{path}", self.base))
             .header("x-api-key", if key == "red-key" { &self.red } else { key })
             // Never believed: the control plane takes both from the key.
@@ -313,7 +313,7 @@ async fn a_real_team_may_not_take_a_principals_label() {
     let _server = Owned(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));
-    let response = reqwest::Client::new()
+    let response = hv2_tls::http_client_new()
         .get(format!("{base}/events/sandboxes"))
         .header("x-api-key", "squatter")
         .send()

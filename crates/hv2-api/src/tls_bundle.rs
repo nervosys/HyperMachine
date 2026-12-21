@@ -156,8 +156,7 @@ fn pair(pair: &Pair, total: &mut usize) -> Result<CertifiedKey, String> {
     let provider = hv2_tls::provider();
     let certified = CertifiedKey::from_der(certs, key, &provider)
         .map_err(|_| "invalid TLS certificate/key pair")?;
-    certified
-        .keys_match()
+    hv2_tls::keys_match(&certified)
         .map_err(|_| "TLS certificate does not match its private key")?;
     Ok(certified)
 }

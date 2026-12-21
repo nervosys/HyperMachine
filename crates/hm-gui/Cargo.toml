@@ -22,6 +22,7 @@ tokio = { workspace = true }
 
 # HTTP client for API communication
 reqwest = { workspace = true }
+hv2-tls = { path = "../hv2-tls", version = "1.2.0" }
 
 # Serialization
 serde = { workspace = true }

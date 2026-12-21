@@ -454,7 +454,7 @@ async fn deliver_webhook(
 ) -> Result<u16, Box<dyn std::error::Error + Send + Sync>> {
     // Redirects are never followed: a public URL that answers 302 to
     // http://169.254.169.254/ would otherwise walk the request past the check.
-    let mut builder = reqwest::Client::builder()
+    let mut builder = hv2_tls::http_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DELIVERY_TIMEOUT);
     if !allow_private {
@@ -1076,7 +1076,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let app: Router = events_router(bus);
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            reqwest::Client::new()
+            hv2_tls::http_client_new()
                 .post(format!("http://{addr}/webhooks"))
                 .json(&body)
                 .send()

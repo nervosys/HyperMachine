@@ -680,7 +680,7 @@ impl Dispatcher {
     pub fn new(store: Arc<dyn ClusterStore>, allow_private: bool) -> Self {
         Self {
             store,
-            http: reqwest::Client::new(),
+            http: hv2_tls::http_client_new(),
             allow_private,
         }
     }
@@ -1326,7 +1326,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let app = router::<()>(Arc::clone(&store));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
         let post = || {
             client
                 .post(format!("http://{address}/events/webhooks"))

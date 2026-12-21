@@ -12,7 +12,7 @@ categories.workspace = true
 description = "HyperMachine REST and gRPC API server"
 
 [features]
-# TLS on AWS-LC's FIPS module; see hv2-tls.
+# TLS with FIPS 140-3 approved algorithms only, on IronCrypto; see hv2-tls.
 fips = ["hv2-tls/fips"]
 
 [dependencies]

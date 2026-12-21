@@ -235,7 +235,7 @@ pub async fn push(
     collect: impl Fn() -> Exposition + Send + 'static,
 ) {
     let start_ns = now_ns();
-    let client = match reqwest::Client::builder()
+    let client = match hv2_tls::http_client_builder()
         .timeout(config.interval.min(Duration::from_secs(10)))
         .build()
     {

@@ -111,7 +111,7 @@ impl Plane {
     }
 
     fn request(&self, method: Method, path: &str, key: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::new()
+        hv2_tls::http_client_new()
             .request(method, format!("{}{path}", self.base))
             .header("x-api-key", key)
     }

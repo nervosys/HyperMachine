@@ -249,7 +249,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/shields", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
         let operator = client.get(&url).send().await.unwrap();
         assert_eq!(operator.status(), StatusCode::OK);
         let team = client

@@ -237,7 +237,7 @@ impl Plane {
             axum::serve(listener, router).await.unwrap();
         }));
         control.set_managed_key_secret(vec![0x5a; 48]).unwrap();
-        let made: Value = reqwest::Client::new()
+        let made: Value = hv2_tls::http_client_new()
             .post(format!("{base}/keys"))
             .header("x-api-key", "admin-key")
             .json(
@@ -258,7 +258,7 @@ impl Plane {
     }
 
     fn call(&self, method: Method, path: &str, key: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::new()
+        hv2_tls::http_client_new()
             .request(method, format!("{}{path}", self.base))
             .header("x-api-key", if key == "red-key" { &self.red } else { key })
     }
@@ -789,7 +789,7 @@ async fn a_node_is_told_the_scope_each_template_call_is_for() {
             "{key}"
         );
     }
-    reqwest::Client::new()
+    hv2_tls::http_client_new()
         .put(format!(
             "{}/templates/app{link}?token=not-issued",
             plane.base

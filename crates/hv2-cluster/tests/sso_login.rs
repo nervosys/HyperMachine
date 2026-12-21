@@ -231,7 +231,7 @@ async fn spawn_cluster_with(provider: &Provider, members: &str) -> Cluster {
         base,
         sso,
         store,
-        client: reqwest::Client::builder()
+        client: hv2_tls::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),

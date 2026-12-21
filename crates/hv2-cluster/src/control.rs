@@ -5359,7 +5359,7 @@ mod access_audit_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/mutation", listener.local_addr().unwrap());
             let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let client = reqwest::Client::new();
+            let client = hv2_tls::http_client_new();
             let response = client
                 .post(&url)
                 .header("x-api-key", "test-key")
@@ -5461,7 +5461,7 @@ mod private_membership_http_tests {
         let mut server = Server(tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         }));
-        let client = reqwest::Client::builder()
+        let client = hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -5748,7 +5748,7 @@ mod web_sharing_http_tests {
         let mut server = Server(tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         }));
-        let client = reqwest::Client::builder()
+        let client = hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -6170,7 +6170,7 @@ mod private_membership_failure_tests {
         let _server = Server(tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         }));
-        let response = reqwest::Client::new()
+        let response = hv2_tls::http_client_new()
             .get(format!("http://{address}/sandboxes/any"))
             .header("x-api-key", "fault-admin")
             .send()
@@ -6218,7 +6218,7 @@ mod private_membership_failure_tests {
         let mut server = Server(tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         }));
-        let client = reqwest::Client::builder()
+        let client = hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(8))
             .build()
             .unwrap();
@@ -6584,7 +6584,7 @@ mod web_sharing_failure_tests {
         let mut server = Server(tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         }));
-        let client = reqwest::Client::builder()
+        let client = hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(8))
             .build()
             .unwrap();

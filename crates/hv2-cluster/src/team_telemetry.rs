@@ -970,7 +970,7 @@ pub async fn round(
 
 /// Push every team's numbers to its destination, for as long as this runs.
 pub async fn run(store: Arc<dyn ClusterStore>, shared: Arc<Shared>) {
-    let client = match reqwest::Client::builder()
+    let client = match hv2_tls::http_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(SEND_TIMEOUT)
         .build()
@@ -1077,7 +1077,7 @@ mod tests {
         team: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut request = reqwest::Client::new()
+        let mut request = hv2_tls::http_client_new()
             .request(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
                 format!("{base}/telemetry"),
@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     fn client() -> reqwest::Client {
-        reqwest::Client::builder()
+        hv2_tls::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
