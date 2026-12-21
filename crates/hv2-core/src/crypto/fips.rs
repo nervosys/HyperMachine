@@ -324,6 +324,38 @@ pub struct FipsCrypto {
     drbg: Option<parking_lot::Mutex<ic_drbg::Rng>>,
 }
 
+/// IronCrypto's pre-operational self-tests, run once per process: a
+/// known-answer test for every algorithm `ic-fips` covers, the DRBG among
+/// them. A failure latches `ic-fips` in its error state for the life of the
+/// process, and every later call here is refused.
+///
+/// `ic_fips::initialize` re-runs the whole suite on every call, even once
+/// the module is operational. In IronCrypto 0.11 that suite covers ML-KEM,
+/// ML-DSA, SLH-DSA and more, and running it per [`FipsCrypto`] made every
+/// managed API key the control plane minted pay for all of it. So it runs
+/// only while the module is not yet operational.
+fn power_on_self_tests() -> CryptoResult<()> {
+    match ic_fips::state() {
+        ic_fips::State::Operational(_) => return Ok(()),
+        ic_fips::State::Error => {
+            return Err(CryptoError::SelfTestFailed(
+                "IronCrypto is in its error state after a failed self-test".into(),
+            ))
+        }
+        ic_fips::State::Uninitialized | ic_fips::State::SelfTestInProgress => {}
+    }
+    let report = ic_fips::initialize()
+        .map_err(|e| CryptoError::SelfTestFailed(format!("IronCrypto self-tests: {e}")))?;
+    if !report.all_passed() {
+        let failed: Vec<_> = report.failures().map(|f| f.algorithm).collect();
+        return Err(CryptoError::SelfTestFailed(format!(
+            "IronCrypto self-tests failed: {}",
+            failed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 impl FipsCrypto {
     /// Create new FIPS crypto module
     pub fn new(mode: FipsMode) -> CryptoResult<Self> {
@@ -333,20 +365,7 @@ impl FipsCrypto {
         let drbg = if mode == FipsMode::Disabled {
             None
         } else {
-            // IronCrypto's pre-operational self-tests: a known-answer test for
-            // every algorithm `ic-fips` covers, the DRBG among them. A first
-            // failure latches `ic-fips` in its error state for the life of the
-            // process. A later call re-runs them and reports without latching,
-            // so the report is checked here too.
-            let report = ic_fips::initialize()
-                .map_err(|e| CryptoError::SelfTestFailed(format!("IronCrypto self-tests: {e}")))?;
-            if !report.all_passed() {
-                let failed: Vec<_> = report.failures().map(|f| f.algorithm).collect();
-                return Err(CryptoError::SelfTestFailed(format!(
-                    "IronCrypto self-tests failed: {}",
-                    failed.join(", ")
-                )));
-            }
+            power_on_self_tests()?;
             let rng = ic_drbg::Rng::from_os()
                 .map_err(|e| CryptoError::RngFailed(format!("seeding HMAC_DRBG: {e}")))?;
             Some(parking_lot::Mutex::new(rng))
@@ -637,7 +656,8 @@ impl FipsCrypto {
     pub fn sha256(&self, data: &[u8]) -> CryptoResult<[u8; 32]> {
         self.require_approved("sha2-256")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha256::digest(data))
+        ic_hash::Sha256::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-256 refused: {e}")))
     }
 
     /// SHA-384 hash
@@ -648,7 +668,8 @@ impl FipsCrypto {
     pub fn sha384(&self, data: &[u8]) -> CryptoResult<[u8; 48]> {
         self.require_approved("sha2-384")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha384::digest(data))
+        ic_hash::Sha384::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-384 refused: {e}")))
     }
 
     /// SHA-512 hash
@@ -659,7 +680,8 @@ impl FipsCrypto {
     pub fn sha512(&self, data: &[u8]) -> CryptoResult<[u8; 64]> {
         self.require_approved("sha2-512")?;
         use ic_core::traits::Digest;
-        Ok(ic_hash::Sha512::digest(data))
+        ic_hash::Sha512::digest(data)
+            .map_err(|e| CryptoError::SelfTestFailed(format!("SHA-512 refused: {e}")))
     }
 
     // ========================================================================

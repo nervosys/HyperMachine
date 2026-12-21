@@ -116,7 +116,7 @@ impl Daemon {
     }
 
     async fn wait_ready(&mut self) {
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
@@ -308,7 +308,7 @@ async fn a_daemon_without_a_delegated_cgroup_moves_into_a_scope_and_caps_sandbox
         eprintln!("skipping: no delegated cgroup, and systemd-run cannot make one");
         return;
     }
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let ours = cgroup_of(std::process::id());
 
     let scratch = Scratch::new("scope");
@@ -366,7 +366,7 @@ async fn a_process_sandbox_over_its_memory_loses_its_largest_process_and_lives_o
     let kernel = ProcessSandbox::new().controls().enforces(Control::Memory);
     let scratch = Scratch::new("memory");
     let daemon = Daemon::start_with(&scratch, &agent, &["--process-scope", "off"]).await;
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let created: Value = client
         .post(format!("{}/sandboxes", daemon.base_url))
         .json(&json!({ "templateID": "base", "timeout": 120, "memoryMB": 256 }))
@@ -444,7 +444,7 @@ async fn a_process_sandbox_has_other_users_and_deleting_it_removes_their_files()
         log()
     );
 
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let created: Value = client
         .post(format!("{}/sandboxes", daemon.base_url))
         .json(&json!({ "templateID": "base", "timeout": 120 }))
@@ -515,7 +515,7 @@ async fn a_process_sandbox_gets_its_cores_and_no_more() {
         "the watch runs exactly where the kernel caps nothing:\n{}",
         log()
     );
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let created: Value = client
         .post(format!("{}/sandboxes", daemon.base_url))
         .json(&json!({ "templateID": "base", "timeout": 120, "cpuCount": 1 }))
@@ -599,7 +599,7 @@ async fn held_to_its_disk_cap(fuse: bool) {
         args.extend(["--process-disk-fuse", "off"]);
     }
     let daemon = Daemon::start_with(&scratch, &agent, &args).await;
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let created: Value = client
         .post(format!("{}/sandboxes", daemon.base_url))
         .json(&json!({ "templateID": "base", "timeout": 120 }))
@@ -793,7 +793,7 @@ async fn e2b_and_envd_drive_process_sandboxes_across_pause_and_resume() {
     };
     let scratch = Scratch::new("e2b");
     let daemon = Daemon::start(&scratch, &agent).await;
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
 
     // Create a sandbox through E2B's POST /sandboxes with envVars.
     let resp = client
@@ -944,7 +944,7 @@ async fn daytona_v0_and_v2_drive_process_sandboxes_with_persistent_sessions() {
     };
     let scratch = Scratch::new("daytona");
     let daemon = Daemon::start(&scratch, &agent).await;
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
 
     // --- Daytona 0.x ---
     let dto: Value = client

@@ -127,7 +127,8 @@ fn identify(snapshot: &Path) -> Result<(String, Header)> {
     // Parsing validates the magic and the version; the digest is of the
     // bytes as they are on disk, not of a re-encoding of what they parse to.
     let header = super::file::Snapshot::read_header(&mut std::io::Cursor::new(&named))?.header;
-    let digest = ic_hash::Sha256::digest(&named);
+    let digest = ic_hash::Sha256::digest(&named)
+        .map_err(|e| Error::Config(format!("hashing {}: {e}", snapshot.display())))?;
     let hex = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok((hex, header))
 }

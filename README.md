@@ -385,8 +385,8 @@ cargo bench -p hv2-core --bench crypto_bench
 
 > Numbers are hardware- and backend-dependent, and these predate the move to
 > IronCrypto. Run the command above to measure the current backend on your own
-> hardware. `ring` is still used elsewhere in the workspace (for example as
-> rustls's default provider); see `docs/FIPS.md`.
+> hardware. TLS also runs on IronCrypto now, through `ic-rustls`; there is no
+> `ring` in the build. See `docs/FIPS.md`.
 
 ## Project Structure
 

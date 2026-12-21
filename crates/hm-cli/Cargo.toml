@@ -50,7 +50,7 @@ serde = { workspace = true }
 serde_yaml_ng = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 dirs = "7.0"
-reqwest = { workspace = true, features = ["rustls-tls", "stream"] }
+reqwest = { workspace = true, features = ["stream"] }
 
 # MCP HTTP server
 axum = { workspace = true }

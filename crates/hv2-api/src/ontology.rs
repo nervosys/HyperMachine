@@ -5002,6 +5002,39 @@ impl HyperMachineOntology {
                     .to_string(),
             },
             Guardrail {
+                id: "egress-relay-refuses-tls-1-2".to_string(),
+                severity: GuardrailSeverity::Warning,
+                title: "HTTPS through the egress relay is TLS 1.3 only, in both directions"
+                    .to_string(),
+                description: "When a sandbox's network rules inject headers or substitute \
+                    secrets, the node's egress relay terminates the guest's TLS and opens its \
+                    own to the upstream. Both sides speak TLS 1.3 only, as all of \
+                    HyperMachine's TLS does. A guest client that speaks only TLS 1.2 \
+                    (BusyBox 1.37 `wget` and `ssl_client`, which the wasm backend's guests \
+                    use) fails its handshake with the relay, and an upstream server that \
+                    speaks only TLS 1.2 cannot be reached through it. The relay's TLS runs on \
+                    IronCrypto, which holds no CMVP certificate, in the FIPS build as in the \
+                    default one."
+                    .to_string(),
+                applies_to: [
+                    "create_sandbox",
+                    "create_sandbox_v2",
+                    "update_sandbox_network",
+                    "sandbox_egress_network",
+                ]
+                .into_iter()
+                .flat_map(|id| [id.to_string(), format!("node_{id}")])
+                .collect(),
+                condition: "A sandbox whose rules intercept HTTPS runs a TLS 1.2-only client, \
+                    or calls a TLS 1.2-only server through an intercepted host."
+                    .to_string(),
+                mitigation: "Use a TLS 1.3 client in the guest (curl, Python, Node), or \
+                    leave that host out of the rules that intercept, so its TLS passes \
+                    through untouched and no secret is substituted into it."
+                    .to_string(),
+                reference: "docs/FIPS.md".to_string(),
+            },
+            Guardrail {
                 id: "public-ports-expose-guest-services".to_string(),
                 severity: GuardrailSeverity::Warning,
                 title: "A public port puts a guest service on a listener the operator \
@@ -8989,6 +9022,7 @@ mod tests {
             "daytona-git-credentials-enter-the-guest",
             "process-backend-shares-the-host-kernel",
             "wasm-backend-is-software-isolation",
+            "egress-relay-refuses-tls-1-2",
             "varstore-erase-and-import-are-operator-only",
             "varstore-is-never-restored-from-snapshots",
             "gpu-sandbox-confinement-is-gcpus-and-unverified",

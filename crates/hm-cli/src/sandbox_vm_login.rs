@@ -347,7 +347,7 @@ mod tests {
             Instant::now() + Duration::from_secs(10),
             "st",
         ));
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
         let stray = client
             .get(format!("http://127.0.0.1:{port}/favicon.ico"))
             .send()

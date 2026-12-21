@@ -611,7 +611,8 @@ impl LoadedBoot {
     /// to enforce on.
     pub fn primary_image_digest(&self) -> Result<String> {
         use ic_core::traits::Digest;
-        let hash = ic_hash::Sha256::digest(self.primary_image());
+        let hash = ic_hash::Sha256::digest(self.primary_image())
+            .map_err(|e| crate::Error::InvalidState(format!("SHA-256 of the boot image: {e}")))?;
         Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
 

@@ -16,7 +16,7 @@ fips = ["hv2-tls/fips", "hv2-api/fips", "hv2-net/fips", "hv2-cluster/fips"]
 
 [dependencies]
 hv2-core = { path = "../hv2-core", version = "1.2.0" }
-hv2-tls = { path = "../hv2-tls", version = "1.2.0" }
+hv2-tls = { path = "../hv2-tls", version = "1.2.0", features = ["certs"] }
 hv2-agent = { path = "../hv2-agent", version = "1.2.0" }
 hv2-api = { path = "../hv2-api", version = "1.2.0" }
 hv2-net = { path = "../hv2-net", version = "1.2.0" }
@@ -35,7 +35,6 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }
 sha2 = "0.11"
-ring = "0.17"
 reqwest = { workspace = true }
 flate2 = { workspace = true }
 tar = { version = "0.4", default-features = false }
@@ -48,13 +47,19 @@ tokio-rustls = { workspace = true }
 subtle = { version = "2.6", default-features = false }
 tempfile = "3"
 
+# Registry logins: HMAC-SHA256 for ECR's SigV4, RS256 for GCP's assertion.
+ic-rsa = "0.11.0"
+ic-core = "0.11.0"
+ic-hash = "0.11.0"
+ic-mac = "0.11.0"
+ic-pkix = "0.11.0"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 hv2-quotafs = { path = "../hv2-quotafs", version = "1.2.0" }
 
 [dev-dependencies]
 # A fresh RSA key per test run; see cloud_login.rs.
-ic-rsa = "0.2.2"
-ic-drbg = "0.2.2"
+ic-drbg = "0.11.0"
 
 [[bin]]
 name = "hv2-sandboxd"

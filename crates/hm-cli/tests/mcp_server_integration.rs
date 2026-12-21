@@ -283,7 +283,7 @@ async fn spawn_server(
 
 /// GET `path` and return the status code. No proxy from the environment.
 async fn get_status(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> u16 {
-    let client = reqwest::Client::builder()
+    let client = hv2_tls::http_client_builder()
         .no_proxy()
         .build()
         .expect("client");

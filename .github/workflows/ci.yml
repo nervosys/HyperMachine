@@ -343,7 +343,7 @@ jobs:
                   fi
 
     fips:
-        name: FIPS Build (AWS-LC validated module)
+        name: FIPS Build (IronCrypto, approved algorithms)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -354,18 +354,25 @@ jobs:
             - name: Install protoc
               run: python tools/ci-install-protoc.py
 
-            # AWS-LC's FIPS module is built from source: CMake, Go and a C
-            # compiler, all on the runner image already. Fail early and say
-            # which, rather than deep inside a build script.
-            - name: Check the FIPS build's tools
-              run: cmake --version && go version && cc --version
+            # Every TLS algorithm is IronCrypto's, through ic-rustls. A
+            # dependency that turns on rustls' `ring` or `aws-lc-rs` feature
+            # (tokio-rustls' and reqwest's defaults both do) would bring a
+            # second crypto library back; no feature of any crate may.
+            - name: No build reaches ring or AWS-LC
+              shell: bash
+              run: |
+                  for crate in ring aws-lc-rs aws-lc-sys aws-lc-fips-sys; do
+                      if cargo tree --workspace --all-features --target all -e normal,build,dev -i "$crate" 2>/dev/null | grep -q .; then
+                          cargo tree --workspace --all-features --target all -e normal,build,dev -i "$crate"
+                          echo "::error::$crate is in the build"
+                          exit 1
+                      fi
+                  done
 
-            # The provider must report FIPS mode on every component. A
-            # dependency one patch version back made it report otherwise
-            # (rustls-webpki 0.103.14), which would have made --fips refuse a
-            # correct build; this is what catches the next one.
-            - name: The FIPS provider reports FIPS mode
-              run: cargo test -p hv2-tls --features fips
+            # The FIPS build offers only approved suites and groups, and
+            # --fips puts IronCrypto in approved mode after its self-tests.
+            - name: The FIPS build offers only approved algorithms
+              run: cargo test -p hv2-tls --features fips,certs
 
             - name: The control plane starts with --fips, and a default build refuses
               shell: bash
@@ -377,7 +384,7 @@ jobs:
                   set -e
                   cat fips.log
                   test "$code" -eq 124
-                  grep -q "FIPS mode: TLS on AWS-LC's validated module" fips.log
+                  grep -q "FIPS mode: IronCrypto in approved mode" fips.log
                   cargo build -p hv2-cluster --bin hv2-control-plane
                   if target/debug/hv2-control-plane --fips --port 59813 --proxy-port 59814; then
                       echo "::error::a default build accepted --fips"

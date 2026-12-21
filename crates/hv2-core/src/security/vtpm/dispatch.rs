@@ -589,7 +589,7 @@ mod tests {
 
     fn sha256(data: &[u8]) -> Vec<u8> {
         use ic_core::traits::Digest;
-        ic_hash::Sha256::digest(data).to_vec()
+        ic_hash::Sha256::digest(data).expect("SHA-256").to_vec()
     }
 
     #[test]

@@ -324,7 +324,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         hv2_tls::install_default();
         let issued =
-            rcgen::generate_simple_self_signed(vec!["resolver.example.test".into()]).unwrap();
+            hv2_tls::certs::generate_simple_self_signed(vec!["resolver.example.test".into()])
+                .unwrap();
         let config = hv2_tls::server_config_builder()
             .with_no_client_auth()
             .with_single_cert(
@@ -372,7 +373,7 @@ mod tests {
             &format!("https://resolver.example.test:{}/dns-query", address.port()),
         )
         .unwrap();
-        policy.client = reqwest::Client::builder()
+        policy.client = hv2_tls::http_client_builder()
             .no_proxy()
             .http1_only()
             .add_root_certificate(reqwest::Certificate::from_der(issued.cert.der()).unwrap())
@@ -480,7 +481,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = hv2_tls::http_client_builder().no_proxy().build().unwrap();
         let path = format!("{base}/sandboxes/sandbox-a/domains/app.example.com");
         assert_eq!(
             client

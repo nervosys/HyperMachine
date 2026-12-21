@@ -553,7 +553,7 @@ fn aggregate_report(
 }
 
 async fn scrape_metrics_loop(url: String, mut stop_rx: watch::Receiver<bool>) -> MetricsSummary {
-    let client = reqwest::Client::builder()
+    let client = hv2_tls::http_client_builder()
         .timeout(Duration::from_secs(3))
         .build()
         .ok();

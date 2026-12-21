@@ -102,7 +102,7 @@ impl Mtls {
         .build()
         .map_err(Error::other)?;
         let mut config = rustls::ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
             .map_err(Error::other)?
             .with_client_cert_verifier(verifier)
             .with_single_cert(self.certs.clone(), self.key.clone_key())
@@ -119,7 +119,7 @@ impl Mtls {
     /// The certificate and key do not go together.
     pub fn client_config(&self) -> std::io::Result<rustls::ClientConfig> {
         let mut config = rustls::ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
             .map_err(Error::other)?
             .with_root_certificates(Arc::clone(&self.roots))
             .with_client_auth_cert(self.certs.clone(), self.key.clone_key())
@@ -174,7 +174,7 @@ impl Mtls {
                 inner,
                 name: self.node_name.clone(),
             }));
-        Ok(reqwest::Client::builder()
+        Ok(hv2_tls::http_client_builder()
             .use_preconfigured_tls(config)
             .connect_timeout(std::time::Duration::from_secs(5)))
     }
@@ -236,9 +236,9 @@ mod tests {
         key: String,
     }
 
-    fn ca() -> (rcgen::Issuer<'static, rcgen::KeyPair>, String) {
-        let key = rcgen::KeyPair::generate().expect("a key");
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    fn ca() -> (rcgen::Issuer<'static, hv2_tls::certs::KeyPair>, String) {
+        let key = hv2_tls::certs::KeyPair::generate().expect("a key");
+        let mut params = hv2_tls::certs::params(Vec::<String>::new()).expect("params");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
         params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
         let pem = params.self_signed(&key).expect("self-signed").pem();
@@ -246,12 +246,12 @@ mod tests {
     }
 
     fn issue(
-        ca: &rcgen::Issuer<'static, rcgen::KeyPair>,
+        ca: &rcgen::Issuer<'static, hv2_tls::certs::KeyPair>,
         name: &str,
         usages: Vec<rcgen::ExtendedKeyUsagePurpose>,
     ) -> Issued {
-        let key = rcgen::KeyPair::generate().expect("a key");
-        let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).expect("params");
+        let key = hv2_tls::certs::KeyPair::generate().expect("a key");
+        let mut params = hv2_tls::certs::params(vec![name.to_string()]).expect("params");
         params.extended_key_usages = usages;
         let cert = params.signed_by(&key, ca).expect("signed");
         Issued {
@@ -401,7 +401,7 @@ mod tests {
 
         // Trusting the cluster's CA, but presenting nothing.
         let anonymous = rustls::ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
             .expect("versions")
             .with_root_certificates(Arc::clone(&control.roots))
             .with_no_client_auth();

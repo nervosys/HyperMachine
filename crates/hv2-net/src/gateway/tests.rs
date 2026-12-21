@@ -1057,14 +1057,14 @@ async fn an_egress_proxy_that_refuses_fails_closed() {
 async fn header_echo_upstream(
     name: &str,
 ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
-    let key = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec![name.to_string()])
+    let key = hv2_tls::certs::KeyPair::generate().unwrap();
+    let cert = hv2_tls::certs::params(vec![name.to_string()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
     let der = cert.der().clone();
     let config = rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
@@ -1184,7 +1184,7 @@ async fn interception_injects_the_header_and_the_guest_never_holds_it() {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(authority.ca_der().clone()).unwrap();
     let config = rustls::ClientConfig::builder_with_provider(hv2_tls::provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -1237,7 +1237,7 @@ async fn interception_refuses_an_upstream_that_is_not_the_name() {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(authority.ca_der().clone()).unwrap();
     let config = rustls::ClientConfig::builder_with_provider(hv2_tls::provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();

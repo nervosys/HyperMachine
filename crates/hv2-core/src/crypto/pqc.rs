@@ -515,7 +515,8 @@ impl FipsCrypto {
             let mut ek = [0u8; m::ENCAPS_KEY_LEN];
             let mut dk = Zeroizing::new([0u8; m::DECAPS_KEY_LEN]);
             let (d, z) = split_seed(&seed);
-            Kem::keygen_deterministic(d, z, &mut ek, &mut dk);
+            Kem::keygen_deterministic(d, z, &mut ek, &mut dk)
+                .map_err(|e| CryptoError::KeyGenerationFailed(format!("ML-KEM: {e}")))?;
 
             // FIPS 140-3's pairwise consistency test: the two halves must
             // agree on a secret before the pair is handed to anyone.
@@ -524,7 +525,8 @@ impl FipsCrypto {
             let mut ct = [0u8; m::CIPHERTEXT_LEN];
             let mut sent = Zeroizing::new([0u8; m::SHARED_SECRET_LEN]);
             let mut received = Zeroizing::new([0u8; m::SHARED_SECRET_LEN]);
-            Kem::encapsulate_deterministic(&msg, &ek, &mut ct, &mut sent);
+            Kem::encapsulate_deterministic(&msg, &ek, &mut ct, &mut sent)
+                .map_err(|e| CryptoError::KeyDerivationFailed(format!("ML-KEM: {e}")))?;
             Kem::decapsulate(&dk, &ct, &mut received)
                 .map_err(|e| CryptoError::KeyDerivationFailed(format!("ML-KEM: {e}")))?;
             if *sent != *received {
@@ -563,7 +565,8 @@ impl FipsCrypto {
                 .map_err(|_| CryptoError::InvalidInput("invalid ML-KEM public key".into()))?;
             let mut ct = [0u8; m::CIPHERTEXT_LEN];
             let mut ss = [0u8; m::SHARED_SECRET_LEN];
-            Kem::encapsulate_deterministic(&msg, ek, &mut ct, &mut ss);
+            Kem::encapsulate_deterministic(&msg, ek, &mut ct, &mut ss)
+                .map_err(|e| CryptoError::KeyDerivationFailed(format!("ML-KEM: {e}")))?;
             (ct.to_vec(), ss.to_vec())
         });
 
@@ -596,7 +599,8 @@ impl FipsCrypto {
             let mut ek = [0u8; m::ENCAPS_KEY_LEN];
             let mut dk = Zeroizing::new([0u8; m::DECAPS_KEY_LEN]);
             let (d, z) = split_seed(seed);
-            Kem::keygen_deterministic(d, z, &mut ek, &mut dk);
+            Kem::keygen_deterministic(d, z, &mut ek, &mut dk)
+                .map_err(|e| CryptoError::KeyGenerationFailed(format!("ML-KEM: {e}")))?;
             let ct: &[u8; m::CIPHERTEXT_LEN] = ciphertext.data[..]
                 .try_into()
                 .map_err(|_| CryptoError::InvalidInput("invalid ML-KEM ciphertext".into()))?;

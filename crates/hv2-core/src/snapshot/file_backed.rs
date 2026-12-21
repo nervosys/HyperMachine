@@ -275,6 +275,7 @@ pub fn digest(file: &std::fs::File, len: u64, path: &Path) -> Result<String> {
     }
     let hex: String = hasher
         .finalize()
+        .map_err(|e| Error::Config(format!("hashing {}: {e}", path.display())))?
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();

@@ -138,7 +138,7 @@ impl ApiClient {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             sandbox_base_url: sandbox_base_url.trim_end_matches('/').to_string(),
-            client: reqwest::Client::builder()
+            client: hv2_tls::http_client_builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .expect("Failed to create HTTP client"),

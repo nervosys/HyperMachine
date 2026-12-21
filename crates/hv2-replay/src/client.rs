@@ -151,7 +151,7 @@ impl ReplayClient {
             .into_iter()
             .map(|e| e.trim_end_matches('/').to_string())
             .collect();
-        let http = Client::builder()
+        let http = hv2_tls::http_client_builder()
             .timeout(cfg.request_timeout)
             .pool_max_idle_per_host(cfg.max_idle_per_host.max(64))
             .tcp_nodelay(true)

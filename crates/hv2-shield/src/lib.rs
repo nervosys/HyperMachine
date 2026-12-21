@@ -67,6 +67,7 @@ pub type Result<T> = std::result::Result<T, ShieldError>;
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     use ic_core::traits::Digest;
     ic_hash::Sha256::digest(data)
+        .expect("IronCrypto refuses only in its error state, after a failed self-test")
 }
 
 /// Lowercase hex of `bytes`.

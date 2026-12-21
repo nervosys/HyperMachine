@@ -860,7 +860,7 @@ impl GcpuClient {
                     }
                 }
                 let config = rustls::ClientConfig::builder_with_provider(hv2_tls::provider())
-                    .with_safe_default_protocol_versions()
+                    .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
                     .map_err(|e| SandboxError::Runtime(format!("TLS config: {e}")))?
                     .with_root_certificates(roots)
                     .with_no_client_auth();

@@ -469,7 +469,7 @@ mod tests {
         let connector = PrivateNodeConnector {
             store: store.clone(),
             source: source.clone(),
-            client: reqwest::Client::new(),
+            client: hv2_tls::http_client_new(),
             token: reqwest::header::HeaderValue::from_static("owned-test"),
         };
         let active = Arc::new(AtomicBool::new(true));
@@ -788,7 +788,7 @@ mod tests {
         if anonymous {
             // Negative fixture only: present no client certificate, while
             // allowing server verification so rejection is at the TLS server.
-            connector.client = reqwest::Client::builder()
+            connector.client = hv2_tls::http_client_builder()
                 .http1_only()
                 .no_proxy()
                 .danger_accept_invalid_certs(true)
@@ -1145,7 +1145,7 @@ mod tests {
         let connector = PrivateNodeConnector {
             store,
             source,
-            client: reqwest::Client::new(),
+            client: hv2_tls::http_client_new(),
             token: reqwest::header::HeaderValue::from_static("owned-test"),
         };
         let current = connector

@@ -302,7 +302,7 @@ async fn call(
     key: Option<&str>,
     body: Option<Value>,
 ) -> (u16, Value) {
-    let mut request = reqwest::Client::new().request(method, format!("{base}{path}"));
+    let mut request = hv2_tls::http_client_new().request(method, format!("{base}{path}"));
     if let Some(key) = key {
         request = request.header("x-api-key", key);
     }
@@ -542,7 +542,7 @@ async fn an_administrator_makes_lists_and_revokes_keys() {
 #[tokio::test]
 async fn the_secret_is_not_cacheable() {
     let w = world().await;
-    let response = reqwest::Client::new()
+    let response = hv2_tls::http_client_new()
         .post(format!("{}/keys", w.base))
         .header("x-api-key", ADMIN)
         .json(&member_body("red", "carol"))
@@ -1060,7 +1060,7 @@ async fn requests_are_validated_by_the_policy_files_rules() {
         assert_eq!(post_key(&w.base, ADMIN, body).await.0, 400);
     }
     // Not JSON at all.
-    let code = reqwest::Client::new()
+    let code = hv2_tls::http_client_new()
         .post(format!("{}/keys", w.base))
         .header("x-api-key", ADMIN)
         .body("nope")

@@ -1817,7 +1817,7 @@ impl VM {
             }
             (Some(recorded), Some(store)) => (recorded, store),
         };
-        let differs = store.digest() != recorded.sha256;
+        let differs = store.digest()? != recorded.sha256;
         if differs {
             tracing::warn!(
                 "VM '{}': variable store {} differs from snapshot",
@@ -2351,10 +2351,15 @@ impl VM {
             memory_image: image_name,
             memory_base,
             file_ranges,
-            varstore: self.varstore().map(|store| snapshot_file::VarStoreRecord {
-                sha256: store.digest(),
-                locked: store.locked(),
-            }),
+            varstore: self
+                .varstore()
+                .map(|store| -> Result<_> {
+                    Ok(snapshot_file::VarStoreRecord {
+                        sha256: store.digest()?,
+                        locked: store.locked(),
+                    })
+                })
+                .transpose()?,
         };
 
         let mut file = std::io::BufWriter::new(snapshot_file::create_new(path)?);

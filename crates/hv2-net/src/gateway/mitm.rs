@@ -57,7 +57,7 @@ fn provider() -> Arc<CryptoProvider> {
 /// with, so a guest paused on one host and resumed on another needs the
 /// second to sign with the same key.
 pub struct Authority {
-    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    issuer: rcgen::Issuer<'static, hv2_tls::certs::KeyPair>,
     ca_der: CertificateDer<'static>,
     ca_pem: String,
     key_pem: String,
@@ -69,8 +69,7 @@ pub struct Authority {
 /// leaf's issuer is this name, and a certificate reloaded with its key must
 /// issue leaves a guest holding the original certificate accepts.
 fn ca_params() -> io::Result<rcgen::CertificateParams> {
-    let mut params =
-        rcgen::CertificateParams::new(Vec::<String>::new()).map_err(io::Error::other)?;
+    let mut params = hv2_tls::certs::params(Vec::<String>::new()).map_err(io::Error::other)?;
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
     params.key_usages = vec![
         rcgen::KeyUsagePurpose::KeyCertSign,
@@ -96,7 +95,7 @@ impl Authority {
     ///
     /// Key generation or self-signing failed.
     pub fn generate() -> io::Result<Self> {
-        let key = rcgen::KeyPair::generate().map_err(io::Error::other)?;
+        let key = hv2_tls::certs::KeyPair::generate().map_err(io::Error::other)?;
         let key_pem = key.serialize_pem();
         let certificate = ca_params()?.self_signed(&key).map_err(io::Error::other)?;
         let ca_pem = certificate.pem();
@@ -111,7 +110,7 @@ impl Authority {
     /// Either does not parse.
     pub fn from_pem(ca_pem: &str, key_pem: &str) -> io::Result<Self> {
         use rustls::pki_types::pem::PemObject;
-        let key = rcgen::KeyPair::from_pem(key_pem).map_err(io::Error::other)?;
+        let key = hv2_tls::certs::KeyPair::from_pem(key_pem).map_err(io::Error::other)?;
         let ca_der = CertificateDer::from_pem_slice(ca_pem.as_bytes())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
             .into_owned();
@@ -122,7 +121,7 @@ impl Authority {
         ca_der: CertificateDer<'static>,
         ca_pem: String,
         key_pem: String,
-        key: rcgen::KeyPair,
+        key: hv2_tls::certs::KeyPair,
     ) -> io::Result<Self> {
         Ok(Self {
             issuer: rcgen::Issuer::new(ca_params()?, key),
@@ -158,8 +157,8 @@ impl Authority {
         if let Some(leaf) = self.leaves.lock().get(name) {
             return Some(Arc::clone(leaf));
         }
-        let key = rcgen::KeyPair::generate().ok()?;
-        let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).ok()?;
+        let key = hv2_tls::certs::KeyPair::generate().ok()?;
+        let mut params = hv2_tls::certs::params(vec![name.to_string()]).ok()?;
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, name);
@@ -189,10 +188,10 @@ impl Authority {
     ///
     /// # Errors
     ///
-    /// The provider refused the default protocol versions, which it does not.
+    /// The provider refused TLS 1.3, which it does not.
     pub fn server_config(self: &Arc<Self>) -> io::Result<Arc<ServerConfig>> {
         let mut config = ServerConfig::builder_with_provider(Arc::clone(&self.provider))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
             .map_err(io::Error::other)?
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(LeafResolver(Arc::clone(self))));
@@ -225,7 +224,7 @@ pub fn upstream_config(extra: &[CertificateDer<'static>]) -> io::Result<Arc<Clie
         roots.add(root.clone()).map_err(io::Error::other)?;
     }
     let mut config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .map_err(io::Error::other)?
         .with_root_certificates(roots)
         .with_no_client_auth();

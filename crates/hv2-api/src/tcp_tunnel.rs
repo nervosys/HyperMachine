@@ -154,7 +154,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let response = reqwest::Client::new()
+        let response = hv2_tls::http_client_new()
             .get(format!("http://{address}/tcp"))
             .header("connection", "upgrade")
             .header("upgrade", PROTOCOL)

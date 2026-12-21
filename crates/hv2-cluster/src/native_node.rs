@@ -238,15 +238,15 @@ pub(crate) mod tests {
     }
     pub(crate) fn identity(name: &str) -> Identity {
         let directory = tempfile::tempdir().unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let key = hv2_tls::certs::KeyPair::generate().unwrap();
+        let mut params = hv2_tls::certs::params(Vec::<String>::new()).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
         params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
         let ca = params.self_signed(&key).unwrap().pem();
         let issuer = rcgen::Issuer::new(params, key);
         let make = |stem: &str, name: &str, usage| {
-            let key = rcgen::KeyPair::generate().unwrap();
-            let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+            let key = hv2_tls::certs::KeyPair::generate().unwrap();
+            let mut params = hv2_tls::certs::params(vec![name.to_owned()]).unwrap();
             params.extended_key_usages = vec![usage];
             let cert = params.signed_by(&key, &issuer).unwrap().pem();
             let ca_path = directory.path().join(format!("{stem}-ca.pem"));

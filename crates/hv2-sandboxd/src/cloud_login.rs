@@ -20,8 +20,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    ring::hmac::sign(&key, data).as_ref().to_vec()
+    use ic_core::traits::Mac;
+    ic_mac::Hmac::<ic_hash::Sha256>::mac(key, data)
+        .expect("IronCrypto refuses only in its error state, after a failed self-test")
+        .to_vec()
 }
 
 /// `YYYYMMDDTHHMMSSZ` for a Unix time.
@@ -190,6 +192,43 @@ fn pem_der(pem: &str) -> Result<Vec<u8>, String> {
     hv2_guest_agent::b64::decode(&body).ok_or_else(|| "the private key is not PEM".to_string())
 }
 
+/// The RSA key in a PKCS#8 DER document, rebuilt from its primes so it
+/// signs on the CRT path, and checked to be the key the file names.
+fn rsa_private_key(pkcs8: &[u8]) -> Result<ic_rsa::RsaPrivateKey, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("the service account's private key: {e}");
+    let info = ic_pkix::PrivateKeyInfo::from_der(pkcs8).map_err(|e| bad(&e))?;
+    let ic_pkix::PrivateKeyInfo::Rsa {
+        modulus,
+        public_exponent,
+        prime1,
+        prime2,
+        ..
+    } = info
+    else {
+        return Err(bad(&"not an RSA key"));
+    };
+    let key =
+        ic_rsa::RsaPrivateKey::from_primes(prime1, prime2, public_exponent).map_err(|e| bad(&e))?;
+    let mut n = vec![0u8; key.size()];
+    key.public_key()
+        .modulus_bytes(&mut n)
+        .map_err(|e| bad(&e))?;
+    let stated = modulus
+        .iter()
+        .skip_while(|b| **b == 0)
+        .copied()
+        .collect::<Vec<_>>();
+    let derived = n
+        .iter()
+        .skip_while(|b| **b == 0)
+        .copied()
+        .collect::<Vec<_>>();
+    if stated != derived {
+        return Err(bad(&"its primes do not make its modulus"));
+    }
+    Ok(key)
+}
+
 /// A service account's signed assertion, for `aud`, issued at `now`.
 pub(crate) fn gcp_assertion(key: &Value, now: u64) -> Result<String, String> {
     let email = key["client_email"]
@@ -214,16 +253,10 @@ pub(crate) fn gcp_assertion(key: &Value, now: u64) -> Result<String, String> {
         crate::identity::b64url(header.to_string().as_bytes()),
         crate::identity::b64url(claims.to_string().as_bytes())
     );
-    let pair = ring::signature::RsaKeyPair::from_pkcs8(&pem_der(pem)?)
-        .map_err(|e| format!("the service account's private key: {e}"))?;
-    let mut signature = vec![0u8; pair.public().modulus_len()];
-    pair.sign(
-        &ring::signature::RSA_PKCS1_SHA256,
-        &ring::rand::SystemRandom::new(),
-        signing_input.as_bytes(),
-        &mut signature,
-    )
-    .map_err(|e| format!("signing the assertion: {e}"))?;
+    let key = rsa_private_key(&pem_der(pem)?)?;
+    let mut signature = vec![0u8; key.size()];
+    ic_rsa::Pkcs1Sha256::sign(&key, signing_input.as_bytes(), &mut signature)
+        .map_err(|e| format!("signing the assertion: {e}"))?;
     Ok(format!(
         "{signing_input}.{}",
         crate::identity::b64url(&signature)
@@ -405,20 +438,12 @@ mod tests {
         let header: Value = serde_json::from_slice(&b64url_decode(parts[0])).unwrap();
         assert_eq!(header["alg"], "RS256");
 
-        let pair = ring::signature::RsaKeyPair::from_pkcs8(&pem_der(pem).unwrap()).unwrap();
-        let public = ring::signature::UnparsedPublicKey::new(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-            ring::signature::KeyPair::public_key(&pair)
-                .as_ref()
-                .to_vec(),
-        );
+        let private = rsa_private_key(&pem_der(pem).unwrap()).unwrap();
+        let public = private.public_key();
         let signed = format!("{}.{}", parts[0], parts[1]);
-        assert!(public
-            .verify(signed.as_bytes(), &b64url_decode(parts[2]))
-            .is_ok());
-        assert!(public
-            .verify(b"something else", &b64url_decode(parts[2]))
-            .is_err());
+        let signature = b64url_decode(parts[2]);
+        assert!(ic_rsa::Pkcs1Sha256::verify(public, signed.as_bytes(), &signature).is_ok());
+        assert!(ic_rsa::Pkcs1Sha256::verify(public, b"something else", &signature).is_err());
     }
 
     fn b64url_decode(s: &str) -> Vec<u8> {

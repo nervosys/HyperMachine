@@ -151,7 +151,7 @@ async fn machines_are_placed_found_and_kept_to_their_team_across_nodes() {
     let _server = Owned(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     // Every request also claims to be blue: the control plane must not
     // forward a client's team.
     let send = |method: reqwest::Method, path: &str, key: &str, body: Option<Value>| {
@@ -409,7 +409,7 @@ async fn a_machine_snapshots_disk_keeps_its_file_name_through_the_control_plane(
     let _server = Owned(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));
-    let response = reqwest::Client::new()
+    let response = hv2_tls::http_client_new()
         .get(format!("{base}/machines/web-01/snapshots/snap/disk"))
         .header("x-api-key", "red-key")
         .send()
@@ -556,7 +556,7 @@ async fn a_machines_reverse_port_is_carried_to_its_node_as_its_team() {
     let _server = Owned(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));
-    let http = reqwest::Client::builder().http1_only().build().unwrap();
+    let http = hv2_tls::http_client_builder().http1_only().build().unwrap();
     // Every request also claims to be blue: the control plane must not
     // forward a client's team.
     let upgrade = |path: &str, key: &str| {

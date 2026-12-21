@@ -1264,7 +1264,7 @@ mod tests {
                 serve_one(stream, routes, peer).await;
             });
             let request = tokio::spawn(async move {
-                let mut request = reqwest::Client::new()
+                let mut request = hv2_tls::http_client_new()
                     .get(format!("http://{address}/"))
                     .header("host", "9000-sbx_owned.test");
                 if grpc {

@@ -144,7 +144,7 @@ pub struct RemoteSpanExporter {
 impl RemoteSpanExporter {
     /// Create a new remote span exporter.
     pub fn new(config: RemoteSpanExporterConfig) -> Result<Self, TracerError> {
-        let mut builder = reqwest::Client::builder()
+        let mut builder = hv2_tls::http_client_builder()
             .timeout(config.timeout)
             .pool_max_idle_per_host(4);
 
