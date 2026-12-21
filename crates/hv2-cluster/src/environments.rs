@@ -685,7 +685,7 @@ mod tests {
         team: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut request = reqwest::Client::new().request(
+        let mut request = hv2_tls::http_client_new().request(
             reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
             format!("{base}{path}"),
         );

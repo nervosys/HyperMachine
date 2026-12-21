@@ -365,7 +365,7 @@ mod tests {
             });
             Self {
                 url,
-                client: reqwest::Client::new(),
+                client: hv2_tls::http_client_new(),
                 state,
                 task,
             }

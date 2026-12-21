@@ -158,7 +158,7 @@ async fn e2b_and_envd_drive_a_wasm_machine_that_pauses_resumes_and_forks() {
         &["--snapshot-store", store_arg],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -512,7 +512,7 @@ async fn a_wasm_machine_on_a_network_node_is_behind_its_own_gateway() {
     let scratch = Scratch::new("net");
     let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &["--network"]);
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -686,7 +686,7 @@ async fn wasm_machines_and_their_forks_reach_each_other_by_alias() {
     let scratch = Scratch::new("peers");
     let (mut child, api_port, log_path) = daemon(&scratch, &iu, &kernel, &agent, &["--network"]);
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -878,7 +878,7 @@ async fn a_wasm_machine_keeps_its_disk_across_pause_resume_and_forks() {
         &["--disk-dir", &disk_dir_arg],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -1111,7 +1111,7 @@ async fn a_wasm_machine_checkpoints_inspects_and_restores_including_with_a_disk(
         &["--network", "--disk-dir", &disk_dir_arg],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -1499,7 +1499,7 @@ async fn a_wasm_machine_snapshots_and_starts_new_sandboxes_from_the_snapshot() {
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -1780,7 +1780,7 @@ async fn a_wasm_node_prewarms_its_base_template_for_fast_restore_and_supports_no
         &["--memory-mb", "256", "--network", "--require-template"],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -2035,7 +2035,7 @@ async fn a_wasm_node_builds_templates_by_steps_and_daytona_dockerfiles() {
     let (mut child, api_port, log_path) =
         daemon(&scratch, &iu, &kernel, &agent, &["--memory-mb", "256"]);
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -2325,7 +2325,7 @@ async fn wasm_machines_share_9p_volumes_live_across_pause_fork_and_checkpoints()
         &["--memory-mb", "256", "--volume-dir", &vol_dir_arg],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -2630,7 +2630,7 @@ async fn wasm_standby_warm_pool_and_sized_templates() {
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -3013,7 +3013,7 @@ async fn wasm_builds_and_runs_oci_image_templates_from_image_and_daytona_dockerf
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -3708,7 +3708,7 @@ async fn wasm_machines_persist_resize_snapshot_network_ports_and_supervise() {
         (child, api_port, log_path)
     };
 
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     async fn wait_ready(client: &reqwest::Client, child: &mut Child, base: &str, log_path: &Path) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -4576,7 +4576,7 @@ async fn wasm_confinement_hardens_iu_processes_and_resize_enforces_one_vcpu() {
         .expect("spawn hv2-sandboxd");
     let daemon_pid = child.id();
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -4824,7 +4824,7 @@ async fn wasm_resizes_on_resume_and_fork_keeping_disks_volumes_env_and_network()
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -5134,7 +5134,7 @@ async fn wasm_lifecycle_proxy_autoresume_eviction_reboot_and_telemetry() {
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -5567,7 +5567,7 @@ async fn wasm_gateway_and_guest_syscall_shields_monitor_enforce_and_remove() {
         ],
     );
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -5983,7 +5983,7 @@ async fn wasm_egress_secret_cli_and_sighup_lifecycle() {
         .expect("parse server cert");
     let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
     let server_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .expect("tls versions")
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -6163,7 +6163,7 @@ async fn wasm_egress_secret_cli_and_sighup_lifecycle() {
     );
     let daemon_pid = child.id() as libc::pid_t;
     let base = format!("http://127.0.0.1:{api_port}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -6469,7 +6469,7 @@ async fn wasm_shared_snapshot_store_cross_node_resume_drain_and_named_snapshots(
     let (mut node_b, port_b, proxy_b, log_b) = spawn_node("b");
     let base_a = format!("http://127.0.0.1:{port_a}");
     let base_b = format!("http://127.0.0.1:{port_b}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
 
     for (child, base, log_p, name) in [
@@ -6936,7 +6936,7 @@ async fn wasm_shared_oci_templates_tunnels_processes_and_daytona_api() {
     let (mut node_b, port_b, log_b) = spawn_node("b");
     let base_a = format!("http://127.0.0.1:{port_a}");
     let base_b = format!("http://127.0.0.1:{port_b}");
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
 
     for (child, base, log_p, name) in [
@@ -7559,7 +7559,7 @@ async fn wasm_shared_store_backup_relocation_step_build_uploads_and_webhooks() {
         (child, api_port, log_path)
     };
 
-    let client = reqwest::Client::new();
+    let client = hv2_tls::http_client_new();
     let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     async fn wait_ready(client: &reqwest::Client, child: &mut Child, base: &str, log_p: &Path) {
         let read_log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();

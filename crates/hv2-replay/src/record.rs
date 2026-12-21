@@ -44,7 +44,7 @@ pub struct ProxyRecorder {
 impl ProxyRecorder {
     /// Create a new recorder forwarding to `upstream` and appending JSONL episodes to `out_path`.
     pub fn new(upstream: String, out_path: PathBuf) -> Result<Arc<Self>> {
-        let http = reqwest::Client::builder()
+        let http = hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(300))
             .build()
             .context("building proxy upstream HTTP client")?;

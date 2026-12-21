@@ -347,7 +347,7 @@ async fn a_session_bearer_is_never_repeated_to_a_node() {
 }
 
 async fn get_json(w: &World, path: &str, key: &str) -> (u16, Value) {
-    let response = reqwest::Client::new()
+    let response = hv2_tls::http_client_new()
         .get(format!("{}{path}", w.base))
         .header("x-api-key", key)
         .send()

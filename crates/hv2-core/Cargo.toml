@@ -31,6 +31,7 @@ chrono = { workspace = true }
 bitflags = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true, optional = true }
+hv2-tls = { path = "../hv2-tls", version = "1.2.0", optional = true }
 # IronCrypto's RSA: pure Rust, no dependencies outside its own workspace, and
 # a private-key path that is constant-time in `d`. Replaces the `rsa` crate,
 # whose RUSTSEC-2023-0071 (Marvin) has no fixed release -- this repo carried an
@@ -93,7 +94,7 @@ windows-sys = { version = "0.61", features = [
 default = ["pqc"]
 fips = []
 pqc = ["dep:ic-mlkem", "dep:ic-mldsa", "dep:slh-dsa"]
-remote-telemetry = ["dep:reqwest"]
+remote-telemetry = ["dep:reqwest", "dep:hv2-tls"]
 
 [dev-dependencies]
 # The wire format the guest speaks, so the examples decode it rather than

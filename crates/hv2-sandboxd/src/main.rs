@@ -387,7 +387,9 @@ struct Options {
     identity_key: Option<std::path::PathBuf>,
     /// Do not offer sandboxes' NICs checksum and segmentation offload.
     no_net_offload: bool,
-    /// Refuse to start unless TLS runs on AWS-LC's FIPS module.
+    /// Refuse to start unless this is the FIPS build and IronCrypto passes its
+    /// self-tests and enters approved mode: TLS then offers only FIPS 140-3
+    /// approved algorithms. IronCrypto holds no CMVP certificate.
     fips: bool,
     /// Templates beyond `base` (which is `HV2_INITRD`): name and initramfs,
     /// from `--template NAME=PATH`.
@@ -8311,7 +8313,7 @@ async fn main() -> std::process::ExitCode {
             eprintln!("hv2-sandboxd: {e}");
             return std::process::ExitCode::FAILURE;
         }
-        eprintln!("hv2-sandboxd: FIPS mode: TLS on AWS-LC's validated module");
+        eprintln!("hv2-sandboxd: FIPS mode: IronCrypto in approved mode, TLS with approved algorithms only (not a validated module)");
     }
     if !opts.bind_ip.is_loopback() && !opts.authenticates() {
         // `bind_address` refused this unless it was asked for; say so, every
@@ -10418,7 +10420,7 @@ mod team_scope_tests {
         team: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut request = reqwest::Client::new().request(
+        let mut request = hv2_tls::http_client_new().request(
             reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
             format!("{base}{path}"),
         );
@@ -10843,7 +10845,7 @@ mod wasm_cluster_private_network_tests {
             snapshots: parking_lot::RwLock::new(BTreeMap::new()),
             step_builds: parking_lot::Mutex::new(HashMap::new()),
             uploads: builds::UploadGrants::default(),
-            http: reqwest::Client::new(),
+            http: hv2_tls::http_client_new(),
             metrics: NodeMetrics::default(),
             node: Some(node_agent),
             paused: Mutex::new(HashMap::new()),
@@ -11321,7 +11323,7 @@ mod wasm_egress_secrets_tests {
         let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
         let server_cfg =
             tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
                 .expect("tls versions")
                 .with_no_client_auth()
                 .with_single_cert(certs, key)
@@ -11646,7 +11648,7 @@ mod wasm_egress_secrets_tests {
             snapshots: parking_lot::RwLock::new(BTreeMap::new()),
             step_builds: parking_lot::Mutex::new(HashMap::new()),
             uploads: builds::UploadGrants::default(),
-            http: reqwest::Client::new(),
+            http: hv2_tls::http_client_new(),
             metrics: NodeMetrics::default(),
             node: None,
             paused: Mutex::new(HashMap::new()),
@@ -11682,7 +11684,7 @@ mod wasm_egress_secrets_tests {
         });
 
         let base = format!("http://127.0.0.1:{api_port}");
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
 
         let created: Value = client
             .post(format!("{base}/sandboxes"))
@@ -12217,7 +12219,7 @@ mod wasm_identity_and_git_credentials_tests {
         let key = PrivateKeyDer::from_pem_file(&srv_key).expect("read server key");
         let server_cfg =
             tokio_rustls::rustls::ServerConfig::builder_with_provider(hv2_tls::provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
                 .expect("tls versions")
                 .with_no_client_auth()
                 .with_single_cert(certs, key)
@@ -12560,7 +12562,7 @@ mod wasm_identity_and_git_credentials_tests {
             snapshots: parking_lot::RwLock::new(BTreeMap::new()),
             step_builds: parking_lot::Mutex::new(HashMap::new()),
             uploads: builds::UploadGrants::default(),
-            http: reqwest::Client::new(),
+            http: hv2_tls::http_client_new(),
             metrics: NodeMetrics::default(),
             node: Some(node_agent),
             paused: Mutex::new(HashMap::new()),
@@ -12598,7 +12600,7 @@ mod wasm_identity_and_git_credentials_tests {
         });
 
         let base = format!("http://127.0.0.1:{api_port}");
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
 
         // 1. Verify OIDC discovery + JWKS public key endpoints.
         let oidc: Value = client
@@ -12622,10 +12624,6 @@ mod wasm_identity_and_git_credentials_tests {
         let mut pub_point = vec![4u8];
         pub_point.extend(b64url_decode(jwk["x"].as_str().expect("x")));
         pub_point.extend(b64url_decode(jwk["y"].as_str().expect("y")));
-        let verifier = ring::signature::UnparsedPublicKey::new(
-            &ring::signature::ECDSA_P256_SHA256_FIXED,
-            pub_point,
-        );
 
         let create_sbx = |team: &str| {
             let req = client
@@ -12738,12 +12736,14 @@ mod wasm_identity_and_git_credentials_tests {
         let jwt1 = auth1.strip_prefix("Bearer ").expect("Bearer prefix");
         let parts: Vec<&str> = jwt1.split('.').collect();
         assert_eq!(parts.len(), 3, "JWT parts: {jwt1}");
-        verifier
-            .verify(
+        assert!(
+            hv2_tls::certs::verify_fixed(
+                &pub_point,
                 format!("{}.{}", parts[0], parts[1]).as_bytes(),
                 &b64url_decode(parts[2]),
-            )
-            .expect("JWT-SVID ES256 signature verifies against node JWKS");
+            ),
+            "JWT-SVID ES256 signature verifies against node JWKS"
+        );
         let claims: Value = serde_json::from_slice(&b64url_decode(parts[1])).expect("claims json");
         assert_eq!(claims["iss"].as_str(), Some(issuer.as_str()));
         assert_eq!(
@@ -13049,7 +13049,7 @@ mod wasm_control_plane_tests {
             snapshots: parking_lot::RwLock::new(BTreeMap::new()),
             step_builds: parking_lot::Mutex::new(HashMap::new()),
             uploads: builds::UploadGrants::default(),
-            http: reqwest::Client::new(),
+            http: hv2_tls::http_client_new(),
             metrics: NodeMetrics::default(),
             node: Some(node_agent),
             paused: Mutex::new(HashMap::new()),
@@ -13217,7 +13217,7 @@ mod wasm_control_plane_tests {
                 .await;
         });
 
-        let client = reqwest::Client::new();
+        let client = hv2_tls::http_client_new();
 
         // 3. Multi-vCPU request routes to `vm-c` despite wasm nodes being alive.
         let multi: Value = client

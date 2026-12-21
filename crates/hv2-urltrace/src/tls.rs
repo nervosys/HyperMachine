@@ -146,7 +146,7 @@ fn build_config(state: Arc<Mutex<VerifyState>>) -> Result<ClientConfig, String> 
         .build()
         .map_err(|e| format!("building the certificate verifier: {e}"))?;
     let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .with_protocol_versions(hv2_tls::PROTOCOL_VERSIONS)
         .map_err(|e| format!("selecting protocol versions: {e}"))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(RecordingVerifier { inner, state }))

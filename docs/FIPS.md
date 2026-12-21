@@ -1,19 +1,59 @@
 # FIPS 140-3
 
+Every TLS connection HyperMachine makes or accepts runs rustls for the protocol
+and IronCrypto for every algorithm under it, through the `ic-rustls` provider.
+There is no `ring` and no AWS-LC in any build. CI fails if any crate feature
+brings either back.
+
+Both builds speak **TLS 1.3 only**, so a peer that offers only TLS 1.2 is
+refused. Both offer **post-quantum hybrid key exchange first**:
+SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical
+P-384, X25519 and P-256. A peer with a hybrid gets one. A TLS 1.3 peer with only
+classical groups still connects, with classical key exchange. The Python and
+Node SDKs on OpenSSL before 3.5 are such peers.
+
+TLS 1.2 is refused on the sandbox egress paths too, by choice:
+- **Guests with TLS 1.2-only clients.** A guest program that speaks only TLS 1.2
+  cannot handshake with the egress relay that substitutes secrets into a
+  sandbox's HTTPS. BusyBox 1.37's `wget` and `ssl_client` are such programs; the
+  wasm backend's guests use them.
+- **Upstreams that speak only TLS 1.2.** The egress relay cannot reach them, and
+  neither can `hv2-urltrace`'s fetch of an untrusted URL.
+
+A guest that needs such a server must reach it without interception.
+
 HyperMachine has two builds:
 
-- **The default build** runs TLS on `ring`, as it always has.
-- **The FIPS build** runs TLS on AWS-LC's FIPS 140-3 validated module, through
-  `aws-lc-rs`. It is the one to deploy where FIPS 140-3 validated cryptography is
-  required, such as on AWS GovCloud under FedRAMP High.
+- **The default build** offers all of the above, including ChaCha20-Poly1305.
+- **The FIPS build** (`--features fips`) offers only FIPS 140-3 approved
+  algorithms:
+  - AES-GCM suites only;
+  - the SecP384r1MLKEM1024, SecP256r1MLKEM768, P-384 and P-256 groups.
+
+  ChaCha20-Poly1305, X25519 and X25519MLKEM768 are not offered, so they cannot
+  be negotiated.
 
 The choice is made in exactly one place, the `hv2-tls` crate. Every TLS endpoint
-and HTTPS client listed below asks it, so a build is all one or all the other.
+and HTTPS client listed below asks it.
+
+## What the FIPS build is, and is not
+
+**IronCrypto holds no CMVP certificate.** The FIPS build gives FIPS 140-3
+*approved algorithms*, run by a module that:
+- performs its pre-operational self-tests;
+- latches into an error state when one fails;
+- refuses non-approved algorithms in approved mode.
+
+It is **not** a *validated module*. Where a contract or an authorization (FedRAMP
+High on AWS GovCloud, for example) requires CMVP-validated cryptography, this
+build does not meet it today. Until IronCrypto is validated, that requirement
+is not met by HyperMachine. Earlier releases used AWS-LC's validated module for
+TLS; that was removed on 2026-12-20, when all TLS moved to IronCrypto.
 
 ## Building and running it
 
-The FIPS build compiles AWS-LC's FIPS module, which needs CMake, Go and a C
-compiler (clang or gcc) on the build host:
+The FIPS build is pure Rust, like the default one. It needs no CMake, Go or C
+compiler:
 
 ```sh
 cargo build --release -p hv2-sandboxd --features hv2-sandboxd/fips
@@ -21,60 +61,44 @@ cargo build --release -p hv2-cluster --bin hv2-control-plane --features hv2-clus
 cargo build --release -p hm-cli --features hm-cli/fips
 ```
 
-Run the daemons with `--fips` (or `HV2_FIPS=1`). A binary started that way checks
-two things before doing anything else: that it is the FIPS build, and that
-AWS-LC reports FIPS mode, which means its power-on self tests passed. If either
-fails, it refuses to start. So a default build cannot be deployed by mistake
-where FIPS is required.
+Run the daemons with `--fips` (or `HV2_FIPS=1`). Before doing anything else, a
+binary started that way checks that:
+- it is the FIPS build;
+- IronCrypto's pre-operational self-tests pass;
+- IronCrypto then enters approved mode.
 
-## Licensing: an open decision
-
-The FIPS build links `aws-lc-fips-sys`, whose license is `ISC AND (Apache-2.0 OR
-ISC) AND OpenSSL`. The OpenSSL license is not on this repository's allow list
-(`deny.toml`), so `cargo deny --features hv2-tls/fips check licenses` fails. It
-is not on the list because its advertising clause is widely considered
-incompatible with the GPL family, and HyperMachine is AGPL-3.0-only.
-
-Distributing FIPS binaries therefore needs a decision by the copyright holder,
-such as a linking exception for AWS-LC, before `OpenSSL` is added to the allow
-list. The default build does not link it and passes the license check.
+If any check fails, the binary refuses to start, so a default build cannot be
+deployed by mistake where FIPS is required. A failed self-test leaves IronCrypto
+refusing every service until the process restarts.
 
 ## What the FIPS build covers
 
-| Path | On the FIPS module |
+| Path | Approved algorithms only |
 |---|---|
 | The API's TLS (`--api-tls-cert`) and the sandbox proxy's TLS (`--tls-cert`, `--tls-bundle-file`) | yes |
 | Control-plane-to-node mutual TLS | yes |
-| The egress HTTPS interception relay (secret substitution) | yes |
+| The egress HTTPS interception relay (secret substitution), and the certificates it issues | yes |
 | Outbound HTTPS from the control plane (nodes, webhooks, the SSO provider, DNS-over-HTTPS) and the node daemon | yes |
 | The `hm` CLI's API client and `hm sandbox vm login` | yes |
 | Redis/Valkey TLS (`rediss://`) | yes, through the process default the binary installs |
 | The GPU sandbox's client for a remote GCPU worker (`hm sandbox exec --backend gpu --gcpu-endpoint https://...`) | yes |
 | `hv2-urltrace`'s fetch of an untrusted URL | yes, built with `--features hv2-tls/fips` |
-
-On the FIPS module, TLS offers only AES-GCM suites, with the P-256, P-384 and
-X25519+ML-KEM-768 key exchange groups. ChaCha20-Poly1305 and plain X25519 are not
-offered, so they cannot be negotiated.
+| The node's workload-identity tokens (ES256) and cloud registry logins (HMAC-SHA256, RS256) | IronCrypto in both builds |
 
 ## What it does not cover yet
 
-These still use crypto outside a validated module, in either build. They are
-the next steps of Phase 2 in the [VMware replacement plan](VMWARE_REPLACEMENT.md):
-
-- **Non-TLS primitives.**
-  - The node's workload-identity JWT signing and cloud registry login sign with
-    `ring` directly.
-  - Digests and MACs across the control plane (API key digests, the access
-    audit MAC, SSO sessions, webhooks) use RustCrypto's `sha2` and `hmac`, or
-    IronCrypto.
-  - IronCrypto is the organisation's own library and does not yet have a CMVP
-    certificate.
-- **The egress relay's interception certificates.** These are issued with
-  `rcgen` on `ring`.
+- **RustCrypto digests and MACs.** In both builds, some control-plane code uses
+  RustCrypto's `sha2` and `hmac` rather than IronCrypto: API key digests, the
+  access audit MAC, SSO sessions and webhooks. They are pure Rust, but they are
+  not IronCrypto, and approved mode does not govern them.
 - **Other clients.**
   - The local `t1` management tool and `hm-gui`.
   - hv2-core's optional remote telemetry, which is off by default.
 - **Test fixtures,** which are never shipped.
 
-`ring` is still compiled into the FIPS build for those uses. None of them is a
-TLS endpoint.
+## Performance
+
+IronCrypto's P-256 and AES-GCM are slower than `ring`'s assembly. IronSocketLayer
+measured TLS on IronCrypto at about 0.7× `ring`'s full-handshake rate and 0.5× its
+bulk throughput, on IronCrypto 0.8 against rustls 0.23 with `ring`. HyperMachine's
+own TLS endpoints have not been re-measured since the move.

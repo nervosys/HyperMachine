@@ -370,7 +370,8 @@ impl T1Manager {
 
     /// Build an HTTP client for the hypervisor API
     fn build_client(conn: &T1HypervisorConnection) -> Result<reqwest::Client> {
-        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+        let mut builder =
+            hv2_tls::http_client_builder().timeout(std::time::Duration::from_secs(10));
 
         if conn.tls {
             // Accept self-signed certs for local hypervisor connections
@@ -573,7 +574,7 @@ impl T1Manager {
                  Configure connection with: hm t1 connect <endpoint>"
             );
         };
-        let client = reqwest::Client::builder()
+        let client = hv2_tls::http_client_builder()
             .timeout(std::time::Duration::from_secs(timeout_secs + 5))
             .build()
             .with_context(|| "Failed to create HTTP client")?;

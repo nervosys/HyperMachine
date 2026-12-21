@@ -114,7 +114,7 @@ async fn volume_routes_preserve_placement_query_binary_and_credentials() {
     tasks.push(tokio::spawn(async move {
         axum::serve(listener, control::router(plane)).await.unwrap();
     }));
-    let http = reqwest::Client::builder()
+    let http = hv2_tls::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
@@ -230,7 +230,7 @@ async fn real_shared_volume_daemons_remain_accessible_after_routing_membership_c
     let directory = tempfile::tempdir().unwrap();
     let mut children = Children(Vec::new());
     let store = Arc::new(MemoryStore::new());
-    let http = reqwest::Client::builder()
+    let http = hv2_tls::http_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()

@@ -51,7 +51,9 @@ struct Options {
     managed_key_max_ttl_secs: Option<u64>,
     /// The secret managed keys are sealed with; without it they are off.
     managed_key_secret_file: Option<String>,
-    /// Refuse to start unless TLS runs on AWS-LC's FIPS module.
+    /// Refuse to start unless this is the FIPS build and IronCrypto passes its
+    /// self-tests and enters approved mode: TLS then offers only FIPS 140-3
+    /// approved algorithms. IronCrypto holds no CMVP certificate.
     fips: bool,
     /// `--allow-unauthenticated`: start with no API key and no sign-on, every
     /// caller an administrator.
@@ -346,7 +348,7 @@ async fn main() -> std::process::ExitCode {
             eprintln!("hv2-control-plane: {e}");
             return std::process::ExitCode::FAILURE;
         }
-        eprintln!("hv2-control-plane: FIPS mode: TLS on AWS-LC's validated module");
+        eprintln!("hv2-control-plane: FIPS mode: IronCrypto in approved mode, TLS with approved algorithms only (not a validated module)");
     }
     let api_keys = match opts
         .api_keys_file
@@ -513,7 +515,7 @@ async fn main() -> std::process::ExitCode {
     // asked who has the machine, over the client the control plane uses.
     let machine_http = match &mtls {
         Some(mtls) => mtls.http_client(),
-        None => reqwest::Client::builder()
+        None => hv2_tls::http_client_builder()
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| std::io::Error::other(e.to_string())),
