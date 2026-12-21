@@ -53,9 +53,13 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('**/Cargo.lock') }}
+          # Only coverage's own caches. The generic `<os>-cargo-` fallback
+          # matched ci.yml's ~10 GB build cache, whose target/debug
+          # cargo-llvm-cov never reads (it builds instrumented into
+          # target/llvm-cov-target); with a full instrumented build on top the
+          # runner ran out of disk (ENOSPC in the 9P and volume tests).
           restore-keys: |
             ${{ runner.os }}-cargo-coverage-
-            ${{ runner.os }}-cargo-
 
       - name: Generate coverage report
         # One instrumented run, then two reports from it. Passing --codecov
