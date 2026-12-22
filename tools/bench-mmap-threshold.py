@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Counterbalanced same-binary static GNU mmap-threshold experiment with FC controls.
 
-Sets only MALLOC_MMAP_THRESHOLD_=131072 on candidate owned HyperMachine daemons.
+Sets only MALLOC_MMAP_THRESHOLD_=131072 on candidate owned IronHypervisor daemons.
 No preload, runtime probe, explicit trim, guest-memory or snapshot format change.
 """
 import argparse
@@ -52,7 +52,7 @@ def main():
         "candidate_environment": {"MALLOC_MMAP_THRESHOLD_": "131072"}, "cpu_affinity": affinity,
         "pairs": args.pairs, "concurrency": args.concurrency, "libc": list(platform.libc_ver()),
         "artifact_sha256": hashes, "runs": [],
-        "order": "fresh-daemon baseline/candidate AB/BA; two internal HM/FC AB/BA pairs",
+        "order": "fresh-daemon baseline/candidate AB/BA; two internal IH/FC AB/BA pairs",
         "limitations": ["Shared WSL nested KVM and uncontrolled host background load",
             "Prepared resident/cache-warm sources; no storage durability or dropped-cache comparison",
             "PSS excludes kernel memory and unmapped page cache; no fleet-density result",
@@ -103,7 +103,7 @@ def main():
                     return process
                 warm.subprocess.Popen = launch
                 sys.argv = ["bench-prepared-engines.py", "--pairs", "2", "--concurrency", str(args.concurrency),
-                            "--hypermachine", str(paths["daemon"]), "--output", str(path)]
+                            "--ironhypervisor", str(paths["daemon"]), "--output", str(path)]
                 for name in ("firecracker", "kernel", "initrd"):
                     sys.argv += ["--" + name, str(paths[name])]
                 try:

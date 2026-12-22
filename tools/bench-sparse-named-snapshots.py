@@ -48,7 +48,7 @@ def main():
               'artifact_sha256': hashes, 'runs': [], 'success': False, 'runtime_change_adopted': False,
               'managed_competitor_win_established': False, 'intervention': context['intervention'],
               'candidate_source_sha256': context['candidate_source_sha256'],
-              'order': 'fresh-daemon baseline/candidate AB/BA with internal HM/FC AB/BA',
+              'order': 'fresh-daemon baseline/candidate AB/BA with internal IH/FC AB/BA',
               'limitations': ['Shared WSL nested KVM host; uncontrolled background load',
                               'Fresh prepared sources per variant; preparation excluded from restore timing',
                               'Two internal pairs per variant; batches are not independent hosts',
@@ -61,7 +61,7 @@ def main():
                 path = args.output.parent / f'{pair}-{variant}.json'
                 row = {'pair': pair, 'variant': variant, 'success': False}
                 sys.argv = ['bench-prepared-engines.py', '--pairs', '2', '--concurrency', str(args.concurrency),
-                            '--hypermachine', str(getattr(args, variant)), '--output', str(path)]
+                            '--ironhypervisor', str(getattr(args, variant)), '--output', str(path)]
                 for name in ('firecracker', 'kernel', 'initrd'):
                     sys.argv += ['--' + name, str(getattr(args, name))]
                 try:

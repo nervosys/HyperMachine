@@ -12,12 +12,12 @@
 target-dir = "target"
 
 # There was a `check-ws` alias here that ran `cargo check --workspace` with
-# `--exclude hv1-core --exclude hv1-boot`, because `bootloader`'s build script
+# `--exclude ih1-core --exclude ih1-boot`, because `bootloader`'s build script
 # passes `-Zbuild-std`, which stable cargo rejects, and a plain
 # `cargo check --workspace` therefore failed on the toolchain this repository
 # pins. That was issue #57.
 #
-# The workspace now excludes `crates/hv1-boot` outright, so the plain command
+# The workspace now excludes `crates/ih1-boot` outright, so the plain command
 # works and CI runs exactly that -- `cargo check --workspace --all-targets`,
 # with no excludes, on stable. The alias would now be a slower way to check
 # less, so it is gone rather than kept as advice that no longer holds.

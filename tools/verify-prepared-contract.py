@@ -18,7 +18,7 @@ def verify(root):
         require(hashlib.sha256(p.read_bytes()).hexdigest()==sha,'hash mismatch: '+name)
     build=json.loads((root/'build-context.json').read_text());source=json.loads((root/'source-context.json').read_text())
     require(build['daemon_sha256']==manifest['inputs']['hypermachine'],'accepted daemon differs')
-    require(build['compiled_overlays']['crates/hv2-sandboxd/src/main.rs']==hashes['accepted-main.rs'],'compiled main differs')
+    require(build['compiled_overlays']['crates/ih2-sandboxd/src/main.rs']==hashes['accepted-main.rs'],'compiled main differs')
     for archive_name,source_name in manifest['accepted_source_bindings'].items():require(hashes[archive_name]==source['accepted_source_sha256'][source_name],'accepted source differs: '+archive_name)
     require(all(source['accepted_source_sha256'][name]==sha for name,sha in build['clean_boot_sha256'].items()),'clean core differs')
     spec=importlib.util.spec_from_file_location('contract_analysis',root/'analyze-prepared-engines.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)

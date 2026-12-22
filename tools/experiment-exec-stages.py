@@ -24,8 +24,8 @@ def generate(root, accepted, modes, patch):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('mode source binding differs: ' + name)
-    agent = 'crates/hv2-agent/src/agent_vm.rs'
-    daemon = 'crates/hv2-sandboxd/src/main.rs'
+    agent = 'crates/ih2-agent/src/agent_vm.rs'
+    daemon = 'crates/ih2-sandboxd/src/main.rs'
     original = {n: (root / n).read_bytes().decode('utf-8') for n in (agent, daemon)}
     changed = dict(original)
     anchor = '''        let program = program.to_string();

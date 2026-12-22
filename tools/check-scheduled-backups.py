@@ -26,9 +26,9 @@ def main():
     files={n:tools/f for n,f in [('runner','schedule-object-backups.py'),('backup','backup-snapshot-store.py'),('retention','retain-object-backups.py'),('coordinator','check-scheduled-backups.py')]}
     report={'success':False,'storage':'owned in-process Moto S3 emulator','native_platform':'Linux','kvm_test':False,'managed_storage_verified':False,'versions':{'boto3':boto3.__version__,'moto':moto.__version__,'cryptography':cryptography.__version__},'artifact_sha256':{n:hashlib.sha256(p.read_bytes()).hexdigest() for n,p in files.items()},'checks':[]}
     os.umask(0o077)
-    with moto.mock_aws(),tempfile.TemporaryDirectory(prefix='hm-scheduled-backup-',dir='/var/tmp') as scratch:
+    with moto.mock_aws(),tempfile.TemporaryDirectory(prefix='ih-scheduled-backup-',dir='/var/tmp') as scratch:
         root=Path(scratch);store=root/'store';store.mkdir();(store/'.backup.lock').write_bytes(b'');original=b'owned scheduled backup state\n'*200;(store/'state.bin').write_bytes(original)
-        key=root/'key';key.write_text('42'*32);state=root/'runner';configuration=root/'configuration.json';bucket='hm-owned-scheduled-backups'
+        key=root/'key';key.write_text('42'*32);state=root/'runner';configuration=root/'configuration.json';bucket='ih-owned-scheduled-backups'
         clock=[datetime(2026,10,2,tzinfo=timezone.utc)]
         class Clock(datetime):
             @classmethod

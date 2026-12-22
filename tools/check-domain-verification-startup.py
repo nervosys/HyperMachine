@@ -24,7 +24,7 @@ def main():
     inputs={'control_plane':binary,'checker':Path(__file__).resolve()}
     report={'functional_only':True,'success':False,'checks':[],
             'artifact_sha256':{name:digest(path) for name,path in inputs.items()}}
-    with tempfile.TemporaryDirectory(prefix='hm-dns-startup-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='ih-dns-startup-') as scratch:
         root=Path(scratch);secret=secrets.token_hex(32)
         valid={'namespace':'fixture','resolver_url':'https://resolver.example.test/dns-query','secret_hex':secret}
         cases=[('missing-file',None,'could not read DNS verification policy'),
@@ -39,7 +39,7 @@ def main():
             if raw is not None: policy.write_text(raw)
             command=[str(binary),'--store','memory:','--namespace','fixture','--port',str(port()),
                      '--proxy-port',str(port()),'--domain-verification-file',str(policy)]
-            result=subprocess.run(command,env={'PATH':'/usr/local/bin:/usr/bin:/bin','RUST_LOG':'warn','HV2_API_KEY':secrets.token_hex(32)},
+            result=subprocess.run(command,env={'PATH':'/usr/local/bin:/usr/bin:/bin','RUST_LOG':'warn','IH2_API_KEY':secrets.token_hex(32)},
                                   stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10)
             output=result.stdout.decode(errors='replace')
             if result.returncode==0 or expected not in output or secret in output:

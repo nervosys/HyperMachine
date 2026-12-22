@@ -1,4 +1,4 @@
-# Clippy configuration for HyperMachine
+# Clippy configuration for IronHypervisor
 # https://doc.rust-lang.org/clippy/configuration.html
 
 # Allow functions with many arguments (hypervisor APIs often need many params)

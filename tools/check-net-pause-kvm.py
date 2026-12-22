@@ -12,7 +12,7 @@ What it does not show: TCP retries a lost SYN, so a packet dropped (rather than 
 a pause would still pass; it shows traffic recovers and nothing is mangled, not that every
 held frame was delivered. A fork child is checked to answer an exec, not to be on the network.
 
-Needs an image whose guest has python3 (the tools image, `/var/tmp/hm-docker/tools.cpio.gz`
+Needs an image whose guest has python3 (the tools image, `/var/tmp/ih-docker/tools.cpio.gz`
 in the 2026-11-11 evidence), run as root:
 
     tools/check-net-pause-kvm.py --daemon D --kernel K --initrd I --output DIR [--cycles 6]
@@ -87,7 +87,7 @@ def main():
     base = f"http://127.0.0.1:{api}"
     store = args.output / "snapshot-store"
     store.mkdir()
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     log_path = args.output / "daemon.log"
     log = log_path.open("wb")
     daemon = subprocess.Popen([str(args.daemon), "--port", str(api), "--proxy-port", str(free_port()), "--network",

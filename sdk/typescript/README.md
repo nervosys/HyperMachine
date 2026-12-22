@@ -1,14 +1,14 @@
-# HyperMachine for TypeScript and JavaScript
+# IronHypervisor for TypeScript and JavaScript
 
-A client for HyperMachine's [machine](../../docs/MACHINES.md) API, for Node 18+
+A client for IronHypervisor's [machine](../../docs/MACHINES.md) API, for Node 18+
 and any runtime with `fetch`. No dependencies; types in `index.d.ts`.
 
 ```ts
-import { ApiError, Client } from '@nervosys/hypermachine';
+import { ApiError, Client } from '@nervosys/ironhypervisor';
 
-const hm = new Client({ endpoint: 'http://node:3980', apiKey: '...' });  // or HV2_SANDBOX_URL / HV2_API_KEY
+const ih = new Client({ endpoint: 'http://node:3980', apiKey: '...' });  // or IH2_SANDBOX_URL / IH2_API_KEY
 
-const web = await hm.machines.create('web-01', { cpuCount: 2, memoryMB: 2048, diskGiB: 20 });
+const web = await ih.machines.create('web-01', { cpuCount: 2, memoryMB: 2048, diskGiB: 20 });
 console.log((await web.exec('uname -a')).stdout);
 
 const run = await web.runs.start('make test', { cwd: '/srv/app', env: { CI: '1' } });
@@ -29,8 +29,8 @@ const prompt = await web.prompts.start('claude', 'make the tests pass',
   { user: 'dev', unattended: true, env: { ANTHROPIC_API_KEY: '...' } });
 for await (const event of prompt.events()) console.log(event);
 
-console.log((await hm.usage({ from: '2026-10-01T00:00:00Z', by: 'template' })).total);
-await hm.putEnvironment('web', { envVars: { API_URL: 'https://api.example' } });
+console.log((await ih.usage({ from: '2026-10-01T00:00:00Z', by: 'template' })).total);
+await ih.putEnvironment('web', { envVars: { API_URL: 'https://api.example' } });
 ```
 
 It has what [the Python client](../python/README.md) has, under the same
@@ -50,7 +50,7 @@ usage and environments, and `call` for any other route.
 It is not on npm. Use it from a checkout:
 
 ```sh
-npm install /path/to/HyperMachine/sdk/typescript
+npm install /path/to/IronHypervisor/sdk/typescript
 ```
 
 ## Tested
@@ -62,5 +62,5 @@ npm install /path/to/HyperMachine/sdk/typescript
 
 ## Not here
 
-Sandboxes, which E2B's own SDK drives through HyperMachine's E2B API; a
+Sandboxes, which E2B's own SDK drives through IronHypervisor's E2B API; a
 browser build, since a key does not belong in a page.

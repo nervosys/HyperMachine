@@ -42,7 +42,7 @@ impl HeapReclaimExperiment {
                     total_ns += duration_ns;
                     maximum_ns = maximum_ns.max(duration_ns);
                 }
-                eprintln!("HV2_HEAP_RECLAIM_EXPERIMENT {{\"calls\":{calls},\"release_calls\":{released},\"total_ns\":{total_ns},\"maximum_ns\":{maximum_ns}}}");
+                eprintln!("IH2_HEAP_RECLAIM_EXPERIMENT {{\"calls\":{calls},\"release_calls\":{released},\"total_ns\":{total_ns},\"maximum_ns\":{maximum_ns}}}");
             })?;
         Ok(Self { stop, thread: Some(thread) })
     }
@@ -64,7 +64,7 @@ struct HeapReclaimExperiment;
 
 '''
 START = r'''    // Only the isolated experimental fixture sets this variable.
-    let _heap_reclaim_experiment: Option<HeapReclaimExperiment> = match std::env::var("HV2_EXPERIMENT_HEAP_RECLAIM_MS") {
+    let _heap_reclaim_experiment: Option<HeapReclaimExperiment> = match std::env::var("IH2_EXPERIMENT_HEAP_RECLAIM_MS") {
         Ok(value) => {
             let interval_ms: u64 = match value.parse() {
                 Ok(value) if (100..=60000).contains(&value) => value,

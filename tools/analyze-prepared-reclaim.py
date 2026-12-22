@@ -38,11 +38,11 @@ def analyze(report,directory):
         total=lambda o:sum(g['Pss_kib'] for g in o['groups'].values())/1024
         heap=lambda o:o['groups'].get('heap',{}).get('Pss_kib',0)/1024
         held=[r['held_process_memory_kib']['Pss_kib']/1024 for r in raw['runs'] if r['engine']=='hypermachine']
-        rows.append({'pair':row['pair'],'variant':row['variant'],'before_pss_mib':total(before),'after_pss_mib':total(after),'empty_pss_reduction_mib':total(before)-total(after),'heap_pss_reduction_mib':heap(before)-heap(after),'held_hypermachine_pss_mib':statistics.median(held),'operation_duration_ms':operation['duration_ns']/1000000})
+        rows.append({'pair':row['pair'],'variant':row['variant'],'before_pss_mib':total(before),'after_pss_mib':total(after),'empty_pss_reduction_mib':total(before)-total(after),'heap_pss_reduction_mib':heap(before)-heap(after),'held_ironhypervisor_pss_mib':statistics.median(held),'operation_duration_ms':operation['duration_ns']/1000000})
     pairs=[]
     for pair in range(report['pairs']):
         by={r['variant']:r for r in rows if r['pair']==pair};sham,trim=by['sham'],by['trim']
-        pairs.append({'pair':pair,'sham_adjusted_empty_reduction_mib':trim['empty_pss_reduction_mib']-sham['empty_pss_reduction_mib'],'sham_adjusted_heap_reduction_mib':trim['heap_pss_reduction_mib']-sham['heap_pss_reduction_mib'],'held_sham_minus_trim_mib':sham['held_hypermachine_pss_mib']-trim['held_hypermachine_pss_mib']})
+        pairs.append({'pair':pair,'sham_adjusted_empty_reduction_mib':trim['empty_pss_reduction_mib']-sham['empty_pss_reduction_mib'],'sham_adjusted_heap_reduction_mib':trim['heap_pss_reduction_mib']-sham['heap_pss_reduction_mib'],'held_sham_minus_trim_mib':sham['held_ironhypervisor_pss_mib']-trim['held_ironhypervisor_pss_mib']})
     return {'diagnostic_only':True,'attempts':attempts,'cleanup_verified':True,'performance_win_established':False,'runtime_change_adopted':False,'runs':rows,'pairs':pairs,'limitations':['The same preload helper is used in sham and trim; neither is the uninstrumented production daemon','Fresh source preparation and host load vary between variants','One-time trim after named-source preparation does not test startup trim before serving','No scored latency, lifecycle stress or sustained allocation comparison; no runtime adoption']}
 
 

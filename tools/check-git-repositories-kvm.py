@@ -3,7 +3,7 @@
 
 Makes a Git repository with two branches, serves it over plain HTTP on
 loopback (a redirect from an allowed path to one outside it too), and runs an
-owned hv2-sandboxd given two `--git-remote` prefixes: the repository's, and
+owned ih2-sandboxd given two `--git-remote` prefixes: the repository's, and
 the redirecting one's. Then checks:
 
 1. An environment with the repository twice, once on its default branch and
@@ -44,7 +44,7 @@ def main():
               "git": subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-git-repositories-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-git-repositories-check-", dir="/var/tmp"))
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
     identity = ["-c", "user.name=check", "-c", "user.email=check@example.invalid"]
 
@@ -102,7 +102,7 @@ def main():
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()),
          "--git-remote", remote, "--git-remote", f"http://127.0.0.1:{git_port}/go",
          "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "4"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info"),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info"),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300):
@@ -169,7 +169,7 @@ def main():
             uid = sh(sandbox, "id -u").strip()
             owners = sh(sandbox, "stat -c '%u' /srv/app /srv/app/src/app.py /srv/app/.git /srv/feature").split()
             assert set(owners) == {uid}, (owners, uid)
-            assert sh(sandbox, "ls /tmp | grep -c hm-repository || true").strip() == "0", "an archive was left"
+            assert sh(sandbox, "ls /tmp | grep -c ih-repository || true").strip() == "0", "an archive was left"
             return {"main": main.split()[:3], "feature": feature.split()}
         case("a sandbox created with it has each tree, the right branch's files, owned by its user", in_the_sandbox)
 

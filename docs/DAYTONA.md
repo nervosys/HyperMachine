@@ -1,13 +1,13 @@
 # Daytona's API
 
-HyperMachine serves Daytona's API, both the 0.x protocol and the 2.x
-protocol. The official `daytona` SDKs drive HyperMachine sandboxes without
-changes. Point them at the control plane, with a HyperMachine API key:
+IronHypervisor serves Daytona's API, both the 0.x protocol and the 2.x
+protocol. The official `daytona` SDKs drive IronHypervisor sandboxes without
+changes. Point them at the control plane, with an IronHypervisor API key:
 
 ```sh
 # 0.x SDK (daytona < 1)
 export DAYTONA_API_URL=https://CONTROL-PLANE/api
-export DAYTONA_API_KEY=<a HyperMachine API key with the sandboxes scope>
+export DAYTONA_API_KEY=<an IronHypervisor API key with the sandboxes scope>
 # 2.x SDK
 export DAYTONA_V2_API_URL=https://CONTROL-PLANE/api/v2
 ```
@@ -26,22 +26,22 @@ A single node serves the same API at `http://NODE:3980/api` and
 on one), and the node's cluster token is the only gate (see
 [Who can use it](#who-can-use-it)).
 
-The translation from Daytona to HyperMachine is in
-`crates/hv2-cluster/src/daytona.rs`. The control plane's routes are in
-`crates/hv2-cluster/src/control/daytona_api.rs`, and the node's in
-`crates/hv2-sandboxd/src/daytona.rs`. The mapping is ported from
+The translation from Daytona to IronHypervisor is in
+`crates/ih2-cluster/src/daytona.rs`. The control plane's routes are in
+`crates/ih2-cluster/src/control/daytona_api.rs`, and the node's in
+`crates/ih2-sandboxd/src/daytona.rs`. The mapping is ported from
 [open-daytona](https://github.com/andylizf/open-daytona) (Apache-2.0; see
 `THIRD_PARTY_NOTICES.md`). "Daytona" is a trademark of its owner, and
-HyperMachine is not affiliated with it.
+IronHypervisor is not affiliated with it.
 
 ## What maps to what
 
-| Daytona | HyperMachine |
+| Daytona | IronHypervisor |
 |---|---|
 | a snapshot (0.x), or an image that names a template (2.x) | that template |
 | a registry image | a template `daytona-<hash>` (the team's own), built once on the nodes with `--guest-kit` |
 | a Dockerfile that is only `FROM ref` | the image `ref` (or the template `ref`) |
-| a Dockerfile of one or more stages (with optional local `COPY`/`ADD` contexts) | a template `daytona-<hash>` built once from its steps and stages (`FROM ... AS`, `COPY --from`), read as `hm build` reads them (`crates/hv2-dockerfile`); cache identity includes resolved bases, steps and context digests |
+| a Dockerfile of one or more stages (with optional local `COPY`/`ADD` contexts) | a template `daytona-<hash>` built once from its steps and stages (`FROM ... AS`, `COPY --from`), read as `ih build` reads them (`crates/ih2-dockerfile`); cache identity includes resolved bases, steps and context digests |
 | a 0.x build context (`GET /api/object-storage/push-access`, S3 `PUT`, `buildInfo.contextHashes`) | team-scoped tar/tar.gz upload (SHA-256 verified, 64 MiB archive / 256 MiB unpacked / 100k entries, 1 h expiry) |
 | a 2.x build context (`POST /api/v2/contexts`, `PUT /api/v2/contexts/{id}`, `context_upload_id`) | team-scoped tar/tar.gz upload bound to the caller's team and referenced from `POST /api/v2/images` |
 | a 2.x image (`POST /images`) | its Dockerfile and optional context references, kept per team until a create uses it |
@@ -52,7 +52,7 @@ HyperMachine is not affiliated with it.
 | `process.exec` | one shell script through the guest agent |
 | a session | a series of scripts that keep their shell state in the guest |
 
-A sandbox lives for at most 24 hours, which is HyperMachine's maximum.
+A sandbox lives for at most 24 hours, which is IronHypervisor's maximum.
 Daytona has no lifetime limit.
 
 ## Using the 0.x Python SDK
@@ -107,7 +107,7 @@ per terminal. Session IDs are local to the node and sandbox. With
 ## Sessions
 
 Each command in a session is its own shell. The shell saves its state to
-`/tmp/.hm-daytona/sessions/<name>/` when the command exits, and the next
+`/tmp/.ih-daytona/sessions/<name>/` when the command exits, and the next
 command restores it before running. The state is its exported variables
 and its working directory, plus its functions under bash. Because the state
 lives in the guest, a session survives a pause, a resume on another node,
@@ -165,7 +165,7 @@ nodes and through the control plane.
   `building_snapshot` while building asynchronously), streams real step
   output over `GET /api/sandbox/{id}/{action}` (`action = build-logs`),
   cleans up partial builds on cancellation or failure, and publishes the
-  finished filesystem atomically. Setting `HV2_PROCESS_BUILD_EGRESS` grants
+  finished filesystem atomically. Setting `IH2_PROCESS_BUILD_EGRESS` grants
   build-only egress to an explicit allowlist of package hosts (such as
   PyPI or Debian mirrors, blocking host interface and private addresses)
   without enabling internet access for ordinary runtime sandboxes.
@@ -238,10 +238,10 @@ SHA-256 `80183571a9d3e865da9f72fe7507bad3db73ad8ea03dbbb96b743342e5db9fb2`,
 Ordinary runtime guests have no external network, so the Git configuration
 redirects the upstream Hello-World URL to a read-only mirror; declarative
 image builds use build-only allowlisted HTTPS egress
-(`HV2_PROCESS_BUILD_EGRESS`) for package installation while streaming real
+(`IH2_PROCESS_BUILD_EGRESS`) for package installation while streaming real
 step logs over `GET /api/sandbox/{id}/{action}` (`action = build-logs`).
 The SDK and test files run unchanged. Pass
-`HV2_DAYTONA_TEST_FILE=test_async_e2e.py` to run the asynchronous suite
+`IH2_DAYTONA_TEST_FILE=test_async_e2e.py` to run the asynchronous suite
 with the same script. This covers a single rootless process node.
 
 The process build regression uses static BusyBox and the normal Daytona
@@ -264,7 +264,7 @@ SDK test directory containing `test_e2e.py` and `conftest.py`.
 
 ```sh
 python -m pip install daytona==0.190.0 pytest pytest-asyncio pytest-timeout
-cargo build -p hv2-sandboxd -p hv2-guest-agent --bin hv2-sandboxd --bin hv2-guest-agentd
+cargo build -p ih2-sandboxd -p ih2-guest-agent --bin ih2-sandboxd --bin ih2-guest-agentd
 git clone --mirror https://github.com/octocat/Hello-World.git target/hello.git
 bash tools/check-daytona-sdk-process.sh target/debug "$TESTS" target/hello.git
 ```
@@ -300,9 +300,9 @@ plane, with two team keys, and checks:
 - the store's clean-up on delete.
 
 ```sh
-python3 tools/check-daytona-api-kvm.py --daemon target/release/hv2-sandboxd \
+python3 tools/check-daytona-api-kvm.py --daemon target/release/ih2-sandboxd \
   --kernel bzImage --initrd initrd.cpio.gz --output /tmp/daytona-check
-python3 tools/check-daytona-cluster-kvm.py --daemon target/release/hv2-sandboxd \
-  --control target/release/hv2-control-plane --kernel bzImage \
+python3 tools/check-daytona-cluster-kvm.py --daemon target/release/ih2-sandboxd \
+  --control target/release/ih2-control-plane --kernel bzImage \
   --initrd initrd.cpio.gz --output /tmp/daytona-cluster-check
 ```

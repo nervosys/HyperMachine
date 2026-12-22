@@ -65,7 +65,7 @@ def main():
             path = PurePosixPath(name)
             if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
                 raise RuntimeError("unsafe protoc archive path")
-        destination = Path(tempfile.mkdtemp(prefix="hm-protoc-", dir=os.environ.get("RUNNER_TEMP")))
+        destination = Path(tempfile.mkdtemp(prefix="ih-protoc-", dir=os.environ.get("RUNNER_TEMP")))
         archive.extractall(destination)
     binary = destination / "bin" / ("protoc.exe" if key == "win64" else "protoc")
     if key != "win64":

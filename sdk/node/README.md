@@ -1,10 +1,10 @@
-# HyperMachine sandbox for Node
+# IronHypervisor sandbox for Node
 
-Run a program in HyperMachine's [process sandbox](../../docs/SANDBOXES.md) from
+Run a program in IronHypervisor's [process sandbox](../../docs/SANDBOXES.md) from
 Node.
 
 ```js
-import { run, SandboxRefused } from '@nervosys/hypermachine-sandbox';
+import { run, SandboxRefused } from '@nervosys/ironhypervisor-sandbox';
 
 const result = await run({
   command: ['/usr/bin/python3', '-c', 'print(6 * 7)'],
@@ -20,18 +20,18 @@ result.killedBy;   // null, or the limit that killed it
 
 ## What this is
 
-A client of `hm sandbox exec`. It writes one JSON request to the `hm` binary
-and reads one JSON response. The containment is `hm`'s, and so is the report of
+A client of `ih sandbox exec`. It writes one JSON request to the `ih` binary
+and reads one JSON response. The containment is `ih`'s, and so is the report of
 what this host could and could not enforce; this package adds nothing to either
 and has no dependencies.
 
-So it needs `hm`: on `PATH`, named by `HM_BIN`, or passed as `{ hm: '/path/to/hm' }`.
+So it needs `ih`: on `PATH`, named by `IH_BIN`, or passed as `{ ih: '/path/to/ih' }`.
 It is not bundled.
 
 The package is not on npm. Use it from a checkout:
 
 ```sh
-npm install /path/to/HyperMachine/sdk/node
+npm install /path/to/IronHypervisor/sdk/node
 ```
 
 ## What comes back
@@ -48,14 +48,14 @@ It rejects in two ways:
   `invalid` (not a request this version reads), `unsupported` (it asks for a
   control this host cannot enforce), `spawn` (the program could not be
   started), `confinement` or `runtime`.
-- **`SandboxError`**: `hm` could not be started, or did not answer.
+- **`SandboxError`**: `ih` could not be started, or did not answer.
 
 ## The defaults are the careful ones
 
-They are `hm`'s, not this package's:
+They are `ih`'s, not this package's:
 
 - No `network` means no network. `network: { allow: ['example.com'] }` lets
-  the workload reach those hosts and no others, through a proxy `hm` runs for
+  the workload reach those hosts and no others, through a proxy `ih` runs for
   it; Linux and macOS.
 - No `bestEffort` means a request this host cannot enforce is refused. With it,
   the run goes ahead and `unenforced` lists what was dropped.
@@ -69,15 +69,15 @@ What each platform enforces is in [`docs/SANDBOXES.md`](../../docs/SANDBOXES.md)
 
 ## Not here
 
-- No streaming: output arrives when the run ends. `hm sandbox run` streams.
+- No streaming: output arrives when the run ends. `ih sandbox run` streams.
 - No cancellation from the caller. Give the run a `timeoutMs`.
-- No microVM backend: `hm sandbox exec` runs the process sandbox.
+- No microVM backend: `ih sandbox exec` runs the process sandbox.
 
 ## Tests
 
 ```sh
-HM_BIN=/path/to/hm npm test
+IH_BIN=/path/to/ih npm test
 ```
 
 They start the real binary and run real programs under it, and fail without
-`HM_BIN` instead of skipping.
+`IH_BIN` instead of skipping.

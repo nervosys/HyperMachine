@@ -110,7 +110,7 @@ for path, text in sources:
 # entry nobody can check.
 ACCEPTED = {
     ('Egress', 'Host'): (
-        'hv2-sandbox request: serde builds it from `"egress": "host"` in a JSON '
+        'ih2-sandbox request: serde builds it from `"egress": "host"` in a JSON '
         'request, which this script cannot see. Its guard refuses a request that '
         'also lists allowed hosts, and a test sends one and reads the refusal.'
     ),
@@ -135,11 +135,11 @@ ACCEPTED = {
     ),
     ('StoreBackend', 'External'): 'As StoreBackend::File.',
     ('Report', 'None'): (
-        'hm sandbox run --report none: clap builds it from the command line '
+        'ih sandbox run --report none: clap builds it from the command line '
         '(ValueEnum), which this script cannot see.'
     ),
     ('ExecBackend', 'Gpu'): (
-        'hm sandbox exec --backend gpu: clap builds it from the command line '
+        'ih sandbox exec --backend gpu: clap builds it from the command line '
         '(ValueEnum), which this script cannot see.'
     ),
     ('WHV_RUN_VP_EXIT_REASON', 'WHvRunVpExitReasonMemoryAccess'): (

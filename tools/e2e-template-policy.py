@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check sandboxd's strict startup policy using a deliberately missing initrd.
 
-HV2_KERNEL and HV2_INITRD must be set. Optional --check-ready also boots the
+IH2_KERNEL and IH2_INITRD must be set. Optional --check-ready also boots the
 valid image and proves strict startup can serve a snapshot-backed template.
 """
 
@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--port", type=int, default=13997)
     parser.add_argument("--check-ready", action="store_true")
     args = parser.parse_args()
-    for name in ("HV2_KERNEL", "HV2_INITRD"):
+    for name in ("IH2_KERNEL", "IH2_INITRD"):
         if not os.environ.get(name):
             parser.error(f"{name} must be set")
     for port in (args.port, args.port + 1):
@@ -31,9 +31,9 @@ def main():
     conflict = subprocess.run(command + ["--require-template", "--no-template"],
                               capture_output=True, text=True, timeout=15)
     assert conflict.returncode != 0 and "conflicts" in conflict.stderr, conflict.stderr
-    with tempfile.TemporaryDirectory(prefix="hm-template-policy-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-template-policy-") as directory:
         missing = os.environ.copy()
-        missing["HV2_INITRD"] = os.path.join(directory, "missing-initrd.cpio.gz")
+        missing["IH2_INITRD"] = os.path.join(directory, "missing-initrd.cpio.gz")
         strict = subprocess.run(command + ["--require-template"], env=missing,
                                 capture_output=True, text=True, timeout=30)
         assert strict.returncode != 0 and "required template base failed" in strict.stderr, strict.stderr

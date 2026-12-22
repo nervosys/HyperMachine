@@ -72,7 +72,7 @@ def reclaim_admissions(log):
             require(heap, "unmatched reclaim release")
             heap = False
     require(not heap and not cold and calls > 0, "incomplete reclaim admissions")
-    summaries = re.findall(r"HV2_HEAP_RECLAIM_EXPERIMENT (\{[^\n]*\})", log)
+    summaries = re.findall(r"IH2_HEAP_RECLAIM_EXPERIMENT (\{[^\n]*\})", log)
     require(len(summaries) == 1, "reclaim worker summary missing")
     summary = json.loads(summaries[0])
     require(summary["calls"] == calls and summary["busy_skips"] > 0, "reclaim call/skip mismatch")
@@ -95,23 +95,23 @@ def main():
     report = {"success":False,"purpose":"owned functional verification; no performance comparison",
         "artifact_sha256":identities,"checks":[],"cleanup_errors":[],"processes_stopped":[]}
     credential = secrets.token_urlsafe(32)
-    env = {"PATH":"/usr/local/bin:/usr/bin:/bin","RUST_LOG":"warn,hv2_sandboxd::cold_admission=debug",
-        "HV2_KERNEL":str(paths["kernel"]),"HV2_CLUSTER_TOKEN":credential}
+    env = {"PATH":"/usr/local/bin:/usr/bin:/bin","RUST_LOG":"warn,ih2_sandboxd::cold_admission=debug",
+        "IH2_KERNEL":str(paths["kernel"]),"IH2_CLUSTER_TOKEN":credential}
     if args.heap_reclaim_interval_ms is not None:
-        env["HV2_EXPERIMENT_HEAP_RECLAIM_MS"] = str(args.heap_reclaim_interval_ms)
-        env["RUST_LOG"] += ",hv2_sandboxd::heap_admission=debug"
+        env["IH2_EXPERIMENT_HEAP_RECLAIM_MS"] = str(args.heap_reclaim_interval_ms)
+        env["RUST_LOG"] += ",ih2_sandboxd::heap_admission=debug"
         report["heap_reclaim_interval_ms"] = args.heap_reclaim_interval_ms
     try:
         for invalid in ["0","1025","-1","bad"]:
             result = subprocess.run([str(paths["daemon"]),"--cold-start-concurrency",invalid],
-                env=dict(env,HV2_INITRD=str(paths["initrd"])),capture_output=True,timeout=10)
+                env=dict(env,IH2_INITRD=str(paths["initrd"])),capture_output=True,timeout=10)
             require(result.returncode != 0 and b"requires 1..1024" in result.stderr, "invalid limit accepted")
             (args.output/("invalid-"+invalid+".log")).write_bytes(result.stdout+result.stderr)
             report["checks"].append("invalid limit "+invalid)
         for phase,limit,image in [("bounded",2,paths["initrd"]),("failure-release",1,paths["no_agent_initrd"])]:
             process = None
             guests = set()
-            with tempfile.TemporaryDirectory(prefix="hm-cold-admission-",dir="/var/tmp") as temporary:
+            with tempfile.TemporaryDirectory(prefix="ih-cold-admission-",dir="/var/tmp") as temporary:
                 temporary = Path(temporary)
                 phase_image = image
                 if phase == "failure-release" and args.restore_bypass:
@@ -124,7 +124,7 @@ def main():
                 def request(method,path,body=None):
                     data = None if body is None else json.dumps(body).encode()
                     req = urllib.request.Request(base+path,method=method,data=data,
-                        headers={"x-hv2-cluster-token":credential,"content-type":"application/json"})
+                        headers={"x-ih2-cluster-token":credential,"content-type":"application/json"})
                     try: response = urllib.request.urlopen(req,timeout=45)
                     except urllib.error.HTTPError as error: response = error
                     with response:
@@ -153,7 +153,7 @@ def main():
                             "--volume-dir",str(temporary/"volumes"),"--snapshot-store",str(temporary/"snapshots")]
                         if phase != "failure-release" or not args.restore_bypass: command.append("--no-template")
                         process = subprocess.Popen(command,
-                            env=dict(env,HV2_INITRD=str(phase_image)),stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+                            env=dict(env,IH2_INITRD=str(phase_image)),stdin=subprocess.DEVNULL,stdout=log,stderr=log)
                         deadline = time.monotonic()+30
                         while True:
                             require(process.poll() is None,"owned daemon exited during startup")

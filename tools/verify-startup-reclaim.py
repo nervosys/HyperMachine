@@ -17,8 +17,8 @@ def verify(root):
         path=(root/name).resolve();require(path.is_relative_to(root),'archive path escapes')
         require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,'hash mismatch: '+name)
     build=json.loads((root/'build-context.json').read_text());source=json.loads((root/'source-context.json').read_text())
-    require(source['only_changed_file']=='crates/hv2-sandboxd/src/main.rs' and source['provisional_core_excluded'] is True,'source isolation differs')
-    require(source['accepted_source_sha256']['crates/hv2-sandboxd/src/main.rs']==hashes['accepted-main.rs'] and source['candidate_main_sha256']==hashes['candidate-main.rs'],'compiled main binding differs')
+    require(source['only_changed_file']=='crates/ih2-sandboxd/src/main.rs' and source['provisional_core_excluded'] is True,'source isolation differs')
+    require(source['accepted_source_sha256']['crates/ih2-sandboxd/src/main.rs']==hashes['accepted-main.rs'] and source['candidate_main_sha256']==hashes['candidate-main.rs'],'compiled main binding differs')
     require(all(source['accepted_source_sha256'][name]==sha for name,sha in build['clean_boot_sha256'].items()),'clean core source differs')
     require(build['candidate_main_sha256']==hashes['candidate-main.rs'] and build['build_exit_code']==0,'candidate build binding differs')
     for archive_name,source_name in manifest.get('accepted_source_bindings',{}).items():

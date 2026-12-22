@@ -20,7 +20,7 @@ CLIENT = Path(__file__).with_name('upload-volume-file.py')
 
 class UploadTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='hm-upload-client-test-')
+        self.temporary = tempfile.TemporaryDirectory(prefix='ih-upload-client-test-')
         self.root = Path(self.temporary.name)
         self.source = self.root / 'source.bin'
         self.payload = bytes(range(256)) * 4096
@@ -81,10 +81,10 @@ class UploadTests(unittest.TestCase):
 
     def run_client(self, endpoint, *extra, token=True):
         environment = dict(os.environ)
-        environment.pop('HV2_VOLUME_TOKEN', None)
-        environment['HV2_API_KEY'] = 'owned-platform-key-must-not-be-forwarded'
+        environment.pop('IH2_VOLUME_TOKEN', None)
+        environment['IH2_API_KEY'] = 'owned-platform-key-must-not-be-forwarded'
         if token:
-            environment['HV2_VOLUME_TOKEN'] = self.token
+            environment['IH2_VOLUME_TOKEN'] = self.token
         result = subprocess.run([sys.executable, str(CLIENT), '--endpoint', endpoint,
             '--volume-id', 'vol-owned', '--path', '/nested/a b&c.bin', '--source', str(self.source), *extra],
             env=environment, capture_output=True, timeout=5)

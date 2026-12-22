@@ -1,5 +1,5 @@
 [package]
-name = "hv2-fuzz"
+name = "ih2-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -9,9 +9,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-hv2-core = { path = "../crates/hv2-core" }
-hv2-cpu = { path = "../crates/hv2-cpu" }
-hv2-api = { path = "../crates/hv2-api" }
+ih2-core = { path = "../crates/ih2-core" }
+ih2-cpu = { path = "../crates/ih2-cpu" }
+ih2-api = { path = "../crates/ih2-api" }
 
 [[bin]]
 name = "fuzz_x86_execute"

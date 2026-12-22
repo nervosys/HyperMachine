@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify shipped hm volume upload/download over owned HTTP and HTTPS."""
+"""Verify shipped ih volume upload/download over owned HTTP and HTTPS."""
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +21,7 @@ options, remaining = parser.parse_known_args()
 
 class VolumeCliTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='hm-volume-cli-tls-')
+        self.temporary = tempfile.TemporaryDirectory(prefix='ih-volume-cli-tls-')
         self.root = Path(self.temporary.name)
         self.payload = bytes(range(256)) * 4096
         self.source = self.root / 'source.bin'
@@ -107,8 +107,8 @@ class VolumeCliTests(unittest.TestCase):
         if trusted: command += ['--api-ca-cert', str(self.root / 'cert.pem')]
         command += ['volume', 'upload' if upload else 'download', 'vol-owned',
                     str(self.source if upload else self.destination), '--path', '/fixture.bin']
-        result = subprocess.run(command, env=dict(os.environ, HV2_VOLUME_TOKEN=self.token,
-            HV2_API_KEY='invalid\nplatform-key-must-not-be-used'), capture_output=True, timeout=8)
+        result = subprocess.run(command, env=dict(os.environ, IH2_VOLUME_TOKEN=self.token,
+            IH2_API_KEY='invalid\nplatform-key-must-not-be-used'), capture_output=True, timeout=8)
         self.assertNotIn(self.token.encode(), result.stdout + result.stderr)
         return result
 
@@ -116,8 +116,8 @@ class VolumeCliTests(unittest.TestCase):
         command = [str(options.cli), 'sandbox', 'vm', '--endpoint', endpoint]
         if trusted: command += ['--api-ca-cert', str(self.root / 'cert.pem')]
         command += ['volume', operation, 'vol-owned', '--path', '/nested']
-        result = subprocess.run(command, env=dict(os.environ, HV2_VOLUME_TOKEN=self.token,
-            HV2_API_KEY='invalid\nplatform-key-must-not-be-used'), capture_output=True, timeout=8)
+        result = subprocess.run(command, env=dict(os.environ, IH2_VOLUME_TOKEN=self.token,
+            IH2_API_KEY='invalid\nplatform-key-must-not-be-used'), capture_output=True, timeout=8)
         self.assertNotIn(self.token.encode(), result.stdout + result.stderr)
         return result
 

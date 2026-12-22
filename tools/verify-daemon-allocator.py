@@ -35,7 +35,7 @@ def main():
         recomputed = analyzer.analyze(report)
         require(recomputed == json.loads((root / cohort / 'analysis.json').read_text()), 'analysis differs from raw attempts')
         totals += sum(value['attempted'] for value in recomputed['variants'].values())
-    require('HV2_KERNEL must name a bzImage' in (root / 'smoke/bindings.log').read_text(), 'initial preflight failure omitted')
+    require('IH2_KERNEL must name a bzImage' in (root / 'smoke/bindings.log').read_text(), 'initial preflight failure omitted')
     interrupted = json.loads((root / 'c100/report.json').read_text())
     require(len(interrupted['runs']) == 4 and interrupted['pairs'] == 4 and 'artifacts_unchanged' not in interrupted
             and interrupted['success'] is False, 'interrupted cohort hidden or promoted')

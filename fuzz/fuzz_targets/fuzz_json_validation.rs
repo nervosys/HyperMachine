@@ -1,5 +1,5 @@
 #![no_main]
-use hv2_api::middleware::{validate_json_body, BodyValidationConfig};
+use ih2_api::middleware::{validate_json_body, BodyValidationConfig};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

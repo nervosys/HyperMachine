@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Every HTTP route is either described in the agent ontology or allowlisted.
 
-The agent ontology (crates/hv2-api/src/ontology.rs, served at
+The agent ontology (crates/ih2-api/src/ontology.rs, served at
 /agentic/ontology) is meant to describe every interface. This gate keeps
 that honest while the gaps are closed one area at a time:
 
   * It extracts every route (METHOD + path) from the axum route tables of
-    hv2-api, hv2-cluster, hv2-sandboxd, hm-cli and hv2-jobs.
+    ih2-api, ih2-cluster, ih2-sandboxd, ih-cli and ih2-jobs.
   * It reads the ontology's declared operations from the checked-in
-    docs/ontology-operations.json, which a hv2-api test keeps identical to
-    `HyperMachineOntology::build()` (the test fails when it is stale, and
+    docs/ontology-operations.json, which a ih2-api test keeps identical to
+    `IronHypervisorOntology::build()` (the test fails when it is stale, and
     UPDATE_ONTOLOGY_OPERATIONS=1 rewrites it). No cargo is needed here.
   * tools/ontology-coverage-allowlist.txt lists the routes known to be
     undescribed today.
@@ -34,7 +34,7 @@ with certainty (a non-literal path, a `.route` with no recognisable method, a
 parameter names are ignored when comparing ({id} == {sandboxID}).
 `.merge(..)` of a router built in the same crate needs no handling: its
 routes are in its own function. `.merge(other_crate::module::f(..))`, a
-router another scanned crate builds (the node daemon mounts hv2-cluster's
+router another scanned crate builds (the node daemon mounts ih2-cluster's
 `environments::router` and `events::router`), is resolved like `.nest(..)`:
 the module path names the file, `f` the function, and that function's routes
 count for the merging component too. One that cannot be resolved is a hard
@@ -57,19 +57,19 @@ ALLOWLIST = os.path.join(ROOT, "tools", "ontology-coverage-allowlist.txt")
 
 # component -> source directory (relative to the repository root)
 COMPONENTS = {
-    "hv2-api": "crates/hv2-api/src",
-    "hv2-cluster": "crates/hv2-cluster/src",
-    "hv2-sandboxd": "crates/hv2-sandboxd/src",
-    "hm-cli": "crates/hm-cli/src",
-    "hv2-jobs": "crates/hv2-jobs/src",
+    "ih2-api": "crates/ih2-api/src",
+    "ih2-cluster": "crates/ih2-cluster/src",
+    "ih2-sandboxd": "crates/ih2-sandboxd/src",
+    "ih-cli": "crates/ih-cli/src",
+    "ih2-jobs": "crates/ih2-jobs/src",
 }
 
 # library crate -> source directory: not a component (it serves nothing of its
 # own), but a component that `.merge(lib::module::f(..))`s one of its routers
-# serves those routes. hv2-shield's node router is served by hv2-sandboxd and
-# by `hm jobs serve` (hv2-jobs).
+# serves those routes. ih2-shield's node router is served by ih2-sandboxd and
+# by `ih jobs serve` (ih2-jobs).
 LIBRARIES = {
-    "hv2-shield": "crates/hv2-shield/src",
+    "ih2-shield": "crates/ih2-shield/src",
 }
 SOURCES = dict(COMPONENTS, **LIBRARIES)
 
@@ -307,7 +307,7 @@ def methods_of(m, a, b, where):
     return found
 
 
-# A scanned crate's name as it appears in a path (`hv2_cluster::events::router`).
+# A scanned crate's name as it appears in a path (`ih2_cluster::events::router`).
 CRATE_COMPONENT = {c.replace("-", "_"): c for c in SOURCES}
 
 
@@ -549,7 +549,7 @@ def write_allowlist(routes, declared):
         "# tools/check-ontology-coverage.py fails if a route in code is in neither",
         "# this file nor docs/ontology-operations.json, and fails if an entry here",
         "# is now declared or no longer exists: the list can only shrink. To remove",
-        "# an entry, describe the route in crates/hv2-api/src/ontology.rs.",
+        "# an entry, describe the route in crates/ih2-api/src/ontology.rs.",
         "# Regenerate with `--write-allowlist` only when adding a component.",
         "",
     ]
@@ -620,8 +620,8 @@ def main(argv):
         print()
         for f in failures:
             print("FAIL:", f)
-        print("\n%d problem(s). Describe the route in the ontology (crates/hv2-api/src/ontology.rs,"
-              " then UPDATE_ONTOLOGY_OPERATIONS=1 cargo test -p hv2-api --test ontology_tests),"
+        print("\n%d problem(s). Describe the route in the ontology (crates/ih2-api/src/ontology.rs,"
+              " then UPDATE_ONTOLOGY_OPERATIONS=1 cargo test -p ih2-api --test ontology_tests),"
               " or, for a pre-existing gap only, list it in tools/ontology-coverage-allowlist.txt." % len(failures))
         return 1
     print("\nok: %d allowlisted route(s) remain undescribed" % len(allowed))
@@ -671,11 +671,11 @@ async fn lone() { Router::new().route("/lone-test", get(x)); }
     # `.merge(other_crate::module::f(..))` is read; a local or same-crate merge is not.
     _, _, _, merges = extract_file(
         'fn app() -> Router { Router::new().route("/own", get(o))\n'
-        '    .merge(hv2_cluster::events::router(Arc::clone(&s)))\n'
+        '    .merge(ih2_cluster::events::router(Arc::clone(&s)))\n'
         '    .merge(local_router()).merge(crate::x::y()).merge(other) }',
         "m.rs",
     )
-    assert [(c, seg) for c, seg, _ in merges] == [("hv2_cluster", ["events", "router"])], merges
+    assert [(c, seg) for c, seg, _ in merges] == [("ih2_cluster", ["events", "router"])], merges
     # ...and resolved to that module's function in the other crate (and only
     # that function), in a scratch tree standing in for the repository.
     import tempfile
@@ -683,24 +683,24 @@ async fn lone() { Router::new().route("/lone-test", get(x)); }
     saved = (ROOT, dict(COMPONENTS))
     with tempfile.TemporaryDirectory() as tmp:
         for sub, name, body in [
-            ("crates/hv2-cluster/src", "events.rs", 'pub fn router() -> Router { Router::new().route("/ev/{id}", get(a).post(b)) }\n'
+            ("crates/ih2-cluster/src", "events.rs", 'pub fn router() -> Router { Router::new().route("/ev/{id}", get(a).post(b)) }\n'
                                                    'pub fn other() -> Router { Router::new().route("/not-merged", get(c)) }'),
-            ("crates/hv2-sandboxd/src", "main.rs", 'fn app() { Router::new().route("/mine", get(m)).merge(hv2_cluster::events::router(s)); }'),
+            ("crates/ih2-sandboxd/src", "main.rs", 'fn app() { Router::new().route("/mine", get(m)).merge(ih2_cluster::events::router(s)); }'),
         ]:
             os.makedirs(os.path.join(tmp, *sub.split("/")), exist_ok=True)
             with open(os.path.join(tmp, *sub.split("/"), name), "w", newline="") as f:
                 f.write(body)
         ROOT = tmp
         COMPONENTS.clear()
-        COMPONENTS.update({"hv2-cluster": "crates/hv2-cluster/src", "hv2-sandboxd": "crates/hv2-sandboxd/src"})
+        COMPONENTS.update({"ih2-cluster": "crates/ih2-cluster/src", "ih2-sandboxd": "crates/ih2-sandboxd/src"})
         try:
             cache = {}
-            got = sorted(extract_component("hv2-sandboxd", COMPONENTS["hv2-sandboxd"], cache))
+            got = sorted(extract_component("ih2-sandboxd", COMPONENTS["ih2-sandboxd"], cache))
             assert got == [("GET", "/ev/{}"), ("GET", "/mine"), ("POST", "/ev/{}")], got
-            with open(os.path.join(tmp, "crates", "hv2-sandboxd", "src", "main.rs"), "w", newline="") as f:
-                f.write('fn app() { Router::new().merge(hv2_cluster::nowhere::router(s)); }')
+            with open(os.path.join(tmp, "crates", "ih2-sandboxd", "src", "main.rs"), "w", newline="") as f:
+                f.write('fn app() { Router::new().merge(ih2_cluster::nowhere::router(s)); }')
             try:
-                extract_component("hv2-sandboxd", COMPONENTS["hv2-sandboxd"], {})
+                extract_component("ih2-sandboxd", COMPONENTS["ih2-sandboxd"], {})
             except ExtractError:
                 pass
             else:

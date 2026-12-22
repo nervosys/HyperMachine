@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Schedule Certbot renewal checks and reconcile verified HyperMachine deployment.
+"""Schedule Certbot renewal checks and reconcile verified IronHypervisor deployment.
 
 Linux operator worker for existing certificate lineages. --watch runs the built-in
 scheduler; the default performs one due cycle. A private durable journal and lock
@@ -192,7 +192,7 @@ def verify_claim(job, collect=None):
     claim = job.get("domain_claim")
     if claim is None:
         return
-    key = os.environ.get("HV2_DOMAIN_DISCOVERY_API_KEY")
+    key = os.environ.get("IH2_DOMAIN_DISCOVERY_API_KEY")
     require(key, "domain discovery credential is unavailable")
     if collect is None:
         spec = importlib.util.spec_from_file_location("claim_discovery", Path(__file__).with_name("domain-certificate-jobs.py"))
@@ -365,7 +365,7 @@ def run_cycle(config, state, persist, now=None, force=False, renew_fn=renew, act
 def discovered_configuration(config, state, settings, collect=None):
     require(isinstance(settings, dict) and {"origin", "allowed_suffixes", "template"} <= settings.keys()
             <= {"origin", "allowed_suffixes", "template", "ca_file"}, "invalid discovery configuration")
-    key = os.environ.get("HV2_DOMAIN_DISCOVERY_API_KEY")
+    key = os.environ.get("IH2_DOMAIN_DISCOVERY_API_KEY")
     require(key, "domain discovery credential is unavailable")
     spec = importlib.util.spec_from_file_location("worker_discovery", Path(__file__).with_name("domain-certificate-jobs.py"))
     discovery = importlib.util.module_from_spec(spec); spec.loader.exec_module(discovery)

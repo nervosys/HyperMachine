@@ -1,5 +1,5 @@
 # =============================================================================
-# HyperMachine cross-hypervisor benchmark matrix
+# IronHypervisor cross-hypervisor benchmark matrix
 #
 # Each [hypervisor.NAME] block must match an adapter under harness/adapters/.
 # The runner produces one results/<HV>/<workload>/ subdir per combination.
@@ -42,10 +42,10 @@ stop_services = ["snapd", "packagekit"]
 # Each block may override any [guest]/[host] setting.
 # -----------------------------------------------------------------------------
 
-[hypervisor.hypermachine]
+[hypervisor.ironhypervisor]
 enabled = true
-binary = "../target/release/hm-cli"
-notes = "Reference implementation (this repo). Built via `cargo build --release -p hm-cli`."
+binary = "../target/release/ih-cli"
+notes = "Reference implementation (this repo). Built via `cargo build --release -p ih-cli`."
 
 [hypervisor.qemu_kvm]
 enabled = true

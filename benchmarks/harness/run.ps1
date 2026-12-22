@@ -1,5 +1,5 @@
 # benchmarks/harness/run.ps1 — Windows orchestrator.
-# Subset of run.sh — supports Hyper-V, HyperMachine (WHPX), VirtualBox.
+# Subset of run.sh — supports Hyper-V, IronHypervisor (WHPX), VirtualBox.
 # Workloads that require Linux host tools (iperf3/netperf as server, qemu-img
 # for image conversion) need those tools on PATH.
 
@@ -29,7 +29,7 @@ $envObj = @{
     mem_kib = [int64]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1KB)
     tools   = @{}
 }
-foreach ($t in @('VBoxManage', 'qemu-img', 'hm-cli', 'python', 'bash')) {
+foreach ($t in @('VBoxManage', 'qemu-img', 'ih-cli', 'python', 'bash')) {
     $c = Get-Command $t -ErrorAction SilentlyContinue
     $envObj.tools[$t] = if ($c) { $c.Source } else { $null }
 }

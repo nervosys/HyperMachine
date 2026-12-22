@@ -21,8 +21,8 @@ def analyze(report, directory, diagnostic=False):
             and report['runtime_change_adopted'] is False and report['managed_competitor_win_established'] is False
             and report['artifacts_unchanged'] is True, 'input/claim differs')
     require(report.get('diagnostic_only', False) is diagnostic, 'diagnostic/scored classification differs')
-    require(report['mode_environment'] == 'HM_BOOT_IMAGE_MODE', 'mode configuration differs')
-    expected = {'crates/hv2-core/src/boot/linux.rs', 'crates/hv2-core/src/boot/source.rs', 'crates/hv2-core/src/backends/kvm.rs'}
+    require(report['mode_environment'] == 'IH_BOOT_IMAGE_MODE', 'mode configuration differs')
+    expected = {'crates/ih2-core/src/boot/linux.rs', 'crates/ih2-core/src/boot/source.rs', 'crates/ih2-core/src/backends/kvm.rs'}
     require(set(report['mode_source_sha256']) == expected
             and all(re.fullmatch('[0-9a-f]{64}', value) for value in report['mode_source_sha256'].values()), 'mode source binding differs')
     require(len(report['runs']) == report['pairs'] * 2 and report['success'] == all(row['success'] for row in report['runs']), 'outer runs inconsistent')

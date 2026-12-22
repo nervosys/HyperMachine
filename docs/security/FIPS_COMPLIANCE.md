@@ -9,7 +9,7 @@
 
 ## Executive Summary
 
-This document outlines HyperMachine's path to FIPS 140-3 cryptographic module validation, required for:
+This document outlines IronHypervisor's path to FIPS 140-3 cryptographic module validation, required for:
 - Federal government sales (FedRAMP prerequisite)
 - DoD IL4/IL5 environments
 - Financial services (PCI-DSS supplement)
@@ -38,7 +38,7 @@ This document outlines HyperMachine's path to FIPS 140-3 cryptographic module va
 | **Level 3** | Tamper-resistant | On-premises high-security |
 | **Level 4** | Environmental protection | National security |
 
-**HyperMachine Target:** Level 1 (Software), Level 2 (with HSM integration)
+**IronHypervisor Target:** Level 1 (Software), Level 2 (with HSM integration)
 
 ### 1.2 Applicable Standards
 
@@ -85,7 +85,7 @@ This document outlines HyperMachine's path to FIPS 140-3 cryptographic module va
 ### 2.3 Implementation Status
 
 ```rust
-// Current cryptographic configuration (hv2-api/src/crypto.rs)
+// Current cryptographic configuration (ih2-api/src/crypto.rs)
 pub struct FipsConfig {
     // FIPS-approved algorithms only
     pub symmetric: SymmetricAlgorithm::Aes256Gcm,
@@ -117,7 +117,7 @@ impl FipsConfig {
 
 | Attribute | Value |
 |-----------|-------|
-| Module Name | HyperMachine Cryptographic Module |
+| Module Name | IronHypervisor Cryptographic Module |
 | Module Version | 1.0.0 |
 | Module Type | Software |
 | Operational Environment | General Purpose Computing |
@@ -127,7 +127,7 @@ impl FipsConfig {
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                   HyperMachine Process                       │
+│                   IronHypervisor Process                       │
 │  ┌─────────────────────────────────────────────────────┐    │
 │  │         Cryptographic Module Boundary                │    │
 │  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │    │
@@ -258,7 +258,7 @@ impl Drop for CryptoKey {
 
 ### 6.1 HSM Integration
 
-For Level 2+ compliance, HyperMachine supports HSM integration:
+For Level 2+ compliance, IronHypervisor supports HSM integration:
 
 | HSM | Integration | Status |
 |-----|-------------|--------|
@@ -324,10 +324,10 @@ pub struct HsmConfig {
 
 ```bash
 # Enable FIPS mode at runtime
-export HYPERMACHINE_FIPS_MODE=1
+export IRONHYPERVISOR_FIPS_MODE=1
 
 # Verify FIPS mode
-hm config show | grep fips
+ih config show | grep fips
 # fips_mode: enabled
 # fips_provider: openssl-fips
 ```
@@ -386,6 +386,6 @@ hm config show | grep fips
 ---
 
 **Document Control:**
-- Author: HyperMachine Security Team
+- Author: IronHypervisor Security Team
 - Reviewers: Security Architect, Compliance Officer
 - Next Review: 2026-05-02

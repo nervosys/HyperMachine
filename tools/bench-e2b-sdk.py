@@ -70,13 +70,13 @@ def sample(factory, args, nonce, index, operation_barrier=None, cohort_started=N
         cleanup.append(sandbox)
         record["create_ms"] = (time.perf_counter() - started) * 1000
         phase = "ready"
-        marker = f"hm-sdk-ready-{nonce}-{index}"
+        marker = f"ih-sdk-ready-{nonce}-{index}"
         command = (f"printf '%s' {shlex.quote(marker)}" if args.workload == "posix"
                    else "python3 -c " + shlex.quote(f"import sys; sys.stdout.write({marker!r})"))
         if args.operation != "create":
             phase = "prepare-state"
-            directory = f"/tmp/hm-sdk-state-{nonce}-{index}"
-            child = f"env HM_SDK_MEMORY={shlex.quote(marker)} sleep 86400"
+            directory = f"/tmp/ih-sdk-state-{nonce}-{index}"
+            child = f"env IH_SDK_MEMORY={shlex.quote(marker)} sleep 86400"
             prepare = (f"mkdir {directory} && printf '%s' {shlex.quote(marker)} > {directory}/state && "
                        f"cat /proc/sys/kernel/random/boot_id > {directory}/boot && {{ "
                        f"{child} < /dev/null > /dev/null 2>&1 & echo $! > {directory}/pid; }}")
@@ -87,7 +87,7 @@ def sample(factory, args, nonce, index, operation_barrier=None, cohort_started=N
                       f"test \"$(cat {directory}/boot)\" = \"$(cat /proc/sys/kernel/random/boot_id)\" && "
                       f"kill -0 \"$(cat {directory}/pid)\" && "
                       f"tr '\\000' '\\n' < /proc/$(cat {directory}/pid)/environ | "
-                      f"grep -Fx {shlex.quote('HM_SDK_MEMORY=' + marker)} > /dev/null")
+                      f"grep -Fx {shlex.quote('IH_SDK_MEMORY=' + marker)} > /dev/null")
             # Validate before snapshotting, including the asynchronous child's startup.
             precheck = sandbox.commands.run(
                 f"for attempt in 1 2 3 4 5 6 7 8 9 10; do {verify} && exit 0; sleep 0.1; done; exit 1",

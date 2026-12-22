@@ -1,0 +1,36 @@
+[package]
+name = "ih2-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "IronHypervisor stateful runtime environment for agentic workflows"
+
+[dependencies]
+ih2-core = { path = "../ih2-core", version = "1.2.0" }
+ih2-agent = { path = "../ih2-agent", version = "1.2.0" }
+ih2-gpu = { path = "../ih2-gpu", version = "1.2.0" }
+ih2-sandbox = { path = "../ih2-sandbox", version = "1.2.0" }
+
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

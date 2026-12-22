@@ -46,7 +46,7 @@ def analyze(report, directory):
         environment = dict(activation["environment"])
         require(environment.pop("MALLOC_MMAP_THRESHOLD_", None) == ("131072" if variant == "candidate" else None),
                 "running allocator threshold differs")
-        require(set(environment) == {"PATH", "HV2_KERNEL", "HV2_INITRD", "RUST_LOG"}
+        require(set(environment) == {"PATH", "IH2_KERNEL", "IH2_INITRD", "RUST_LOG"}
                 and environment["RUST_LOG"] == "warn", "unexpected allocator/probe/diagnostic environment")
         raw = row["prepared_report"]
         require(raw.get("diagnostic_only") is False and raw["pairs"] == 2 and raw["concurrency"] == report["concurrency"],

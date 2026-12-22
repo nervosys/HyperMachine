@@ -37,7 +37,7 @@ def main():
     try:
         client = args.output / "client-key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", client], check=True)
-        with tempfile.TemporaryDirectory(prefix="hm-ssh-image-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="ih-ssh-image-") as temporary:
             root = Path(temporary)
             archive = gzip.decompress(args.base.read_bytes())
             entries = subprocess.check_output(["cpio", "-t", "--quiet"], input=archive).decode().splitlines()

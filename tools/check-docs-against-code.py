@@ -15,10 +15,10 @@ drifted until it shared nothing with the real service but the port number.
 
 So the two surfaces that are pure string comparison are checked here, and this
 runs in the sweep. The config pages have their own check --
-`crates/hv2-api/tests/documented_config_is_real.rs` -- because the schema can
+`crates/ih2-api/tests/documented_config_is_real.rs` -- because the schema can
 answer precisely and a heuristic is not needed.
 
-Not covered: CLI commands (they need the built binary; `hm <cmd> --help` is
+Not covered: CLI commands (they need the built binary; `ih <cmd> --help` is
 the check, and it was run by hand) and the gRPC service (one block, now
 pointing at vm.proto rather than copying it, which is the fix that keeps).
 
@@ -35,7 +35,7 @@ import sys
 # Names a document mentions that are not API names. Each says why, because an
 # entry without a reason is one nobody can re-check.
 ACCEPTED = {
-    # Event identifiers from hv2-api's ontology, not callable tools.
+    # Event identifiers from ih2-api's ontology, not callable tools.
     'vm.state_changed': 'event id in ontology.rs, not a tool',
     'agent.completed': 'event id in ontology.rs, not a tool',
     # Config keys quoted as counter-examples in the deployment guide's
@@ -51,7 +51,7 @@ ACCEPTED = {
     'vm.rs': 'a filename',
     'fleet.rs': 'a filename',
     'config.rs': 'a filename',
-    'image.json': 'a filename: the guest file /etc/hv2/image.json (security audit A2)',
+    'image.json': 'a filename: the guest file /etc/ih2/image.json (security audit A2)',
 }
 
 NAMESPACES = ('vm', 'snapshot', 'gpu', 'agent', 'context', 'image', 'guest', 'fleet')
@@ -79,7 +79,7 @@ def rel(path):
 
 # ------------------------------------------------------------------ routes --
 def real_routes():
-    # Every crate, not just hv2-api: hm-cli's MCP server registers /mcp/tools
+    # Every crate, not just ih2-api: ih-cli's MCP server registers /mcp/tools
     # and /mcp/call, and scanning one crate reported those two documented
     # routes as missing when they are real.
     routes, prefixes = set(), {''}
@@ -132,7 +132,7 @@ def documented_tools():
 
 # ------------------------------------------------------------------ report --
 def main():
-    if not os.path.isdir('crates/hv2-api'):
+    if not os.path.isdir('crates/ih2-api'):
         print('run from the repository root')
         return 2
 

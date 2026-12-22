@@ -4,19 +4,19 @@ A VM can be given a variable store: a 4 MiB file that the guest sees as memory a
 
 The firmware writes its variables, makes them durable, and locks them. It then hands over to a kernel that can still read them but can no longer change them.
 
-The code is `hv2_core::devices::varstore`; its operator commands are `hm varstore`.
+The code is `ih2_core::devices::varstore`; its operator commands are `ih varstore`.
 
 ## Attaching one
 
 ```rust
 let vm = VM::new(config)?;
-vm.attach_varstore("/var/lib/hm/guest-a/varstore.img")?; // before provision
+vm.attach_varstore("/var/lib/ih/guest-a/varstore.img")?; // before provision
 vm.provision().await?;
 ```
 
 - **A missing file** is created full of `0xFF`, which is what erased flash reads as.
 - **An existing file** must be exactly 4 MiB.
-- **One VM at a time:** the file is locked to the VM until the VM is dropped, so a second VM, or `hm varstore`, cannot open it meanwhile.
+- **One VM at a time:** the file is locked to the VM until the VM is dropped, so a second VM, or `ih varstore`, cannot open it meanwhile.
   - On Unix this is an advisory lock that every opener takes.
   - On Windows the file is opened without sharing.
 
@@ -28,7 +28,7 @@ vm.provision().await?;
 | `0xFE400000` | 4 KiB | The control page: MMIO, aligned 32-bit accesses only. |
 
 The guest learns where both are in two ways:
-- the kernel command-line token `hv2.varstore=0xfe000000,0x400000,0xfe400000`;
+- the kernel command-line token `ih2.varstore=0xfe000000,0x400000,0xfe400000`;
 - under PVH, reserved entries in its memory map.
 
 ### The control page
@@ -61,14 +61,14 @@ A snapshot records two things about the store: its SHA-256 and whether the guest
 
 ## Operator commands
 
-`hm varstore` works on a store that no VM has open. It takes the same lock a VM does, and it never creates a store, so a mistyped path is refused rather than turned into a new one.
+`ih varstore` works on a store that no VM has open. It takes the same lock a VM does, and it never creates a store, so a mistyped path is refused rather than turned into a new one.
 
 | Command | Does |
 |---|---|
-| `hm varstore inspect FILE` | Prints the SHA-256 and how many bytes of each half are still erased, as JSON. |
-| `hm varstore export FILE --to COPY` | Copies the store to a new file. On Unix only its owner can read the copy. Refuses to overwrite. |
-| `hm varstore erase FILE --yes` | Resets every byte to `0xFF`. |
-| `hm varstore import FILE --from COPY --yes` | Replaces the store with a 4 MiB file, such as an export. |
+| `ih varstore inspect FILE` | Prints the SHA-256 and how many bytes of each half are still erased, as JSON. |
+| `ih varstore export FILE --to COPY` | Copies the store to a new file. On Unix only its owner can read the copy. Refuses to overwrite. |
+| `ih varstore erase FILE --yes` | Resets every byte to `0xFF`. |
+| `ih varstore import FILE --from COPY --yes` | Replaces the store with a 4 MiB file, such as an export. |
 
 Erasing and importing rewrite a guest's Secure Boot state, and the guest cannot tell. Importing an older export rolls revocations and counters back, which snapshots are designed never to do. So:
 - **Both are operator-only.** No route, tool or agent transport serves them, and none should (ontology guardrail `varstore-erase-and-import-are-operator-only`).

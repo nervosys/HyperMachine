@@ -34,9 +34,9 @@ def main():
         parser.error('invalid volume ID')
     if not 0 < args.timeout <= 3600:
         parser.error('timeout must be positive and at most 3600 seconds')
-    token = os.environ.get('HV2_VOLUME_TOKEN', '')
+    token = os.environ.get('IH2_VOLUME_TOKEN', '')
     if not token or any(ord(c) < 32 or ord(c) > 126 for c in token):
-        parser.error('HV2_VOLUME_TOKEN must contain a nonempty valid bearer token')
+        parser.error('IH2_VOLUME_TOKEN must contain a nonempty valid bearer token')
     context = ssl.create_default_context(cafile=args.ca_cert) if endpoint.scheme == 'https' else None
     connection = (http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=args.timeout)
                   if context else http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=args.timeout))

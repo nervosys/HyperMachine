@@ -234,7 +234,7 @@ nasm -f bin -g program.asm -o program.bin
 The examples can be tested using AetherVM's MockHypervisorBackend:
 
 ```rust
-use hv2_core::*;
+use ih2_core::*;
 
 #[tokio::test]
 async fn test_guest_hello() {
@@ -453,7 +453,7 @@ timer_interrupt:
 For more information, see:
 - **[Guest Programming Guide](../../docs/GUEST_PROGRAMMING_GUIDE.md)** - Comprehensive programming reference
 - **[AetherVM Documentation](../../docs/)** - VM architecture and API docs
-- **[Test Suite](../../crates/hv2-core/tests/)** - More examples of VM usage
+- **[Test Suite](../../crates/ih2-core/tests/)** - More examples of VM usage
 
 ## Contributing
 

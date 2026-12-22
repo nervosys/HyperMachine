@@ -23,7 +23,7 @@ base = f"http://127.0.0.1:{api}"
 log = open("/var/tmp/old-agent-daemon.log", "wb")
 proc = subprocess.Popen([daemon, "--port", str(api), "--proxy-port", str(port()), "--memory-mb", "256",
                          "--cpu-cores", "1", "--capacity", "4"],
-                        env=dict(os.environ, HV2_KERNEL=kernel, HV2_INITRD=initrd, RUST_LOG="info"),
+                        env=dict(os.environ, IH2_KERNEL=kernel, IH2_INITRD=initrd, RUST_LOG="info"),
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
 
@@ -55,7 +55,7 @@ try:
     print("exec:", status, out["stdout"].strip())
     sock = socket.create_connection(("127.0.0.1", api), timeout=30)
     sock.sendall((f"GET /sandboxes/{sbx}/ports/7000/reverse HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n"
-                  "Upgrade: hv2-reverse/1\r\n\r\n").encode())
+                  "Upgrade: ih2-reverse/1\r\n\r\n").encode())
     data = b""
     sock.settimeout(30)
     try:

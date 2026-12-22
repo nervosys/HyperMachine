@@ -5,8 +5,8 @@ Without roles, a node and the control planes share one Redis user, so a node wit
 access can DEL a managed API key's sealed revocation record (the tombstone) and write the
 key's old record back, which revives a revoked key. tools/redis-acl.py gives each role its own
 Redis user and takes the key and tombstone keyspace away from nodes. This starts an owned
-Redis 7+ with that generated ACL (default user off), one hv2-sandboxd node as `hv2-node` and
-hv2-control-plane as `hv2-control-plane` over verified TLS and node mTLS, and checks:
+Redis 7+ with that generated ACL (default user off), one ih2-sandboxd node as `ih2-node` and
+ih2-control-plane as `ih2-control-plane` over verified TLS and node mTLS, and checks:
 
   * the ACL works for real: a managed key is made and used, the node registers and is listed
     live by the control plane, a managed-key sandbox boots on KVM and runs a command, and the
@@ -110,7 +110,7 @@ def main():
         cli_env = dict(env)
         who = []
         if user != "default":  # the default user is off: an unauthenticated client
-            cli_env["REDISCLI_AUTH"] = passwords[user.replace("hv2-", "").replace("-", "_")]
+            cli_env["REDISCLI_AUTH"] = passwords[user.replace("ih2-", "").replace("-", "_")]
             who = ["--user", user]
         if args.redis_libs:
             cli_env["LD_LIBRARY_PATH"] = str(args.redis_libs)
@@ -119,7 +119,7 @@ def main():
                               stderr=subprocess.STDOUT, timeout=20)
         return done.stdout.decode("utf-8", "replace").strip()
 
-    with tempfile.TemporaryDirectory(prefix="hm-redis-acl-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-redis-acl-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -160,13 +160,13 @@ def main():
             # legacy shared user (the old setup) for the control. The default user is off.
             generated = subprocess.run(
                 [sys.executable, str(HERE / "redis-acl.py"), "--namespace", namespace],
-                env={**env, "HV2_ACL_CONTROL_PLANE_PASSWORD": passwords["control_plane"],
-                     "HV2_ACL_NODE_PASSWORD": passwords["node"], "HV2_ACL_GATEWAY_PASSWORD": passwords["gateway"]},
+                env={**env, "IH2_ACL_CONTROL_PLANE_PASSWORD": passwords["control_plane"],
+                     "IH2_ACL_NODE_PASSWORD": passwords["node"], "IH2_ACL_GATEWAY_PASSWORD": passwords["gateway"]},
                 check=True, stdout=subprocess.PIPE).stdout.decode()
             sha = lambda value: hashlib.sha256(value.encode()).hexdigest()
             aclfile = (generated
-                       + f"user hv2-admin on #{sha(passwords['admin'])} ~* &* +@all\n"
-                       + f"user hv2-shared on #{sha(passwords['shared'])} ~{prefix}* +@all\n")
+                       + f"user ih2-admin on #{sha(passwords['admin'])} ~* &* +@all\n"
+                       + f"user ih2-shared on #{sha(passwords['shared'])} ~{prefix}* +@all\n")
             (directory / "users.acl").write_text(aclfile)
             (args.output / "users.acl").write_text(aclfile)  # hashes only, no password
 
@@ -176,9 +176,9 @@ def main():
             start("redis", [str(args.redis), "--bind", "127.0.0.1", "--port", str(redis_port), "--save", "",
                             "--appendonly", "no", "--dir", str(directory), "--aclfile", str(directory / "users.acl")], redis_env)
             eventually(lambda: socket.create_connection(("127.0.0.1", redis_port), timeout=0.2).close(), 10)
-            version = cli("hv2-admin", "INFO", "server")
+            version = cli("ih2-admin", "INFO", "server")
             report["redis_version"] = next((l.split(":", 1)[1] for l in version.splitlines() if l.startswith("redis_version")), "?")
-            report["acl_list"] = [l for l in cli("hv2-admin", "ACL", "LIST").splitlines()]
+            report["acl_list"] = [l for l in cli("ih2-admin", "ACL", "LIST").splitlines()]
             check("the default user is off: an unauthenticated client can do nothing",
                   "NOAUTH" in cli("default", "PING") or "WRONGPASS" in cli("default", "PING") or "disabled" in cli("default", "PING").lower()
                   or "NOPERM" in cli("default", "PING"), {"ping_as_default": cli("default", "PING")[:120]})
@@ -191,20 +191,20 @@ def main():
             start("node", [str(args.daemon), "--port", str(node_port), "--proxy-port", str(node_proxy),
                            "--memory-mb", "1024", "--cpu-cores", "1", "--capacity", "8",
                            "--volume-dir", str(directory / "volumes"), "--snapshot-store", str(directory / "snapshots"),
-                           "--cluster-store", url("hv2-node", "node"), "--cluster-namespace", namespace,
+                           "--cluster-store", url("ih2-node", "node"), "--cluster-namespace", namespace,
                            "--node-id", "redisacl-kvm-node",
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": token})
-            start("control", [str(args.control), "--store", url("hv2-control-plane", "control_plane"), "--namespace", namespace,
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": token})
+            start("control", [str(args.control), "--store", url("ih2-control-plane", "control_plane"), "--namespace", namespace,
                               "--port", str(api_port), "--proxy-port", str(proxy_port),
                               "--managed-key-secret-file", str(secret_file),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": legacy_admin, "HV2_CLUSTER_TOKEN": token})
+                  {**env, "IH2_API_KEY": legacy_admin, "IH2_CLUSTER_TOKEN": token})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -221,7 +221,7 @@ def main():
                 return data["id"], data["key"]
             id1, key1 = make("acl")
             status, nodes = call(legacy_admin, "GET", "/cluster/nodes")
-            check("the node (as hv2-node) joined and the control plane (as hv2-control-plane) lists it live",
+            check("the node (as ih2-node) joined and the control plane (as ih2-control-plane) lists it live",
                   status == 200 and any(n.get("id") == "redisacl-kvm-node" or n.get("nodeId") == "redisacl-kvm-node"
                                         or "redisacl-kvm-node" in json.dumps(n) for n in (nodes if isinstance(nodes, list) else nodes.get("nodes", []))),
                   {"status": status, "nodes": redact(json.dumps(nodes))[:300]})
@@ -237,13 +237,13 @@ def main():
             status, _ = call(key1, "GET", "/sandboxes")
             check("the managed key works before revocation", status == 200, {"status": status})
             sha1 = sha(key1)
-            old_record = cli("hv2-admin", "HGET", prefix + "managed-keys", sha1)
+            old_record = cli("ih2-admin", "HGET", prefix + "managed-keys", sha1)
             check("(harness) the key's sealed record is in Redis, as read by the admin", old_record.startswith("{"), {"record_bytes": len(old_record)})
             status, _ = call(legacy_admin, "DELETE", f"/keys/{id1}")
             check("the control plane revokes the key (DELETE /keys/{id})", status == 200, {"status": status})
             status, _ = call(key1, "GET", "/sandboxes")
             check("the revoked key is 401", status == 401, {"status": status})
-            tomb = cli("hv2-admin", "HEXISTS", prefix + "managed-key-tombstones", id1)
+            tomb = cli("ih2-admin", "HEXISTS", prefix + "managed-key-tombstones", id1)
             check("(harness) the revocation record exists in Redis", tomb == "1", {"hexists": tomb})
 
             # --- b: the node user is refused every attack on the key keyspace ---
@@ -260,38 +260,38 @@ def main():
                 ("KEYS *", ["KEYS", "*"]),
             ]
             for label, argv in attacks:
-                out = cli("hv2-node", *argv)
-                check(f"as hv2-node, {label} is refused", out.startswith("NOPERM") or "NOPERM" in out, {"reply": redact(out)[:200]})
+                out = cli("ih2-node", *argv)
+                check(f"as ih2-node, {label} is refused", out.startswith("NOPERM") or "NOPERM" in out, {"reply": redact(out)[:200]})
             for label, argv in attacks[:3]:
-                out = cli("hv2-gateway", *argv)
-                check(f"as hv2-gateway, {label} is refused", "NOPERM" in out, {"reply": redact(out)[:200]})
-            still = cli("hv2-admin", "HEXISTS", tombs, id1)
+                out = cli("ih2-gateway", *argv)
+                check(f"as ih2-gateway, {label} is refused", "NOPERM" in out, {"reply": redact(out)[:200]})
+            still = cli("ih2-admin", "HEXISTS", tombs, id1)
             check("(harness) the tombstone is still there afterwards", still == "1", {"hexists": still})
             status, _ = call(key1, "GET", "/sandboxes")
             check("the revoked key is still 401 after the node-user attacks", status == 401, {"status": status})
 
             # the node's own families still work, and the gateway reads what it routes by
-            node_write = cli("hv2-node", "HSET", prefix + "environments", "probe", "{}")
-            check("as hv2-node, writing its own families (environments) is allowed", node_write in ("1", "0"), {"reply": node_write})
-            cli("hv2-admin", "HDEL", prefix + "environments", "probe")
-            gw_read = cli("hv2-gateway", "SMEMBERS", prefix + "nodes")
-            check("as hv2-gateway, reading nodes is allowed", "NOPERM" not in gw_read and "redisacl-kvm-node" in gw_read, {"reply": gw_read[:120]})
-            gw_write = cli("hv2-gateway", "SADD", prefix + "nodes", "forged")
-            check("as hv2-gateway, writing nodes is refused", "NOPERM" in gw_write, {"reply": gw_write[:200]})
-            gw_other = cli("hv2-gateway", "HGETALL", prefix + "environments")
-            check("as hv2-gateway, a family it does not use is refused", "NOPERM" in gw_other, {"reply": gw_other[:200]})
-            gw_eval = cli("hv2-gateway", "EVAL", "return redis.call('SADD',KEYS[1],ARGV[1])", "1", prefix + "nodes", "forged")
-            check("as hv2-gateway, a Lua script that writes is refused", "NOPERM" in gw_eval or "ERR" in gw_eval, {"reply": gw_eval[:200]})
+            node_write = cli("ih2-node", "HSET", prefix + "environments", "probe", "{}")
+            check("as ih2-node, writing its own families (environments) is allowed", node_write in ("1", "0"), {"reply": node_write})
+            cli("ih2-admin", "HDEL", prefix + "environments", "probe")
+            gw_read = cli("ih2-gateway", "SMEMBERS", prefix + "nodes")
+            check("as ih2-gateway, reading nodes is allowed", "NOPERM" not in gw_read and "redisacl-kvm-node" in gw_read, {"reply": gw_read[:120]})
+            gw_write = cli("ih2-gateway", "SADD", prefix + "nodes", "forged")
+            check("as ih2-gateway, writing nodes is refused", "NOPERM" in gw_write, {"reply": gw_write[:200]})
+            gw_other = cli("ih2-gateway", "HGETALL", prefix + "environments")
+            check("as ih2-gateway, a family it does not use is refused", "NOPERM" in gw_other, {"reply": gw_other[:200]})
+            gw_eval = cli("ih2-gateway", "EVAL", "return redis.call('SADD',KEYS[1],ARGV[1])", "1", prefix + "nodes", "forged")
+            check("as ih2-gateway, a Lua script that writes is refused", "NOPERM" in gw_eval or "ERR" in gw_eval, {"reply": gw_eval[:200]})
 
             # --- c: CONTROL: the old shared user does the same and the key comes back ---
             id2, key2 = make("shared")
             sha2 = sha(key2)
-            old2 = cli("hv2-admin", "HGET", keysh, sha2)
+            old2 = cli("ih2-admin", "HGET", keysh, sha2)
             status, _ = call(legacy_admin, "DELETE", f"/keys/{id2}")
             status2, _ = call(key2, "GET", "/sandboxes")
             check("(control) a second key is revoked and is 401", status == 200 and status2 == 401, {"revoke": status, "after": status2})
-            deleted = cli("hv2-shared", "HDEL", tombs, id2)
-            written = cli("hv2-shared", "HSET", keysh, sha2, old2)
+            deleted = cli("ih2-shared", "HDEL", tombs, id2)
+            written = cli("ih2-shared", "HSET", keysh, sha2, old2)
             check("(control) as the legacy shared user the same HDEL and HSET succeed", deleted == "1" and written == "1",
                   {"hdel_reply": deleted, "hset_reply": written})
             status, _ = call(key2, "GET", "/sandboxes")

@@ -1,6 +1,6 @@
 # Networking
 
-HyperMachine provides a full networking stack for virtual machines, including TAP/TUN device
+IronHypervisor provides a full networking stack for virtual machines, including TAP/TUN device
 support, VirtIO-net emulation, and a software virtual switch with VLAN support.
 
 ## Virtual Switch
@@ -48,7 +48,7 @@ enterprise-grade features:
 VMs are connected to the switch via ports. Each port can operate in access or trunk mode:
 
 ```rust
-use hv2_core::networking::vswitch::*;
+use ih2_core::networking::vswitch::*;
 use std::time::Duration;
 
 // Create a switch with 10K MAC table capacity and 5-minute aging
@@ -78,7 +78,7 @@ switch.add_port(trunk);
 
 ## TAP/TUN Devices
 
-On Linux, HyperMachine uses TAP devices for VM network connectivity. The TAP subsystem
+On Linux, IronHypervisor uses TAP devices for VM network connectivity. The TAP subsystem
 supports:
 
 - Multi-queue for parallel packet processing
@@ -100,7 +100,7 @@ The VirtIO network device provides high-performance paravirtualized networking:
 Benchmark the networking stack:
 
 ```bash
-cargo bench -p hv2-core --bench vswitch_bench
+cargo bench -p ih2-core --bench vswitch_bench
 ```
 
 Key benchmarks:

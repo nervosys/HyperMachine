@@ -1,6 +1,6 @@
-# HyperMachine Episode Record, Replay, and Compare (`hv2-replay`)
+# IronHypervisor Episode Record, Replay, and Compare (`ih2-replay`)
 
-`crates/hv2-replay` (`hv2-replay`) records real agent sandbox episodes, replays
+`crates/ih2-replay` (`ih2-replay`) records real agent sandbox episodes, replays
 them at arbitrary concurrency **without an LLM**, and compares runs across
 backends, revisions, or cluster topologies with honest failure accounting and
 regression gates.
@@ -8,12 +8,12 @@ regression gates.
 Supported dialects:
 - **Daytona 0.x** (`--api daytona-v0`)
 - **Daytona 2.x** (`--api daytona-v2`)
-- **E2B / HyperMachine REST** (`--api e2b`)
+- **E2B / IronHypervisor REST** (`--api e2b`)
 
 ## Build
 
 ```sh
-cargo build --release -p hv2-replay --bin hv2-replay
+cargo build --release -p ih2-replay --bin ih2-replay
 ```
 
 The binary uses only existing workspace crates (pure Rust `tokio` + `reqwest`
@@ -24,11 +24,11 @@ concurrent sandboxes without Python GIL overhead.
 
 ### A. Transparent Recording Proxy (Recommended)
 
-Place `hv2-replay record proxy` between any unmodified Daytona 0.x/2.x or E2B
-harness and your `hv2-control-plane` or `hv2-sandboxd`:
+Place `ih2-replay record proxy` between any unmodified Daytona 0.x/2.x or E2B
+harness and your `ih2-control-plane` or `ih2-sandboxd`:
 
 ```sh
-hv2-replay record proxy \
+ih2-replay record proxy \
   --listen 127.0.0.1:4900 \
   --upstream http://127.0.0.1:5980 \
   --out episodes.jsonl
@@ -43,8 +43,8 @@ masked before writing). Press `Ctrl-C` to flush any open episodes.
 ### B. Export from a Live Sandbox's Command History
 
 ```sh
-HV2_API_KEY="$HV2_API_KEY" \
-hv2-replay record from-sandbox \
+IH2_API_KEY="$IH2_API_KEY" \
+ih2-replay record from-sandbox \
   --endpoint http://127.0.0.1:5980 \
   --sandbox-id sbx-12345 \
   --api e2b \
@@ -60,7 +60,7 @@ Generate a reproducible POSIX-compatible corpus (checked-in sample at
 [episodes/terminal-agent-sample.jsonl](episodes/terminal-agent-sample.jsonl)):
 
 ```sh
-hv2-replay record generate \
+ih2-replay record generate \
   --episodes 1536 \
   --steps-per-episode 8 \
   --seed 42 \
@@ -72,8 +72,8 @@ hv2-replay record generate \
 ## 2. Replay Without a Model
 
 ```sh
-HV2_API_KEY="$HV2_API_KEY" \
-hv2-replay replay \
+IH2_API_KEY="$IH2_API_KEY" \
+ih2-replay replay \
   --episodes replay/episodes/terminal-agent-sample.jsonl \
   --endpoint http://127.0.0.1:5980 \
   --api daytona-v0 \
@@ -88,10 +88,10 @@ hv2-replay replay \
 ```
 
 Key replay behaviors:
-- **Shared FIFO admission queue:** Automatically preserves `x-hm-queue-ticket`
+- **Shared FIFO admission queue:** Automatically preserves `x-ih-queue-ticket`
   and respects `Retry-After` across round-robin `--endpoint` replicas on `503`.
 - **Prometheus scraping:** When `--metrics-url` is passed, records peak
-  `hv2_control_admission_waiting`, `_tickets`, `_oldest_seconds`,
+  `ih2_control_admission_waiting`, `_tickets`, `_oldest_seconds`,
   `_reserved_cores`, final `reserved_cores` (leak detection), and cluster
   capacity/sandbox counts.
 - **Honest failure accounting:** Every failed episode is retained with its
@@ -102,7 +102,7 @@ Key replay behaviors:
 ## 3. Compare Two Runs
 
 ```sh
-hv2-replay compare baseline.json candidate.json \
+ih2-replay compare baseline.json candidate.json \
   --format markdown \
   --max-create-p50-regression-pct 15 \
   --max-cmd-p50-regression-pct 15 \
@@ -145,7 +145,7 @@ Supported `kind` values: `exec`, `session_create`, `session_delete`,
 
 ## 5. Scaling to 1,536 Concurrent Sandboxes on 48–96 Core HPC Slurm Nodes
 
-1. **Control-plane tier (`hv2-control-plane`):**
+1. **Control-plane tier (`ih2-control-plane`):**
    - Run 2–4 stateless replicas against Redis/Valkey with per-role ACLs
      (`tools/redis-acl.py`).
    - Raise `--admission-queue-max` above the default `1024` (e.g.
@@ -158,19 +158,19 @@ Supported `kind` values: `exec`, `session_create`, `session_delete`,
      sbatch --nodes=16 --ntasks-per-node=1 --cpus-per-task=96 --mem=192G \
        deploy/slurm/pilot.sbatch
      ```
-   - Pre-warm `HV2_SLURM_IMAGE_CACHE` with pinned `@sha256:` image digests on
+   - Pre-warm `IH2_SLURM_IMAGE_CACHE` with pinned `@sha256:` image digests on
      shared cluster storage before launching the burst.
 3. **Compute-node & driver kernel limits:**
-   - `ulimit -n 1048576` on both `hv2-sandboxd` pilots and the `hv2-replay` host.
+   - `ulimit -n 1048576` on both `ih2-sandboxd` pilots and the `ih2-replay` host.
    - `sysctl net.ipv4.ip_local_port_range="10000 65000"`
    - `sysctl user.max_user_namespaces=32768`
    - `sysctl fs.inotify.max_user_instances=8192`
 4. **Run the 1,536-episode burst and single-node 150-create burst:**
    ```sh
    # 1,536 simultaneous creates from recorded episodes
-   HV2_API_KEY="$HV2_API_KEY" \
-   hv2-replay replay \
-     --episodes /srv/hypermachine/episodes-1536.jsonl \
+   IH2_API_KEY="$IH2_API_KEY" \
+   ih2-replay replay \
+     --episodes /srv/ironhypervisor/episodes-1536.jsonl \
      --endpoint https://cp-1.internal:5980 \
      --endpoint https://cp-2.internal:5980 \
      --api daytona-v0 \
@@ -184,9 +184,9 @@ Supported `kind` values: `exec`, `session_create`, `session_delete`,
      --out report-1536.json
 
    # 150 simultaneous creates on one 48-core node
-   HV2_API_KEY="$HV2_API_KEY" \
-   hv2-replay replay \
-     --episodes /srv/hypermachine/episodes-1536.jsonl \
+   IH2_API_KEY="$IH2_API_KEY" \
+   ih2-replay replay \
+     --episodes /srv/ironhypervisor/episodes-1536.jsonl \
      --endpoint https://cp-1.internal:5980 \
      --api daytona-v0 \
      --episodes-count 150 \
@@ -197,4 +197,4 @@ Supported `kind` values: `exec`, `session_create`, `session_delete`,
    ```
 
 For a turnkey local Linux run on rootless `--backend process` + Redis +
-`hv2-control-plane`, see [run-scale-bench.sh](run-scale-bench.sh).
+`ih2-control-plane`, see [run-scale-bench.sh](run-scale-bench.sh).

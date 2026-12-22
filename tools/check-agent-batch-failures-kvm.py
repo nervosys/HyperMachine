@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Failure paths through the guest agent's `batch` operation, on real KVM.
 
-Runs an owned hv2-sandboxd (`--guest-kit` an empty directory) whose base template is the image under
+Runs an owned ih2-sandboxd (`--guest-kit` an empty directory) whose base template is the image under
 test, and checks through the public API what the unit tests only simulate:
 
 a. (images with a shell) A checkpoint archive of a tree the walk cannot hold completely: 300 small
    files, a FIFO, a character device, a unix socket if busybox's `nc -lU` makes one, a symlink whose
    target is not UTF-8 (among the small files, so the walk's batch prefetch reads it), a mode-000
-   file (root still reads it), a good symlink. The `x-hv2-archive-skipped` header must equal the number
+   file (root still reads it), a good symlink. The `x-ih2-archive-skipped` header must equal the number
    of FIFOs/sockets/devices the guest holds plus one, and the tar must hold every other entry with the
    right bytes, modes and link targets. The daemon log must show the archive took the agent path and
    that no batch fell back to one operation per connection. Also an archive of /proc/1 and /proc/1/task (files the guest lists but
-   cannot read, e.g. write-only clear_refs) must answer 200 with x-hv2-archive-skipped >= 1.
+   cannot read, e.g. write-only clear_refs) must answer 200 with x-ih2-archive-skipped >= 1.
 b. A COPY upload whose tar holds a member written through an earlier symlink (`esc -> /etc`, then
    `esc/passwd`): the build must fail, naming the symlink member, and (control) the same tar without
    the member under the link must build. Whether a *repository* could do the same is shown by what
@@ -71,7 +71,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-batch-failures-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-batch-failures-", dir="/var/tmp"))
     kit = work / "kit"
     kit.mkdir()
     api = port()
@@ -81,9 +81,9 @@ def main():
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--guest-kit", str(kit),
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "6"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                 RUST_LOG="info,hv2_sandboxd::builds=debug,hv2_sandboxd::checkpoint_files=debug,"
-                          "hv2_sandboxd::env_vars=debug"),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                 RUST_LOG="info,ih2_sandboxd::builds=debug,ih2_sandboxd::checkpoint_files=debug,"
+                          "ih2_sandboxd::env_vars=debug"),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, raw=False, url=None, data=None):
@@ -215,7 +215,7 @@ def main():
                 status, headers, data = archive(sandbox, "p", "/data")
                 assert status == 200, (status, data[:300])
                 after = log_text()[len(before):]
-                skipped = headers.get("x-hv2-archive-skipped")
+                skipped = headers.get("x-ih2-archive-skipped")
                 want = len(others) + 1  # plus the non-UTF-8 link
                 assert skipped is not None and int(skipped) == want, (skipped, want, others)
                 tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
@@ -251,7 +251,7 @@ def main():
                     status, headers, body = archive(sandbox, "p", path)
                     entry = {"status": status}
                     if status == 200:
-                        entry["skipped_header"] = headers.get("x-hv2-archive-skipped")
+                        entry["skipped_header"] = headers.get("x-ih2-archive-skipped")
                         entry["members"] = len(tarfile.open(fileobj=io.BytesIO(body), mode="r:gz").getmembers())
                     else:
                         entry["body"] = body[:300].decode(errors="replace")

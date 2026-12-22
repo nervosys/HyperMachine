@@ -1,30 +1,30 @@
 ---
 name: connect-agent-harness
-description: Connect an RL harness or AI agent client to HyperMachine via the unmodified Daytona 0.x/2.x Python SDK, E2B SDK, MCP stdio/HTTP servers (hm sandbox vm mcp / mcp-http), or the Agentic Ontology API. Use when wiring Harbor, Daytona, E2B, or MCP tools against a HyperMachine node or control plane.
+description: Connect an RL harness or AI agent client to IronHypervisor via the unmodified Daytona 0.x/2.x Python SDK, E2B SDK, MCP stdio/HTTP servers (ih sandbox vm mcp / mcp-http), or the Agentic Ontology API. Use when wiring Harbor, Daytona, E2B, or MCP tools against an IronHypervisor node or control plane.
 ---
 
-# Connect an Agent or RL Harness to HyperMachine
+# Connect an Agent or RL Harness to IronHypervisor
 
-Choose the protocol your harness already speaks — HyperMachine serves unmodified Daytona 0.x/2.x, unmodified E2B, MCP `2025-11-25` (stdio and Streamable HTTP), and a machine-readable Agentic Ontology.
+Choose the protocol your harness already speaks — IronHypervisor serves unmodified Daytona 0.x/2.x, unmodified E2B, MCP `2025-11-25` (stdio and Streamable HTTP), and a machine-readable Agentic Ontology.
 
 ## 1. Daytona Python SDK (0.x & 2.x — Harbor & RL Harnesses)
 
-Unmodified `daytona==0.190.0` (0.x) and Daytona 2.x clients talk directly to `hv2-control-plane` (recommended for multi-tenant isolation) or a standalone `hv2-sandboxd`.
+Unmodified `daytona==0.190.0` (0.x) and Daytona 2.x clients talk directly to `ih2-control-plane` (recommended for multi-tenant isolation) or a standalone `ih2-sandboxd`.
 
 ### Environment Variables
 
 ```sh
 # Daytona 0.x SDK (daytona < 1, Harbor, standard RL harnesses)
 export DAYTONA_API_URL="https://<control-plane>/api"
-export DAYTONA_API_KEY="$HV2_API_KEY"
+export DAYTONA_API_KEY="$IH2_API_KEY"
 export DAYTONA_TARGET="us"
 
 # Daytona 2.x SDK
 export DAYTONA_V2_API_URL="https://<control-plane>/api/v2"
-export DAYTONA_API_KEY="$HV2_API_KEY"
+export DAYTONA_API_KEY="$IH2_API_KEY"
 ```
 
-### Auth & Required API Key Scopes (`hv2-control-plane`)
+### Auth & Required API Key Scopes (`ih2-control-plane`)
 
 The SDK sends `Authorization: Bearer "$DAYTONA_API_KEY"`, which the control plane maps to `x-api-key` on Daytona routes. Grant scopes based on what the harness uses:
 
@@ -50,8 +50,8 @@ finally:
 ### Operational Notes (`docs/DAYTONA.md`)
 
 - **Build contexts & multi-stage Dockerfiles:** Both 0.x (`contextHashes` + `GET /api/object-storage/push-access` + `PUT /api/object-storage/s3/{bucket}/{*key}`) and 2.x (`POST /api/v2/contexts` + `PUT /api/v2/contexts/{id}`) are team-scoped with SHA-256 verification and automatic cleanup. Multi-stage `FROM ... AS` and `COPY --from` work on nodes and through the control plane.
-- **Build-only egress on `--backend process`:** Set `HV2_PROCESS_BUILD_EGRESS` on the node if declarative images install packages during build while runtime sandboxes remain network-isolated.
-- **Lifecycle differences:** Maximum sandbox lifetime is 24 h; command output arrives whole upon exit; lifecycle setters (`autostop`/`autoarchive`/etc.) are accepted as no-ops; on `--backend process`, pause keeps files and shell session state (under `/tmp/.hm-daytona/sessions/`) but stops running processes.
+- **Build-only egress on `--backend process`:** Set `IH2_PROCESS_BUILD_EGRESS` on the node if declarative images install packages during build while runtime sandboxes remain network-isolated.
+- **Lifecycle differences:** Maximum sandbox lifetime is 24 h; command output arrives whole upon exit; lifecycle setters (`autostop`/`autoarchive`/etc.) are accepted as no-ops; on `--backend process`, pause keeps files and shell session state (under `/tmp/.ih-daytona/sessions/`) but stops running processes.
 
 ## 2. E2B SDK (Python & JavaScript/TypeScript)
 
@@ -62,10 +62,10 @@ export E2B_API_URL="http://<control-plane>:5980"
 export E2B_SANDBOX_URL="http://<control-plane>:5981"
 # Behind wildcard TLS ingress ({port}-{sandboxID}.{domain}), set E2B_DOMAIN instead of E2B_SANDBOX_URL:
 # export E2B_DOMAIN="sandbox.example.com"
-export E2B_API_KEY="$HV2_API_KEY"
+export E2B_API_KEY="$IH2_API_KEY"
 ```
 
-Key REST endpoints on `hv2-control-plane` and `hv2-sandboxd`:
+Key REST endpoints on `ih2-control-plane` and `ih2-sandboxd`:
 - Lifecycle: `POST /sandboxes`, `POST /v2/sandboxes`, `GET /sandboxes`, `GET /sandboxes/{id}`, `DELETE /sandboxes/{id}`
 - Execution & state: `POST /sandboxes/{id}/exec`, `POST /sandboxes/{id}/pause`, `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/fork`, `POST /sandboxes/{id}/checkpoints`, `POST /sandboxes/{id}/snapshots`
 - Network policy: `PUT /sandboxes/{id}/network`, `GET /sandboxes/{id}/network/decisions`
@@ -74,20 +74,20 @@ Key REST endpoints on `hv2-control-plane` and `hv2-sandboxd`:
 
 ## 3. Handling Shared FIFO Admission Queues (`--admission-wait`)
 
-When `hv2-control-plane` runs with `--admission-wait SECS` against Redis, creates arriving while the pool is full wait in strict FIFO order across all replicas (for E2B, Daytona 0.x, and Daytona 2.x):
+When `ih2-control-plane` runs with `--admission-wait SECS` against Redis, creates arriving while the pool is full wait in strict FIFO order across all replicas (for E2B, Daytona 0.x, and Daytona 2.x):
 
 1. Set `--admission-wait` lower than the harness's per-request HTTP timeout (for example `--admission-wait 30` with a 60 s client timeout).
-2. If the pool stays full past `--admission-wait`, the control plane replies `503` with `x-hm-queue-ticket: <uuid>`, `Retry-After: 1`, and JSON `{"queueTicket": "<uuid>", ...}`.
-3. On retry, send `x-hm-queue-ticket: <uuid>` back to any control-plane replica to keep your original FIFO rank instead of going to the back of the line.
+2. If the pool stays full past `--admission-wait`, the control plane replies `503` with `x-ih-queue-ticket: <uuid>`, `Retry-After: 1`, and JSON `{"queueTicket": "<uuid>", ...}`.
+3. On retry, send `x-ih-queue-ticket: <uuid>` back to any control-plane replica to keep your original FIFO rank instead of going to the back of the line.
 4. Do **not** retry definitive client rejections: `400` (invalid CPU/name), `404` (unknown template), or `422` (requested CPU exceeds every live offering node's budget).
 
-## 4. MCP Servers (`hm` Binary, Protocol `2025-11-25`)
+## 4. MCP Servers (`ih` Binary, Protocol `2025-11-25`)
 
 ### Stdio MCP (Claude Desktop, Claude Code, Cursor, local IDE agents)
 
 ```sh
-HV2_API_KEY="$HV2_API_KEY" \
-hm sandbox vm \
+IH2_API_KEY="$IH2_API_KEY" \
+ih sandbox vm \
   --endpoint http://127.0.0.1:5980 \
   --request-timeout 120 \
   mcp \
@@ -101,21 +101,21 @@ hm sandbox vm \
 ### Authenticated Streamable HTTP MCP (Remote / Multi-Process Agents)
 
 ```sh
-HV2_API_KEY="$HV2_API_KEY" \
-HM_MCP_TOKEN="$HM_MCP_TOKEN" \
-hm sandbox vm \
+IH2_API_KEY="$IH2_API_KEY" \
+IH_MCP_TOKEN="$IH_MCP_TOKEN" \
+ih sandbox vm \
   --endpoint https://control.example.com \
-  --api-ca-cert /srv/hypermachine/ca.pem \
+  --api-ca-cert /srv/ironhypervisor/ca.pem \
   mcp-http \
   --listen 127.0.0.1:3985 \
   --envd-endpoint https://proxy.example.com \
   --envd-domain sandbox.example.com \
-  --envd-ca-cert /srv/hypermachine/ca.pem
+  --envd-ca-cert /srv/ironhypervisor/ca.pem
 ```
 
 - Serves `POST /mcp` and `DELETE /mcp` on loopback only (place behind a TLS reverse proxy for remote access).
-- Requires `HM_MCP_TOKEN` (32–4096 visible ASCII bytes) via `Authorization: Bearer "$HM_MCP_TOKEN"`, `Accept: application/json, text/event-stream`, and `mcp-session-id` after `initialize`.
-- Guardrail (`mcp-http-single-shared-credential`): all callers sharing one `mcp-http` process share its single backend `HV2_API_KEY`; run one process per tenant for strict isolation.
+- Requires `IH_MCP_TOKEN` (32–4096 visible ASCII bytes) via `Authorization: Bearer "$IH_MCP_TOKEN"`, `Accept: application/json, text/event-stream`, and `mcp-session-id` after `initialize`.
+- Guardrail (`mcp-http-single-shared-credential`): all callers sharing one `mcp-http` process share its single backend `IH2_API_KEY`; run one process per tenant for strict isolation.
 
 ## 5. Agentic Ontology & Tool Schema Discovery
 
@@ -131,7 +131,7 @@ For direct Machines API clients in Python/TypeScript/Node, install the in-repo p
 
 ## 6. Quick Troubleshooting Checklist
 
-- **`401` / `403` on Daytona creates:** Check that `DAYTONA_API_KEY` has both `sandboxes` and (when building images or uploading contexts) `templates` scope on `hv2-control-plane`.
-- **`422` immediately on create:** Requested `cpu` / `cpuCount` exceeds every live node's `allocatable_cores` (`HV2_NODE_CPU_BUDGET` on process/Slurm pilots).
-- **`503` without `x-hm-queue-ticket`:** Either `--admission-wait` is off or `--admission-queue-max` (default `1024`) was reached; inspect `GET /metrics` (`hv2_control_admission_tickets`, `hv2_cluster_nodes`).
-- **Standalone node auth mismatch:** Remember a standalone `hv2-sandboxd` checks `--cluster-token` (`x-hv2-cluster-token`) rather than `hv2-control-plane` API keys; point multi-tenant clients at `hv2-control-plane`.
+- **`401` / `403` on Daytona creates:** Check that `DAYTONA_API_KEY` has both `sandboxes` and (when building images or uploading contexts) `templates` scope on `ih2-control-plane`.
+- **`422` immediately on create:** Requested `cpu` / `cpuCount` exceeds every live node's `allocatable_cores` (`IH2_NODE_CPU_BUDGET` on process/Slurm pilots).
+- **`503` without `x-ih-queue-ticket`:** Either `--admission-wait` is off or `--admission-queue-max` (default `1024`) was reached; inspect `GET /metrics` (`ih2_control_admission_tickets`, `ih2_cluster_nodes`).
+- **Standalone node auth mismatch:** Remember a standalone `ih2-sandboxd` checks `--cluster-token` (`x-ih2-cluster-token`) rather than `ih2-control-plane` API keys; point multi-tenant clients at `ih2-control-plane`.

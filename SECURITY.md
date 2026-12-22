@@ -10,7 +10,7 @@
 
 ## Reporting a Vulnerability
 
-We take security seriously. If you discover a security vulnerability in HyperMachine, please report it responsibly.
+We take security seriously. If you discover a security vulnerability in IronHypervisor, please report it responsibly.
 
 ### How to Report
 
@@ -31,7 +31,7 @@ We take security seriously. If you discover a security vulnerability in HyperMac
 The following are in scope:
 - All code in the `crates/` directory
 - CI/CD pipeline configurations
-- Cryptographic implementations (`hv2-core` crypto module)
+- Cryptographic implementations (`ih2-core` crypto module)
 
 ### Out of Scope
 
@@ -41,7 +41,7 @@ The following are in scope:
 
 ## Security Measures
 
-HyperMachine employs several security practices:
+IronHypervisor employs several security practices:
 
 - **Dependency auditing**: Automated via `cargo-deny` ([deny.toml](deny.toml)) and Dependabot
 - **FIPS 140-3 compliance**: Optional FIPS-validated cryptography via the `fips` feature flag

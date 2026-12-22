@@ -35,7 +35,7 @@ def main():
         elif name == 'dirty-over-rss': lines[index] = re.sub(r'private_dirty_kib=\d+', 'private_dirty_kib=1048577', line)
         elif name == 'negative': lines[index] = re.sub(r'read_us=\d+', 'read_us=-1', line)
         elif name == 'unknown-field': lines[index] = line.rstrip('\n') + ' invented_kib=0\n'
-        elif name == 'wrong-target': lines[index] = line.replace('hv2_core::vm:', 'other::vm:')
+        elif name == 'wrong-target': lines[index] = line.replace('ih2_core::vm:', 'other::vm:')
         elif name == 'anonymous-over-rss': lines[index] = re.sub(r'anonymous_kib=\d+', 'anonymous_kib=1048577', line)
         elif name == 'clean-dirty-sum': lines[index] = re.sub(r'private_clean_kib=\d+', 'private_clean_kib=1048577', line)
         log['node_log'] = ''.join(lines)
@@ -45,7 +45,7 @@ def main():
                   'negative', 'unknown-field', 'wrong-target')}
     mutations.update({
         'scored-claim': lambda r: r.update(diagnostic_only=False),
-        'wrong-binary': lambda r: r['artifact_sha256'].update(hypermachine='0' * 64),
+        'wrong-binary': lambda r: r['artifact_sha256'].update(ironhypervisor='0' * 64),
         'concurrent-guests': lambda r: r.update(concurrency=2),
         'truncated-log': lambda r: r['readiness_diagnostics'].update(log_truncated=True),
         'failed-cleanup': lambda r: r['runs'][0]['samples'][0].update(cleanup_success=False),

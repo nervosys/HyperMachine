@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine booted by firmware from a stock cloud image, on real KVM.
 
-Runs an owned hv2-sandboxd with --firmware, an --image-dir holding the image
+Runs an owned ih2-sandboxd with --firmware, an --image-dir holding the image
 and a --machine-dir, then checks, through its API:
 
 1. A machine created from the image boots by firmware and reaches the
@@ -50,7 +50,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "firmware", "image"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-fw-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-fw-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     shutil.copyfile(args.image, images / "cirros.raw")

@@ -1,6 +1,6 @@
 # AI Integration Overview
 
-HyperMachine is designed from the ground up for AI agent orchestration, providing first-class integration with major LLM providers.
+IronHypervisor is designed from the ground up for AI agent orchestration, providing first-class integration with major LLM providers.
 
 ## Why AI-First?
 
@@ -11,7 +11,7 @@ Modern AI agents need to:
 - **Run untrusted code** safely
 - **Scale GPU workloads** efficiently
 
-HyperMachine provides all of this through a semantic API that AI agents can understand and use.
+IronHypervisor provides all of this through a semantic API that AI agents can understand and use.
 
 ## Integration Methods
 
@@ -33,7 +33,7 @@ HyperMachine provides all of this through a semantic API that AI agents can unde
                          │
                          ▼
               ┌─────────────────────┐
-              │   HyperMachine Core │
+              │   IronHypervisor Core │
               └─────────────────────┘
 ```
 
@@ -52,7 +52,7 @@ The Model Context Protocol server provides native LLM integration:
 
 ```bash
 # Start MCP server
-hm mcp serve --api-key "your-key"
+ih mcp serve --api-key "your-key"
 
 # Discover tools
 curl http://localhost:8080/mcp/tools
@@ -82,7 +82,7 @@ AI agents can discover and call tools directly:
 
 ## LLM-Specific Formats
 
-HyperMachine provides tool definitions in native formats for each LLM:
+IronHypervisor provides tool definitions in native formats for each LLM:
 
 ### OpenAI (GPT-4, o1, o3)
 
@@ -168,19 +168,19 @@ import openai
 import requests
 
 class AICodeExecutor:
-    def __init__(self, hm_url: str, api_key: str):
-        self.hm_url = hm_url
+    def __init__(self, ih_url: str, api_key: str):
+        self.ih_url = ih_url
         self.api_key = api_key
         self.tools = self._fetch_tools()
     
     def _fetch_tools(self):
         return requests.get(
-            f"{self.hm_url}/agentic/tools/openai"
+            f"{self.ih_url}/agentic/tools/openai"
         ).json()
     
     def execute_tool(self, name: str, arguments: dict):
         return requests.post(
-            f"{self.hm_url}/mcp/call",
+            f"{self.ih_url}/mcp/call",
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"tool": name, "arguments": arguments}
         ).json()

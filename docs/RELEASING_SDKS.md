@@ -34,9 +34,9 @@ done once before the first release.
 
 ## Once, before the first release
 
-1. **PyPI.** Add a *pending publisher* for the project `hypermachine`, at
+1. **PyPI.** Add a *pending publisher* for the project `ironhypervisor`, at
    <https://pypi.org/manage/account/publishing/>: owner `nervosys`,
-   repository `HyperMachine`, workflow `sdk-packages.yml`, environment
+   repository `IronHypervisor`, workflow `sdk-packages.yml`, environment
    `sdk-release`. Nothing is stored in GitHub for PyPI.
 2. **npm.** Own the `@nervosys` scope, make a granular access token that can
    publish packages in it, and store it as the secret `NPM_TOKEN` of the
@@ -47,14 +47,14 @@ done once before the first release.
    tag publishes as soon as 1 and 2 are done. Consider a tag protection rule
    for `sdk-v*` too.
 
-As of 2026-10-16 neither name was taken (`hypermachine` on PyPI and
-`@nervosys/hypermachine` on npm both answered 404), which reserves nothing,
+As of 2026-10-16 neither name was taken (`ironhypervisor` on PyPI and
+`@nervosys/ironhypervisor` on npm both answered 404), which reserves nothing,
 and npm answers the same whether or not the scope exists.
 
 ## A release
 
 1. Set the same version in `sdk/python/pyproject.toml`,
-   `sdk/python/hypermachine/__init__.py` and `sdk/typescript/package.json`,
+   `sdk/python/ironhypervisor/__init__.py` and `sdk/typescript/package.json`,
    and merge.
 2. Tag the merge `sdk-vX.Y.Z` and push the tag.
 3. Approve the `sdk-release` environment for each publish job.
@@ -70,6 +70,6 @@ and npm answers the same whether or not the scope exists.
   prints no warning.
 - **The publish jobs themselves.** They did not run: they need a tag, an
   approved environment and the setup above.
-- **`sdk/node`** (`@nervosys/hypermachine-sandbox`) is a third package, not
+- **`sdk/node`** (`@nervosys/ironhypervisor-sandbox`) is a third package, not
   marked `private` and not covered by any of this. `npm publish` in it
   would publish it.

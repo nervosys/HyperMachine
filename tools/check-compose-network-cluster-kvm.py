@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compose services reach each other by service name, on KVM.
 
-Runs an owned Redis, one hv2-sandboxd node with `--network` and a guest kit (it
-pulls `alpine:3.20` itself; no Docker anywhere), the hv2-control-plane over
-verified TLS and node mTLS, and hv2-native-gateway. A red and a blue key carry
-a `principal_id`. Then the shipped `hm sandbox vm compose` is driven against
+Runs an owned Redis, one ih2-sandboxd node with `--network` and a guest kit (it
+pulls `alpine:3.20` itself; no Docker anywhere), the ih2-control-plane over
+verified TLS and node mTLS, and ih2-native-gateway. A red and a blue key carry
+a `principal_id`. Then the shipped `ih sandbox vm compose` is driven against
 the control plane with a two-service file (`server` listens, `client` idles):
 
 1. `up` joins both sandboxes to the private network named after the project
@@ -15,7 +15,7 @@ the control plane with a two-service file (`server` listens, `client` idles):
 4. The name does not resolve for another principal's sandbox in a project of
    the same name (a blue `up` of the same file, project `other`, cannot look
    `server.web` up), and `down` removes both sandboxes.
-5. No API key or cluster token is in anything `hm` printed.
+5. No API key or cluster token is in anything `ih` printed.
 
 Two nodes, UDP and a name that is also a sandbox ID are not exercised.
 
@@ -84,7 +84,7 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["daemon", "control", "gateway", "hm", "kernel", "initrd", "kit", "output"]:
+    for name in ["daemon", "control", "gateway", "ih", "kernel", "initrd", "kit", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     require(os.geteuid() == 0 and Path("/dev/kvm").exists(), "root and KVM required")
@@ -92,13 +92,13 @@ def main():
     report = {"success": False, "cases": [],
               "purpose": "functional verification of compose ports: through the control plane and native gateway; no timing claim",
               "input_sha256": {k: digest(getattr(args, k)) for k in
-                               ["daemon", "control", "gateway", "hm", "kernel", "initrd"]}}
+                               ["daemon", "control", "gateway", "ih", "kernel", "initrd"]}}
     report["input_sha256"]["driver"] = digest(__file__)
     keys = {name: uuid.uuid4().hex for name in ["red", "blue", "admin", "token"]}
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "info"}
     processes, handles = [], []
     state = {}
-    printed = []  # everything hm printed
+    printed = []  # everything ih printed
 
     def api(method, path, key="red", status=(200, 201), body=None):
         conn = http.client.HTTPSConnection("127.0.0.1", state["api_port"], context=state["context"], timeout=120)
@@ -113,11 +113,11 @@ def main():
         finally:
             conn.close()
 
-    def hm(key, *argv, timeout=1500):
-        full = [str(args.hm), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
+    def ih(key, *argv, timeout=1500):
+        full = [str(args.ih), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
                 "--api-ca-cert", str(state["work"] / "ca.pem"), "--request-timeout", "300", *argv]
         done = subprocess.run(full, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env={"PATH": env["PATH"], "HOME": str(args.output), "HV2_API_KEY": keys[key]})
+                              env={"PATH": env["PATH"], "HOME": str(args.output), "IH2_API_KEY": keys[key]})
         printed.extend([done.stdout, done.stderr])
         return done
 
@@ -142,7 +142,7 @@ def main():
                     raise
                 time.sleep(0.2)
 
-    work = Path(tempfile.mkdtemp(prefix="hm-compose-network-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-compose-network-", dir="/var/tmp"))
     state["work"] = work
     try:
         def openssl(argv):
@@ -151,7 +151,7 @@ def main():
         openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=owned-network-ca",
                  "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
                  "-keyout", str(work / "ca.key"), "-out", str(work / "ca.pem")])
-        for name, usage, san in [("node", "serverAuth,clientAuth", "DNS:tcp-node.test,DNS:hv2-node,IP:127.0.0.1"),
+        for name, usage, san in [("node", "serverAuth,clientAuth", "DNS:tcp-node.test,DNS:ih2-node,IP:127.0.0.1"),
                                  ("control", "clientAuth", "DNS:tcp-control.test"),
                                  ("api", "serverAuth", "IP:127.0.0.1,DNS:localhost")]:
             openssl(["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
@@ -205,8 +205,8 @@ def main():
                        "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                        "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "node.pem"),
                        "--mtls-key", str(work / "node.key")],
-              {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd),
-               "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd),
+               "IH2_CLUSTER_TOKEN": keys["token"]})
         start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                           "--proxy-port", str(proxy_port), "--api-keys-file", str(work / "keys.json"),
                           "--native-port-range", f"{first}-{first + 3}",
@@ -214,12 +214,12 @@ def main():
                           "--tls-cert", str(work / "api.pem"), "--tls-key", str(work / "api.key"),
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test"],
-              {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
         start("gateway", [str(args.gateway), "--bind-ip", "127.0.0.1", "--namespace", namespace,
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test",
                           "--poll-ms", "100"],
-              {**env, "HV2_STORE_URL": store, "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_STORE_URL": store, "IH2_CLUSTER_TOKEN": keys["token"]})
 
         def prepared():
             require(all(child.poll() is None for child in processes), "an owned service exited")
@@ -237,7 +237,7 @@ def main():
             return out
 
         def up_joins():
-            done = hm("red", "compose", "-f", str(compose), "-p", "web", "up")
+            done = ih("red", "compose", "-f", str(compose), "-p", "web", "up")
             require(done.returncode == 0, (done.returncode, done.stdout[-400:], done.stderr[-800:]))
             services = {s["service"]: s["sandboxID"] for s in json.loads(done.stdout)["services"]}
             require(sorted(services) == ["client", "server"], services)
@@ -252,10 +252,10 @@ def main():
 
         def resolves():
             def look():
-                out = guest(found["client"], "nslookup server.web.hv2.internal; echo rc=$?")
+                out = guest(found["client"], "nslookup server.web.ih2.internal; echo rc=$?")
                 text = out.get("stdout", "") + out.get("stderr", "")
                 if not re.search(r"Address[^\n]*198\.18\.\d+\.\d+", text):
-                    by_id = guest(found["client"], f"nslookup {found['server']}.web.hv2.internal; echo rc=$?")
+                    by_id = guest(found["client"], f"nslookup {found['server']}.web.ih2.internal; echo rc=$?")
                     raise AssertionError(text[-300:] + " | by sandbox id: " + by_id.get("stdout", "")[-300:])
                 return text
             return {"answer": eventually(look, 60).strip().splitlines()[-4:]}
@@ -268,7 +268,7 @@ def main():
                 if "hello-from-client" not in text:
                     more = guest(found["client"],
                                  "cat /etc/resolv.conf; ls -l /etc/resolv.conf; "
-                                 "echo full-name:; echo hi | nc -w 3 server.web.hv2.internal 8080; echo rc=$?; "
+                                 "echo full-name:; echo hi | nc -w 3 server.web.ih2.internal 8080; echo rc=$?; "
                                  "echo short-lookup:; nslookup server 2>&1; echo rc=$?")
                     raise AssertionError((text[-200:], out.get("stderr", "")[-200:], more.get("stdout", "")[-900:],
                                           more.get("stderr", "")[-300:]))
@@ -279,31 +279,31 @@ def main():
              short_name_connects)
 
         def run_joins_network():
-            done = hm("red", "run", "--network", "web", "alpine:3.20", "sh", "-c",
+            done = ih("red", "run", "--network", "web", "alpine:3.20", "sh", "-c",
                       "echo hello-from-run | nc -w 3 server 8080")
             require(done.returncode == 0 and "hello-from-run" in done.stdout,
                     (done.returncode, done.stdout[-300:], done.stderr[-600:]))
             _, rows = api("GET", "/sandboxes", key="admin")
             require(sorted(r["sandboxID"] for r in rows) == sorted(found.values()), "run left a sandbox")
-            bad = hm("red", "run", "--network", "Not A Name", "alpine:3.20", "true")
+            bad = ih("red", "run", "--network", "Not A Name", "alpine:3.20", "true")
             require(bad.returncode != 0 and "network name" in bad.stderr, (bad.returncode, bad.stderr[-300:]))
             return {"stdout": done.stdout.strip()}
         case("`run --network web` reaches the project's `server` by its bare name, then leaves nothing",
              run_joins_network)
 
         def other_project():
-            done = hm("blue", "compose", "-f", str(compose), "-p", "other", "up")
+            done = ih("blue", "compose", "-f", str(compose), "-p", "other", "up")
             require(done.returncode == 0, (done.returncode, done.stderr[-800:]))
             blue = {s["service"]: s["sandboxID"] for s in json.loads(done.stdout)["services"]}
-            out = guest(blue["client"], "nslookup server.web.hv2.internal; echo rc=$?", key="blue")
+            out = guest(blue["client"], "nslookup server.web.ih2.internal; echo rc=$?", key="blue")
             text = out.get("stdout", "") + out.get("stderr", "")
             require(not re.search(r"Address[^\n]*198\.18\.", text), text[-400:])
-            hm("blue", "compose", "-f", str(compose), "-p", "other", "down")
+            ih("blue", "compose", "-f", str(compose), "-p", "other", "down")
             return {"answer": text.strip().splitlines()[-3:]}
         case("a different principal's project cannot resolve the first project's service", other_project)
 
         def down_removes():
-            done = hm("red", "compose", "-f", str(compose), "-p", "web", "down")
+            done = ih("red", "compose", "-f", str(compose), "-p", "web", "down")
             require(done.returncode == 0, (done.returncode, done.stderr[-600:]))
             _, rows = api("GET", "/sandboxes", key="admin")
             require(rows == [], rows)
@@ -312,9 +312,9 @@ def main():
         def no_secrets():
             text = "\n".join(printed)
             for name, value in keys.items():
-                require(value not in text, f"hm printed the {name} credential")
-            return {"hm_output_bytes": len(text)}
-        case("no API key or cluster token is in anything hm printed", no_secrets)
+                require(value not in text, f"ih printed the {name} credential")
+            return {"ih_output_bytes": len(text)}
+        case("no API key or cluster token is in anything ih printed", no_secrets)
 
         report["success"] = all(row["success"] for row in report["cases"])
     except BaseException as error:

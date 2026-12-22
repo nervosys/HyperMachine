@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Per-role Redis ACL for a HyperMachine cluster (security finding O12).
+"""Per-role Redis ACL for an IronHypervisor cluster (security finding O12).
 
-Every node (hv2-sandboxd --cluster-store), every control plane (hv2-control-plane) and the
+Every node (ih2-sandboxd --cluster-store), every control plane (ih2-control-plane) and the
 native gateway share one Redis. On one shared Redis user a node can DEL a managed API key's
 sealed revocation record and write the key's old record back, which revives a revoked key.
 Code cannot stop a Redis writer from deleting, so this prints one Redis 7+ ACL user per role
 and takes the key and tombstone keyspace away from the nodes.
 
-    HV2_ACL_CONTROL_PLANE_PASSWORD=... HV2_ACL_NODE_PASSWORD=... HV2_ACL_GATEWAY_PASSWORD=... \\
+    IH2_ACL_CONTROL_PLANE_PASSWORD=... IH2_ACL_NODE_PASSWORD=... IH2_ACL_GATEWAY_PASSWORD=... \\
         tools/redis-acl.py --namespace default > users.acl        # an aclfile
     tools/redis-acl.py --namespace default --format commands      # ACL SETUSER lines for redis-cli
 
@@ -15,11 +15,11 @@ Passwords come from the environment and are written as SHA-256 hashes (`#<hex>`)
 output holds no secret. Use long random passwords (hex), which need no escaping in a
 redis:// URL. The `default` user is turned off.
 
-THE TABLE below is the single source of truth: the key families of crates/hv2-cluster/src/
+THE TABLE below is the single source of truth: the key families of crates/ih2-cluster/src/
 store.rs (RedisStore::key, prefix `hv2:<namespace>:`), and which role may read (r) or write
 (w) each. If store.rs gains a key family, add a row here; `--check-source FILE` fails if
 store.rs builds a family that this table does not name. The Helm chart cannot run Python, so it
-embeds the table as deploy/helm/hypermachine-sandbox/files/redis-acl-table.txt
+embeds the table as deploy/helm/ironhypervisor-sandbox/files/redis-acl-table.txt
 (`--print-table` writes it; `--check-file PATH` fails if the copy drifted).
 """
 import argparse, hashlib, os, re, sys
@@ -55,7 +55,7 @@ FAMILIES = [
     ("managed-key-tombstones", "rw", "",   ""),
     ("admission:v1",           "rw", "",   ""),
 ]
-ROLES = [("control-plane", "hv2-control-plane", 1), ("node", "hv2-node", 2), ("gateway", "hv2-gateway", 3)]
+ROLES = [("control-plane", "ih2-control-plane", 1), ("node", "ih2-node", 2), ("gateway", "ih2-gateway", 3)]
 
 # Commands: the store uses reads, writes (including XADD), MULTI/EXEC (node registration and
 # removal are atomic pipelines; with MULTI refused, redis-rs 1.7.1 panics in its connection task
@@ -132,7 +132,7 @@ def main():
         return
     lines = []
     for role, user, index in ROLES:
-        variable = "HV2_ACL_" + role.upper().replace("-", "_") + "_PASSWORD"
+        variable = "IH2_ACL_" + role.upper().replace("-", "_") + "_PASSWORD"
         password = os.environ.get(variable, "")
         if len(password) < 24:
             sys.exit(f"{variable} must be set to a password of at least 24 characters")

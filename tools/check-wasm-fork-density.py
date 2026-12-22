@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How many wasm sandboxes one node holds when they are forks of one.
 
-Starts hv2-sandboxd --backend wasm, creates one sandbox, gives it some state
+Starts ih2-sandboxd --backend wasm, creates one sandbox, gives it some state
 (a 16 MiB file in its root, which is in its memory, and a running program),
 forks it N times, and checks every fork answers with that state. Then it
 measures each machine's proportional set size (Pss: its private pages plus
@@ -10,10 +10,10 @@ compares a fork with a sandbox that booted.
 
 Linux only (it reads /proc). Needs no root and no KVM.
 
-    tools/check-wasm-fork-density.py HV2_SANDBOXD IU KERNEL AGENT [N] [MEMORY_MB]
+    tools/check-wasm-fork-density.py IH2_SANDBOXD IU KERNEL AGENT [N] [MEMORY_MB]
 
-HV2_SANDBOXD is the hv2-sandboxd binary, IU IronUnkernel's iu, KERNEL
-unkernel.wasm and AGENT hv2-guest-agentd built for aarch64 Linux. N is the
+IH2_SANDBOXD is the ih2-sandboxd binary, IU IronUnkernel's iu, KERNEL
+unkernel.wasm and AGENT ih2-guest-agentd built for aarch64 Linux. N is the
 number of forks (default 50, at most 100: one fork request); MEMORY_MB each
 machine's memory (default 256). Exits non-zero if any check fails.
 """
@@ -109,7 +109,7 @@ def main():
         print("N is between 1 and 100")
         return 2
 
-    scratch = tempfile.mkdtemp(prefix="hv2-wasm-density-")
+    scratch = tempfile.mkdtemp(prefix="ih2-wasm-density-")
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     log = open(os.path.join(scratch, "daemon.log"), "w")
@@ -122,14 +122,14 @@ def main():
         ],
         stdout=log, stderr=subprocess.STDOUT,
         env={k: v for k, v in os.environ.items()
-             if k not in ("HV2_KERNEL", "HV2_INITRD", "HV2_CLUSTER_TOKEN")},
+             if k not in ("IH2_KERNEL", "IH2_INITRD", "IH2_CLUSTER_TOKEN")},
     )
     try:
         deadline = time.time() + 60
         while True:
             if daemon.poll() is not None:
                 print(open(os.path.join(scratch, "daemon.log")).read())
-                check("hv2-sandboxd starts", False, f"exited {daemon.returncode}")
+                check("ih2-sandboxd starts", False, f"exited {daemon.returncode}")
                 return 1
             try:
                 if call(base, "GET", "/sandboxes", timeout=2)[0] == 200:
@@ -137,7 +137,7 @@ def main():
             except OSError:
                 pass
             if time.time() > deadline:
-                check("hv2-sandboxd starts", False, "not listening within 60 s")
+                check("ih2-sandboxd starts", False, "not listening within 60 s")
                 return 1
             time.sleep(0.1)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine booted from a stock cloud image, with a network, on real KVM.
 
-Runs an owned hv2-sandboxd with --firmware, an --image-dir holding the image
+Runs an owned ih2-sandboxd with --firmware, an --image-dir holding the image
 and a --machine-dir, and an HTTP server on this host's own address standing in
 for a service a machine may reach (the operator grants it with
 --tenant-reserved-cidr). Then checks, through the API and the guest's console:
@@ -49,7 +49,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "firmware", "image"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-imgnet-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-imgnet-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     shutil.copyfile(args.image, images / "cirros.raw")

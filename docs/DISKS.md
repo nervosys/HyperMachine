@@ -8,7 +8,7 @@ same files. This is the counterpart to [volumes](VOLUMES.md). A volume is a
 directory that many guests share live over 9P. A disk is exclusive and is served
 at block-device speed.
 
-Disks are served by Linux sandbox nodes (`hv2-sandboxd`). The control plane does
+Disks are served by Linux sandbox nodes (`ih2-sandboxd`). The control plane does
 not route them yet; see [Limits](#limits).
 
 ## Using one
@@ -25,9 +25,9 @@ curl -s -X POST localhost:3980/sandboxes \
 curl -s localhost:3980/disks
 ```
 
-With `hm`: `hm vm disk create workspace --size-mib 1024`, `hm vm disk list`,
-`hm vm disk inspect <diskID>`, `hm vm disk delete <diskID>`, and
-`hm vm create --disk workspace:/data`.
+With `ih`: `ih vm disk create workspace --size-mib 1024`, `ih vm disk list`,
+`ih vm disk inspect <diskID>`, `ih vm disk delete <diskID>`, and
+`ih vm create --disk workspace:/data`.
 
 | Route | What it does |
 |---|---|
@@ -42,7 +42,7 @@ too, so two teams can each have a disk of one name.
 ## Whose a disk is
 
 A disk made for a team belongs to it, as a volume does. The control plane sends
-the team in the `x-hv2-sandbox-team` header, which the node reads only on a
+the team in the `x-ih2-sandbox-team` header, which the node reads only on a
 clustered node with a cluster token (a node without one refuses the header with
 503):
 
@@ -70,7 +70,7 @@ dies, its VMs die with it, and a restarted daemon treats their claims as free
 rather than leaving the disk held forever.
 
 That is why a disk directory belongs to one node. It is `--disk-dir`, or
-`<temp>/hv2-sandboxd-disks` by default, and never the shared snapshot store:
+`<temp>/ih2-sandboxd-disks` by default, and never the shared snapshot store:
 two daemons sharing one directory would each treat the other's claims as stale.
 
 A guest's writes go to the image on the vCPU thread that issued them, before the

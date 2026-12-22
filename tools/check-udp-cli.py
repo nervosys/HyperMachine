@@ -10,10 +10,10 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def do_GET(self):
   assert self.headers.get('X-Api-Key')=='owned-udp-key'
-  assert self.headers.get('Upgrade')=='hv2-udp/1'
+  assert self.headers.get('Upgrade')=='ih2-udp/1'
   assert self.path=='/sandboxes/owned/ports/5353/udp'
   seen.append(self.client_address)
-  self.send_response(101);self.send_header('Connection','upgrade');self.send_header('Upgrade','hv2-udp/1');self.end_headers()
+  self.send_response(101);self.send_header('Connection','upgrade');self.send_header('Upgrade','ih2-udp/1');self.end_headers()
   self.connection.settimeout(5)
   try:
    while True:
@@ -30,7 +30,7 @@ process=None
 try:
  with tempfile.TemporaryFile() as error:
   command=[args.cli,'sandbox','vm','--endpoint',f'http://127.0.0.1:{server.server_port}','udp','owned','--port','5353','--max-peers','2']
-  process=subprocess.Popen(command,env=dict(os.environ,HV2_API_KEY='owned-udp-key'),stdout=subprocess.PIPE,stderr=error)
+  process=subprocess.Popen(command,env=dict(os.environ,IH2_API_KEY='owned-udp-key'),stdout=subprocess.PIPE,stderr=error)
   assert select.select([process.stdout],[],[],5)[0],'missing listener announcement'
   ready=json.loads(process.stdout.readline());host,port=ready['listen'].rsplit(':',1);address=(host,int(port))
   peers=[socket.socket(socket.AF_INET,socket.SOCK_DGRAM) for _ in range(2)]

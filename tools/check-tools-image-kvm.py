@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A sandbox from an image with the development tools already in it, on real KVM.
 
-Runs an owned hv2-sandboxd whose `base` template is the initramfs that
+Runs an owned ih2-sandboxd whose `base` template is the initramfs that
 tools/guest-image/build-tools-image.sh makes (Ubuntu 24.04 with git, Python,
 Node.js, npm, gcc, make, curl, jq), and checks through its API:
 
@@ -49,7 +49,7 @@ def main():
               "host_cpus": os.cpu_count(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

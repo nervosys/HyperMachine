@@ -1,0 +1,23 @@
+[package]
+name = "ironhypervisor"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "IronHypervisor — a high-performance hypervisor framework with first-class AI-agent support. Frontdoor crate that re-exports the ih2 Type-2 hypervisor stack (core, cpu, gpu, net, agent, runtime, api)."
+readme = "README.md"
+
+[dependencies]
+ih2-core = { path = "../ih2-core", version = "1.2.0" }
+ih2-cpu = { path = "../ih2-cpu", version = "1.2.0" }
+ih2-gpu = { path = "../ih2-gpu", version = "1.2.0" }
+ih2-net = { path = "../ih2-net", version = "1.2.0" }
+ih2-agent = { path = "../ih2-agent", version = "1.2.0" }
+ih2-runtime = { path = "../ih2-runtime", version = "1.2.0" }
+ih2-api = { path = "../ih2-api", version = "1.2.0" }

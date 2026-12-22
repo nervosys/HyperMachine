@@ -34,12 +34,12 @@ def main():
         def do_GET(self):
             try:
                 assert self.headers.get('X-Api-Key') == 'owned-udp-key'
-                assert self.headers.get('Upgrade') == 'hv2-udp/1'
+                assert self.headers.get('Upgrade') == 'ih2-udp/1'
                 assert self.path == '/sandboxes/owned/ports/5353/udp'
                 seen.append(self.client_address)
                 self.send_response(101)
                 self.send_header('Connection', 'upgrade')
-                self.send_header('Upgrade', 'hv2-udp/1')
+                self.send_header('Upgrade', 'ih2-udp/1')
                 self.end_headers()
                 self.connection.settimeout(5)
                 self.close_connection = True
@@ -74,7 +74,7 @@ def main():
         with (args.output / 'cli.log').open('xb') as error:
             process = subprocess.Popen([str(cli), 'sandbox', 'vm', '--endpoint',
                 f'http://127.0.0.1:{server.server_port}', 'udp', 'owned', '--port', '5353', '--max-peers', '1'],
-                env=dict(os.environ, HV2_API_KEY='owned-udp-key'), stdout=subprocess.PIPE, stderr=error)
+                env=dict(os.environ, IH2_API_KEY='owned-udp-key'), stdout=subprocess.PIPE, stderr=error)
             if not select.select([process.stdout], [], [], 5)[0]:
                 raise TimeoutError('missing listener announcement')
             ready = json.loads(process.stdout.readline())

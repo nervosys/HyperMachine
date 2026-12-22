@@ -41,8 +41,8 @@ curl -s -X POST localhost:3980/sandboxes/$SBX/resize \
 curl -s -X POST localhost:3980/sandboxes/$SBX/resume \
   -H 'content-type: application/json' -d '{"cpuCount": 2, "memoryMB": 2048}'
 
-hm sandbox vm resize $SBX --cpus 4 --memory-mb 4096
-hm sandbox vm resume $SBX --cpus 2 --memory-mb 2048
+ih sandbox vm resize $SBX --cpus 4 --memory-mb 4096
+ih sandbox vm resume $SBX --cpus 2 --memory-mb 2048
 ```
 
 - **It is a reboot.** A guest's memory cannot be moved to a different
@@ -78,7 +78,7 @@ A fork can be another size than its source:
 curl -s -X POST localhost:3980/sandboxes/$SBX/fork \
   -H 'content-type: application/json' -d '{"count": 3, "cpuCount": 4, "memoryMB": 8192}'
 
-hm sandbox vm fork $SBX --count 3 --cpus 4 --memory-mb 8192
+ih sandbox vm fork $SBX --count 3 --cpus 4 --memory-mb 8192
 ```
 
 - **Each fork boots at that size**, given what its source would keep
@@ -102,13 +102,13 @@ and [forks at another size](benchmarks/2026-10-13/fork-size-kvm/README.md).
 A sandbox that reboots five times within 60 seconds is ended, with the `sandbox-lost`
 lifecycle event (`kill_reason: lost`), instead of being rebooted forever. Requested reboots
 count toward the same limit. A reboot is reported as `sandbox-updated`, and counted in
-`hv2_node_transitions_total{kind="reboot"}`.
+`ih2_node_transitions_total{kind="reboot"}`.
 
 ## How a guest's reboot reaches the node
 
 MMIO guests boot on a hardware-reduced ACPI platform. Linux's default reboot method there
 is EFI. With no EFI, that path falls through to a jump into a BIOS that is not there, and
-the guest hangs. hv2-core therefore boots these guests with `reboot=k`. The guest pulses
+the guest hangs. ih2-core therefore boots these guests with `reboot=k`. The guest pulses
 the reset line through the i8042 keyboard controller, and the VM stops on that pulse, as
 on Firecracker. Sandbox guests also boot with `panic=1`, so a panic resets after a second
 rather than hanging.

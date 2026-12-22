@@ -1,15 +1,15 @@
 # Terraform Deployment
 
-Infrastructure as Code for HyperMachine on AWS, Azure, and GCP.
+Infrastructure as Code for IronHypervisor on AWS, Azure, and GCP.
 
 ## AWS EKS
 
 ```hcl
 # main.tf
-module "hypermachine" {
-  source = "github.com/nervosys/terraform-hypermachine-aws"
+module "ironhypervisor" {
+  source = "github.com/nervosys/terraform-ironhypervisor-aws"
   
-  cluster_name     = "hypermachine-prod"
+  cluster_name     = "ironhypervisor-prod"
   region           = "us-west-2"
   node_count       = 3
   instance_type    = "m6i.xlarge"
@@ -20,19 +20,19 @@ module "hypermachine" {
 }
 
 output "cluster_endpoint" {
-  value = module.hypermachine.cluster_endpoint
+  value = module.ironhypervisor.cluster_endpoint
 }
 ```
 
 ## Azure AKS
 
 ```hcl
-module "hypermachine" {
-  source = "github.com/nervosys/terraform-hypermachine-azure"
+module "ironhypervisor" {
+  source = "github.com/nervosys/terraform-ironhypervisor-azure"
   
-  resource_group_name = "hypermachine-rg"
+  resource_group_name = "ironhypervisor-rg"
   location            = "westus2"
-  cluster_name        = "hypermachine-prod"
+  cluster_name        = "ironhypervisor-prod"
   node_count          = 3
   vm_size             = "Standard_D4s_v3"
 }
@@ -41,12 +41,12 @@ module "hypermachine" {
 ## GCP GKE
 
 ```hcl
-module "hypermachine" {
-  source = "github.com/nervosys/terraform-hypermachine-gcp"
+module "ironhypervisor" {
+  source = "github.com/nervosys/terraform-ironhypervisor-gcp"
   
   project_id   = "my-project"
   region       = "us-central1"
-  cluster_name = "hypermachine-prod"
+  cluster_name = "ironhypervisor-prod"
   node_count   = 3
   machine_type = "n2-standard-4"
 }

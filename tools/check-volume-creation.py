@@ -46,14 +46,14 @@ def main():
     require(not args.output.exists(), 'report exists')
     hashes = {name: digest(getattr(args, name)) for name in ('daemon', 'kernel', 'initrd')}
     upload_timings = None
-    with tempfile.TemporaryDirectory(prefix='hm-volume-api-') as directory:
+    with tempfile.TemporaryDirectory(prefix='ih-volume-api-') as directory:
         root = Path(directory)
         selected_ports = [port() for _ in range(args.nodes)]
         token = secrets.token_hex(32)
         def api(method, path, body=None, node=0):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             request = urllib.request.Request(f'http://127.0.0.1:{selected_ports[node]}' + path, method=method,
-                headers={'X-Hv2-Cluster-Token': token, 'Content-Type': 'application/json'},
+                headers={'X-Ih2-Cluster-Token': token, 'Content-Type': 'application/json'},
                 data=None if body is None else json.dumps(body).encode())
             try:
                 response = opener.open(request, timeout=10)
@@ -84,8 +84,8 @@ def main():
                 process = subprocess.Popen([str(args.daemon), '--no-template', '--port', str(selected_ports[node]),
                     '--proxy-port', str(port()), '--snapshot-store', str(root / f'snapshots-{node}'),
                     '--volume-dir', str(root / 'volumes')],
-                    env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                             HV2_CLUSTER_TOKEN=token, RUST_LOG='warn'), stdout=log, stderr=log)
+                    env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                             IH2_CLUSTER_TOKEN=token, RUST_LOG='warn'), stdout=log, stderr=log)
                 processes.append(process); active[node] = process
                 deadline = time.monotonic() + 20
                 while True:
@@ -168,20 +168,20 @@ def main():
                         require(response.startswith(b'HTTP/1.1 400 '), 'incomplete upload was not refused')
                     require(content('GET', content_path, winner['token']) == (200, replacement),
                             'incomplete atomic upload changed previous bytes')
-                    require(not list((volume / 'data').rglob('.hm-upload-*')), 'atomic staging file remains')
+                    require(not list((volume / 'data').rglob('.ih-upload-*')), 'atomic staging file remains')
                 if args.upload_client:
                     source = root / 'client-source.bin'
                     source.write_bytes(payload)
                     client = subprocess.run([sys.executable, str(args.upload_client), '--endpoint',
                         f'http://127.0.0.1:{selected_ports[0]}', '--volume-id', winner['volumeID'],
                         '--path', '/client-upload.bin', '--source', str(source)],
-                        env=dict(os.environ, HV2_VOLUME_TOKEN=winner['token']), capture_output=True, timeout=20)
+                        env=dict(os.environ, IH2_VOLUME_TOKEN=winner['token']), capture_output=True, timeout=20)
                     require(client.returncode == 0 and json.loads(client.stdout)['size'] == len(payload),
                             'streaming upload client failed')
                     refused_client = subprocess.run([sys.executable, str(args.upload_client), '--endpoint',
                         f'http://127.0.0.1:{selected_ports[0]}', '--volume-id', winner['volumeID'],
                         '--path', '/client-upload.bin', '--source', str(source), '--no-clobber'],
-                        env=dict(os.environ, HV2_VOLUME_TOKEN=winner['token']), capture_output=True, timeout=20)
+                        env=dict(os.environ, IH2_VOLUME_TOKEN=winner['token']), capture_output=True, timeout=20)
                     require(refused_client.returncode != 0, 'client no-clobber replaced existing file')
                     client_path = '/volumecontent/' + winner['volumeID'] + '/file?path=/client-upload.bin'
                     for node in range(args.nodes):

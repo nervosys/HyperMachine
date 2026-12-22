@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the sandbox guest kernel: Linux 6.6.52, configured by hv2-guest.defconfig.
+# Build the sandbox guest kernel: Linux 6.6.52, configured by ih2-guest.defconfig.
 #
 #   tools/guest-image/build-kernel.sh -o bzImage [--source linux-6.6.52.tar.xz]
 #       [--config defconfig] [--config-output resolved.config] [--docker] [--kvm] [--trace]
@@ -29,7 +29,7 @@ sha256=1591ab348399d4aa53121158525056a69c8cf0fe0e90935b0095e9a58e37b4b8
 here=$(cd "$(dirname "$0")" && pwd)
 out=""
 source=""
-config="$here/hv2-guest.defconfig"
+config="$here/ih2-guest.defconfig"
 config_out=""
 docker="" kvm="" trace="" shields=""
 while [ $# -gt 0 ]; do
@@ -64,14 +64,14 @@ fi
 echo "$sha256  $source" | sha256sum -c --quiet -
 tar -xf "$source" -C "$work"
 cd "$work/linux-$version"
-cp "$config" arch/x86/configs/hv2_guest_defconfig
-[ -z "$docker" ] || cat "$here/docker.fragment" >>arch/x86/configs/hv2_guest_defconfig
-[ -z "$kvm" ] || cat "$here/kvm.fragment" >>arch/x86/configs/hv2_guest_defconfig
-[ -z "$trace" ] || cat "$here/trace.fragment" >>arch/x86/configs/hv2_guest_defconfig
-[ -z "$shields" ] || cat "$here/shields.fragment" >>arch/x86/configs/hv2_guest_defconfig
-make -s hv2_guest_defconfig
+cp "$config" arch/x86/configs/ih2_guest_defconfig
+[ -z "$docker" ] || cat "$here/docker.fragment" >>arch/x86/configs/ih2_guest_defconfig
+[ -z "$kvm" ] || cat "$here/kvm.fragment" >>arch/x86/configs/ih2_guest_defconfig
+[ -z "$trace" ] || cat "$here/trace.fragment" >>arch/x86/configs/ih2_guest_defconfig
+[ -z "$shields" ] || cat "$here/shields.fragment" >>arch/x86/configs/ih2_guest_defconfig
+make -s ih2_guest_defconfig
 # A fixed build identity, so two builds of one tree produce one kernel.
-export KBUILD_BUILD_TIMESTAMP="1970-01-01" KBUILD_BUILD_USER=hv2 KBUILD_BUILD_HOST=hv2
+export KBUILD_BUILD_TIMESTAMP="1970-01-01" KBUILD_BUILD_USER=ih2 KBUILD_BUILD_HOST=ih2
 make -s -j"$(nproc)" bzImage
 install -D -m 0644 arch/x86/boot/bzImage "$out"
 if [ -n "$config_out" ]; then

@@ -12,10 +12,10 @@ def main():
     if len({p.resolve() for p in [a.base,a.client,a.output,a.report]})!=4:raise ValueError('overlapping paths')
     client_hash=digest(a.client)
     if 'INTERP' in subprocess.check_output(['readelf','-l',str(a.client)],text=True):raise ValueError('static client required')
-    with tempfile.TemporaryDirectory(prefix='hm-private-udp-image-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ih-private-udp-image-') as temporary:
         root=Path(temporary)
         subprocess.run(['cpio','-id','--no-absolute-filenames','--quiet'],input=gzip.decompress(a.base.read_bytes()),cwd=root,capture_output=True,check=True)
-        target=root/'bin/hm-private-udp-client'
+        target=root/'bin/ih-private-udp-client'
         if target.exists() or target.is_symlink():raise ValueError('client target exists')
         shutil.copyfile(a.client,target);target.chmod(0o755)
         names=sorted(['.']+[str(p.relative_to(root)) for p in root.rglob('*')])

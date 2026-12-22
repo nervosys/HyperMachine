@@ -1,10 +1,10 @@
-# HyperMachine API Quickstart
+# IronHypervisor API Quickstart
 
 Get your AI agents managing virtual machines in under 5 minutes.
 
 ## Prerequisites
 
-- HyperMachine server running (default: `http://localhost:8080`)
+- IronHypervisor server running (default: `http://localhost:8080`)
 - API key (for production deployments). With no key the server listens on loopback only and
   refuses to start on another address unless started with `--allow-unauthenticated`. A key
   can carry a role and a tenant; see `docs/src/security/access-control.md`.
@@ -69,7 +69,7 @@ curl -X POST http://localhost:8080/api/v1/vms/vm-abc123/script \
   -H "Content-Type: application/json" \
   -d '{
     "language": "rhai",
-    "code": "print(\"Hello from HyperMachine!\");"
+    "code": "print(\"Hello from IronHypervisor!\");"
   }'
 ```
 
@@ -77,7 +77,7 @@ curl -X POST http://localhost:8080/api/v1/vms/vm-abc123/script \
 
 ## AI Agent Integration
 
-HyperMachine is designed for AI-first automation. Get tool definitions for your AI framework:
+IronHypervisor is designed for AI-first automation. Get tool definitions for your AI framework:
 
 ### OpenAI Function Calling
 
@@ -91,7 +91,7 @@ Use directly in your OpenAI client:
 import openai
 import requests
 
-# Get HyperMachine tools
+# Get IronHypervisor tools
 tools = requests.get("http://localhost:8080/agentic/tools/openai").json()["tools"]
 
 # Use with OpenAI
@@ -248,6 +248,6 @@ All errors return standard HTTP status codes with JSON body:
 
 ## Support
 
-- **Documentation**: https://hypermachine.dev/docs
-- **GitHub Issues**: https://github.com/nervosys/HyperMachine/issues
+- **Documentation**: https://ironhypervisor.dev/docs
+- **GitHub Issues**: https://github.com/nervosys/IronHypervisor/issues
 - **Enterprise Support**: support@nervosys.ai

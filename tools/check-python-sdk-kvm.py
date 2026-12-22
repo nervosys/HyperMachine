@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The Python SDK against a real node on KVM.
 
-Runs an owned hv2-sandboxd with a template and a machine directory, and
-drives it with nothing but `sdk/python`'s `hypermachine` package: a machine
+Runs an owned ih2-sandboxd with a template and a machine directory, and
+drives it with nothing but `sdk/python`'s `ironhypervisor` package: a machine
 made, a command run and waited for, a run followed, a file put in and read
 out, a port published and fetched, the machine stopped and resized, a
 snapshot taken, read without booting and restored, an environment kept and
@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "sdk" / "python"))
 
-from hypermachine import ApiError, Client  # noqa: E402
+from ironhypervisor import ApiError, Client  # noqa: E402
 
 
 def port():
@@ -42,8 +42,8 @@ def main():
               "sdk_sha256": digest(HERE.parent / "sdk" / "python" / "hypermachine" / "__init__.py"),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-python-sdk-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-python-sdk-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     log = (args.output / "daemon.log").open("wb")
     daemon = subprocess.Popen(
@@ -51,7 +51,7 @@ def main():
          "--machine-dir", str(work / "machines"), "--machine-ports", "33100-33109",
          "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "4"],
         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-    hm = Client(f"http://127.0.0.1:{api}", timeout=300)
+    ih = Client(f"http://127.0.0.1:{api}", timeout=300)
 
     def case(name, action):
         row = {"name": name, "success": False}
@@ -67,7 +67,7 @@ def main():
         while True:
             assert daemon.poll() is None, "the daemon exited"
             try:
-                hm.machines.list()
+                ih.machines.list()
                 break
             except (OSError, ApiError):
                 assert time.monotonic() < deadline, "daemon readiness"
@@ -75,7 +75,7 @@ def main():
         state = {}
 
         def machine_and_commands():
-            web = hm.machines.create("sdk-01", disk_gib=1, memory_mb=512, cpu_count=1)
+            web = ih.machines.create("sdk-01", disk_gib=1, memory_mb=512, cpu_count=1)
             assert web.state == "running", web
             state["web"] = web
             result = web.exec("echo hello; echo oops >&2; exit 4")
@@ -128,29 +128,29 @@ def main():
              snapshots_and_resize)
 
         def environments_and_usage():
-            hm.put_environment("sdk-env", {"GREETING": "hi"}, {"/etc/sdk/flag": b"\x00\x01set"})
-            names = [e["name"] for e in hm.environments()]
+            ih.put_environment("sdk-env", {"GREETING": "hi"}, {"/etc/sdk/flag": b"\x00\x01set"})
+            names = [e["name"] for e in ih.environments()]
             assert "sdk-env" in names, names
-            created = hm.call("POST", "/sandboxes", {"templateID": "base", "environment": "sdk-env"})
+            created = ih.call("POST", "/sandboxes", {"templateID": "base", "environment": "sdk-env"})
             sandbox = created["sandboxID"]
-            out = hm.call("POST", f"/sandboxes/{sandbox}/exec",
+            out = ih.call("POST", f"/sandboxes/{sandbox}/exec",
                           {"cmd": 'echo "$GREETING"; base64 /etc/sdk/flag'})
             # b"\x00\x01set", exactly.
             assert out["stdout"] == "hi\nAAFzZXQ=\n", out
             time.sleep(1)
-            usage = hm.usage(by="sandbox")
+            usage = ih.usage(by="sandbox")
             mine = [g for g in usage["groups"] if g["key"] == sandbox]
             assert mine and mine[0]["runningSeconds"] > 0, usage
-            hm.call("DELETE", f"/sandboxes/{sandbox}")
-            hm.delete_environment("sdk-env")
+            ih.call("DELETE", f"/sandboxes/{sandbox}")
+            ih.delete_environment("sdk-env")
             return {"usage_seconds": mine[0]["runningSeconds"]}
         case("an environment starts a sandbox, and its usage is read", environments_and_usage)
 
         def refusals():
             results = {}
             for label, action, status in [
-                ("a machine that is not there", lambda: hm.machines.get("absent-99"), 404),
-                ("a second machine of one name", lambda: hm.machines.create("sdk-01", disk_gib=1), 409),
+                ("a machine that is not there", lambda: ih.machines.get("absent-99"), 404),
+                ("a second machine of one name", lambda: ih.machines.create("sdk-01", disk_gib=1), 409),
                 ("a smaller disk", lambda: (state["web"].stop(), state["web"].resize(disk_gib=1)), None),
             ]:
                 try:

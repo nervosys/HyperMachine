@@ -51,7 +51,7 @@ def main():
             'No managed competitor endpoint or production allocator adoption'])
     # Loader diagnostics run only during this preflight, never during timed bursts.
     preflight = subprocess.run([str(args.daemon), '--help'], env={'PATH': '/usr/bin:/bin',
-        'HV2_KERNEL': str(args.kernel), 'HV2_INITRD': str(args.initrd),
+        'IH2_KERNEL': str(args.kernel), 'IH2_INITRD': str(args.initrd),
         'LD_PRELOAD': str(args.allocator), 'LD_DEBUG': 'bindings', 'LD_BIND_NOW': '1'}, capture_output=True, timeout=30)
     (args.output / 'bindings.log').write_bytes(preflight.stderr)
     report['preflight_exit_code'] = preflight.returncode

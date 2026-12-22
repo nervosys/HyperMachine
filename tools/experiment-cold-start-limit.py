@@ -50,7 +50,7 @@ struct ColdBootAdmission {
 
 impl Drop for ColdBootAdmission {
     fn drop(&mut self) {
-        tracing::debug!(target: "hv2_sandboxd::cold_admission", vm = %self.sandbox_id,
+        tracing::debug!(target: "ih2_sandboxd::cold_admission", vm = %self.sandbox_id,
             "cold boot admission released");
     }
 }
@@ -63,7 +63,7 @@ replace("    let t0 = std::time::Instant::now();\n    let initrd = state", '''  
             Some(slots) => {
                 let permit = Arc::clone(slots).acquire_owned().await.map_err(|_| (
                     StatusCode::SERVICE_UNAVAILABLE, "cold boot admission unavailable".to_string()))?;
-                tracing::debug!(target: "hv2_sandboxd::cold_admission", vm = sandbox_id,
+                tracing::debug!(target: "ih2_sandboxd::cold_admission", vm = sandbox_id,
                     queue_ms = t0.elapsed().as_secs_f64() * 1000.0, "cold boot admitted");
                 Some(ColdBootAdmission { _permit: permit, sandbox_id: sandbox_id.to_owned() })
             }

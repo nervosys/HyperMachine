@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The URL-tracing sandbox (tools/urltrace.py, docs/URL_TRACING.md) on real KVM.
 
-One `hv2-sandboxd --network --egress-default deny` node, started here; every hop runs
-in its own microVM whose guest image holds the guest agent and `hv2-urltrace`. Each
+One `ih2-sandboxd --network --egress-default deny` node, started here; every hop runs
+in its own microVM whose guest image holds the guest agent and `ih2-urltrace`. Each
 case is recorded pass/fail with its evidence and the check carries on after a failure,
 so one broken case does not hide the others:
 
@@ -302,7 +302,7 @@ def main():
 
         def c10():
             # The allow-list rule: on a node whose default is deny, `allowOut` alone is
-            # exclusive (hv2_net::network_policy::from_e2b). No denyOut is sent here, on
+            # exclusive (ih2_net::network_policy::from_e2b). No denyOut is sent here, on
             # purpose: the driver still sends one on real hops, but this case shows what
             # the node does without it.
             h = hop("case10-other-site", "https://www.wikipedia.org/", network={"allowOut": ["example.com"]})
@@ -367,7 +367,7 @@ def main():
             expect(cmd["http_status"] == 400 and "argv" in text_of(cmd), f"cmd form: not a 400 pointing at argv: {cmd}")
             for key in ("argv_sh_c_echo_x", "argv_busybox_sh"):
                 expect("instead of cmd" not in text_of(out[key]), f"{key}: argv told to use argv: {out[key]}")
-            out["argv_tracer_still_runs"] = exec_raw({"argv": ["/bin/hv2-urltrace", "--help"]})
+            out["argv_tracer_still_runs"] = exec_raw({"argv": ["/bin/ih2-urltrace", "--help"]})
             return out
         case("11 no shell in the image: /bin/sh, /bin/busybox and the cmd form all fail because the file does not exist", c11)
 
@@ -384,10 +384,10 @@ def main():
             out["proc_1_exe"] = probe_run
             ran = probe_run["answer"]
             expect(isinstance(ran, dict), f"no answer: {probe_run}")
-            expect("hv2-guest-agentd" in str(ran.get("stderr", "")) or "hv2-guest-agentd" in text_of(probe_run),
+            expect("ih2-guest-agentd" in str(ran.get("stderr", "")) or "ih2-guest-agentd" in text_of(probe_run),
                    f"/proc/1/exe did not identify itself as the agent: {probe_run}")
             log = node.log_path.read_bytes().decode(errors="replace") if node.log_path.exists() else ""
-            line = "hv2-guest-agentd: running as PID 1 (init)"
+            line = "ih2-guest-agentd: running as PID 1 (init)"
             # Recorded, not required: the node's log does not carry the guest's console.
             out["pid1_line_in_daemon_log"] = line in log
             return out
@@ -404,7 +404,7 @@ def main():
             shells = {"busybox", "sh", "bash", "dash", "ash", "zsh", "ksh", "csh", "tcsh", "fish"}
             found = [n for n in names if os.path.basename(n) in shells]
             expect(not found, f"shell-like files in the image: {found}")
-            expected = {".", "init", "bin", "bin/hv2-guest-agentd", "bin/hv2-urltrace", "dev", "etc", "proc", "root", "sys", "tmp"}
+            expected = {".", "init", "bin", "bin/ih2-guest-agentd", "bin/ih2-urltrace", "dev", "etc", "proc", "root", "sys", "tmp"}
             expect(set(names) == expected, f"unexpected contents: extra {sorted(set(names) - expected)}, missing {sorted(expected - set(names))}")
             return {"files": sorted(names)}
         case("13 the image's file list (from the cpio) holds no busybox, sh or bash, only init, the agent and the tracer", c13)

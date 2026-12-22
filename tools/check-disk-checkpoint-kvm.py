@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checkpoint a real KVM sandbox together with the block disk it holds, and restore it.
 
-Runs an owned hv2-sandboxd with a template and a --disk-dir, and checks,
+Runs an owned ih2-sandboxd with a template and a --disk-dir, and checks,
 through its API:
 
 1. A sandbox holding a disk is checkpointed by name (it was refused). It was
@@ -59,9 +59,9 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-disk-checkpoint-check-", dir=args.work_dir))
+    work = Path(tempfile.mkdtemp(prefix="ih-disk-checkpoint-check-", dir=args.work_dir))
     (work / "tmp").mkdir()
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info",
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info",
                TMPDIR=str(work / "tmp"))
     api = port()
     base = f"http://127.0.0.1:{api}"

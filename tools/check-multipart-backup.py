@@ -40,7 +40,7 @@ def main():
         "tool_sha256": digest(tool), "coordinator_sha256": digest(Path(__file__)), "checks": [], "cleanup_errors": [],
         "versions": {"boto3": boto3.__version__, "botocore": botocore.__version__, "moto": moto.__version__, "cryptography": cryptography.__version__}}
     with socket.socket() as probe: probe.bind(("127.0.0.1", 0)); api = probe.getsockname()[1]
-    endpoint, bucket = f"http://127.0.0.1:{api}", "hm-owned-multipart-fixture"
+    endpoint, bucket = f"http://127.0.0.1:{api}", "ih-owned-multipart-fixture"
     key = args.output / "fixture.key"; key.write_text("42" * 32)
     credential = secrets.token_urlsafe(32)
     client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="owned-fixture",

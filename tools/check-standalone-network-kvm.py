@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone-node VM-to-VM networking (`/networks`), on real KVM.
 
-One `hv2-sandboxd --network` node, no cluster, no mTLS, no control plane. Sandboxes
+One `ih2-sandboxd --network` node, no cluster, no mTLS, no control plane. Sandboxes
 are joined to a named network under DNS aliases through the daemon's HTTP API, and
 the guests are then asked, from inside, to resolve and connect to each other. Each
 case is recorded pass/fail with its evidence and the check carries on after a
@@ -22,7 +22,7 @@ failure, so one broken case does not hide the others:
 8. removing a network that still has members is refused (409); deleting a member
    sandbox frees its membership; after the rest leave, removal succeeds.
 
-Not exercised: UDP, a second node, the `hm sandbox vm network` CLI (this drives the
+Not exercised: UDP, a second node, the `ih sandbox vm network` CLI (this drives the
 HTTP API directly), compose using this path, anything beyond loopback-adjacent
 same-node traffic, non-TCP, IPv6, and more than three members.
 
@@ -106,7 +106,7 @@ def main():
               "input_names": {k: getattr(args, k).name for k in ["daemon", "kernel", "initrd"]},
               "egress_default_flag": args.egress_default, "host_cpus": os.cpu_count()}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon-log.txt"

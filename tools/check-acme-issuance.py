@@ -3,7 +3,7 @@
 
 Requires Linux, OpenSSL, Certbot, Pebble and pebble-challtestsrv. All state and
 private keys live in a temporary directory and are removed after the check.
-With --control-plane and --deploy-hook, also checks live HyperMachine TLS
+With --control-plane and --deploy-hook, also checks live IronHypervisor TLS
 activation and rollback. It does not verify KVM traffic or renewal scheduling.
 """
 import argparse
@@ -95,8 +95,8 @@ def main():
     processes = []
     server = thread = None
     report = {"functional_only": True, "public_ca_contacted": False,
-              "hypermachine_deployment_verified": False, "checks": []}
-    with tempfile.TemporaryDirectory(prefix="hm-acme-") as temporary:
+              "ironhypervisor_deployment_verified": False, "checks": []}
+    with tempfile.TemporaryDirectory(prefix="ih-acme-") as temporary:
         root = Path(temporary)
         def run(argv, acceptable=(0,), timeout=90):
             process = subprocess.Popen(argv, env=env, cwd=root, stdout=subprocess.PIPE,
@@ -202,7 +202,7 @@ def main():
                         "key_path": str(initial / "privkey.pem")}, "certificates": []}))
                 proxy_port = port()
                 control_env = {"PATH": env.get("PATH", "/usr/bin:/bin"), "RUST_LOG": "warn",
-                               "HV2_API_KEY": secrets.token_hex(32)}
+                               "IH2_API_KEY": secrets.token_hex(32)}
                 control_command = [binaries["control_plane"], "--store", "memory:",
                     "--port", str(port()), "--proxy-port", str(proxy_port),
                     "--tls-bundle-file", str(bundle)]
@@ -455,7 +455,7 @@ def main():
                 deployed_manifest = bundle.read_bytes()
                 report["checks"].append("Already-expired active certificate recovers through verified ACME deployment")
                 report["expired_active_leaf_sha256"] = expiry_leaf
-                report.update(hypermachine_deployment_verified=True,
+                report.update(ironhypervisor_deployment_verified=True,
                               initial_proxy_leaf_sha256=first_der, renewed_proxy_leaf_sha256=renewed_der,
                               control_plane_alive_after_deployment=control.poll() is None,
                               guest_kvm_traffic_verified=False)

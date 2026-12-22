@@ -1,9 +1,9 @@
-# HyperMachine Terraform Module
+# IronHypervisor Terraform Module
 #
-# This module deploys HyperMachine infrastructure on cloud providers.
+# This module deploys IronHypervisor infrastructure on cloud providers.
 #
 # Usage:
-#   module "hypermachine" {
+#   module "ironhypervisor" {
 #     source = "./deploy/terraform"
 #     
 #     cloud_provider = "aws"
@@ -69,7 +69,7 @@ variable "environment" {
 variable "cluster_name" {
   description = "Kubernetes cluster name"
   type        = string
-  default     = "hypermachine"
+  default     = "ironhypervisor"
 }
 
 variable "node_count" {
@@ -110,7 +110,7 @@ variable "gpu_instance_type" {
 
 variable "sandbox_node_count" {
   description = <<-EOT
-    Bare-metal nodes for microVM sandboxes (deploy/helm/hypermachine-sandbox).
+    Bare-metal nodes for microVM sandboxes (deploy/helm/ironhypervisor-sandbox).
     Zero leaves the group out. Metal, because an ordinary EC2 instance is
     itself a VM with no /dev/kvm, and the sandbox node daemon needs one.
   EOT
@@ -151,7 +151,7 @@ variable "tags" {
   description = "Resource tags"
   type        = map(string)
   default = {
-    Project     = "HyperMachine"
+    Project     = "IronHypervisor"
     ManagedBy   = "Terraform"
   }
 }
@@ -385,9 +385,9 @@ resource "aws_eks_node_group" "gpu" {
   })
 }
 
-# Sandbox Node Group (optional): where hv2-sandboxd runs microVMs.
+# Sandbox Node Group (optional): where ih2-sandboxd runs microVMs.
 #
-# Labelled and tainted exactly as deploy/helm/hypermachine-sandbox's
+# Labelled and tainted exactly as deploy/helm/ironhypervisor-sandbox's
 # values.yaml expects, so the node DaemonSet lands here and nothing else does.
 resource "aws_eks_node_group" "sandbox" {
   count = var.cloud_provider == "aws" && var.sandbox_node_count > 0 ? 1 : 0
@@ -410,11 +410,11 @@ resource "aws_eks_node_group" "sandbox" {
 
   labels = {
     role                           = "sandbox"
-    "hypermachine.io/sandbox-node" = "true"
+    "ironhypervisor.io/sandbox-node" = "true"
   }
 
   taint {
-    key    = "hypermachine.io/sandbox-node"
+    key    = "ironhypervisor.io/sandbox-node"
     value  = "true"
     effect = "NO_SCHEDULE"
   }

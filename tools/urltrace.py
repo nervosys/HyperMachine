@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Trace a possibly malicious URL, one hop per microVM. See docs/URL_TRACING.md.
 
-For each hop the host creates a fresh sandbox on an hv2-sandboxd node whose egress is
-pinned to that hop's host name, runs `hv2-urltrace URL` in it (one request, one JSON
+For each hop the host creates a fresh sandbox on an ih2-sandboxd node whose egress is
+pinned to that hop's host name, runs `ih2-urltrace URL` in it (one request, one JSON
 report, no redirect followed), fetches the NODE's own record of what the sandbox tried
 to do on the network, deletes the sandbox, and only then reads `next_url` from the
 report to start the next hop in a new sandbox.
@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-GUEST_TRACER = "/bin/hv2-urltrace"
+GUEST_TRACER = "/bin/ih2-urltrace"
 # The exec request is {"argv": [GUEST_TRACER, URL, ...]}: the guest agent runs argv[0]
 # directly with the rest as its arguments. There is no shell in the image or in the path,
 # so nothing in the URL is ever interpreted by anything but the tracer's own parser.
@@ -148,7 +148,7 @@ def free_port():
 
 
 class Node:
-    """An hv2-sandboxd node's HTTP API, started by us or already running."""
+    """An ih2-sandboxd node's HTTP API, started by us or already running."""
 
     def __init__(self, base=None):
         self.base = base
@@ -167,7 +167,7 @@ class Node:
         node.argv = [str(daemon), "--port", str(api), "--proxy-port", str(free_port()), "--network",
                      "--egress-default", "deny", "--memory-mb", str(memory_mb),
                      "--cpu-cores", str(cpu_cores), "--capacity", str(capacity)]
-        env = dict(os.environ, HV2_KERNEL=str(kernel), HV2_INITRD=str(initrd), RUST_LOG="info")
+        env = dict(os.environ, IH2_KERNEL=str(kernel), IH2_INITRD=str(initrd), RUST_LOG="info")
         node.proc = subprocess.Popen(node.argv, env=env, stdin=subprocess.DEVNULL,
                                      stdout=node.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 240
@@ -310,7 +310,7 @@ def run_hop(node, url, pin_host=None, hop_timeout=30, user_agent=DEFAULT_UA, ext
 
     The policy is allowOut: [host] AND denyOut: every address. On a node whose
     --egress-default is deny, allowOut alone is also exclusive now
-    (hv2_net::network_policy::from_e2b), but under --egress-default allow it restricts
+    (ih2_net::network_policy::from_e2b), but under --egress-default allow it restricts
     nothing (E2B's reading), so the deny-all is always sent too. The name rule overrides
     the address deny, which is what makes a pin."""
     host, _ = validate_url(url)

@@ -1,6 +1,6 @@
 # FIPS 140-3
 
-Every TLS connection HyperMachine makes or accepts runs rustls for the protocol
+Every TLS connection IronHypervisor makes or accepts runs rustls for the protocol
 and IronCrypto for every algorithm under it, through the `ic-rustls` provider.
 There is no `ring` and no AWS-LC in any build. CI fails if any crate feature
 brings either back.
@@ -18,11 +18,11 @@ TLS 1.2 is refused on the sandbox egress paths too, by choice:
   sandbox's HTTPS. BusyBox 1.37's `wget` and `ssl_client` are such programs; the
   wasm backend's guests use them.
 - **Upstreams that speak only TLS 1.2.** The egress relay cannot reach them, and
-  neither can `hv2-urltrace`'s fetch of an untrusted URL.
+  neither can `ih2-urltrace`'s fetch of an untrusted URL.
 
 A guest that needs such a server must reach it without interception.
 
-HyperMachine has two builds:
+IronHypervisor has two builds:
 
 - **The default build** offers all of the above, including ChaCha20-Poly1305.
 - **The FIPS build** (`--features fips`) offers only FIPS 140-3 approved
@@ -33,7 +33,7 @@ HyperMachine has two builds:
   ChaCha20-Poly1305, X25519 and X25519MLKEM768 are not offered, so they cannot
   be negotiated.
 
-The choice is made in exactly one place, the `hv2-tls` crate. Every TLS endpoint
+The choice is made in exactly one place, the `ih2-tls` crate. Every TLS endpoint
 and HTTPS client listed below asks it.
 
 ## What the FIPS build is, and is not
@@ -47,7 +47,7 @@ and HTTPS client listed below asks it.
 It is **not** a *validated module*. Where a contract or an authorization (FedRAMP
 High on AWS GovCloud, for example) requires CMVP-validated cryptography, this
 build does not meet it today. Until IronCrypto is validated, that requirement
-is not met by HyperMachine. Earlier releases used AWS-LC's validated module for
+is not met by IronHypervisor. Earlier releases used AWS-LC's validated module for
 TLS; that was removed on 2026-12-20, when all TLS moved to IronCrypto.
 
 ## Building and running it
@@ -56,12 +56,12 @@ The FIPS build is pure Rust, like the default one. It needs no CMake, Go or C
 compiler:
 
 ```sh
-cargo build --release -p hv2-sandboxd --features hv2-sandboxd/fips
-cargo build --release -p hv2-cluster --bin hv2-control-plane --features hv2-cluster/fips
-cargo build --release -p hm-cli --features hm-cli/fips
+cargo build --release -p ih2-sandboxd --features ih2-sandboxd/fips
+cargo build --release -p ih2-cluster --bin ih2-control-plane --features ih2-cluster/fips
+cargo build --release -p ih-cli --features ih-cli/fips
 ```
 
-Run the daemons with `--fips` (or `HV2_FIPS=1`). Before doing anything else, a
+Run the daemons with `--fips` (or `IH2_FIPS=1`). Before doing anything else, a
 binary started that way checks that:
 - it is the FIPS build;
 - IronCrypto's pre-operational self-tests pass;
@@ -79,10 +79,10 @@ refusing every service until the process restarts.
 | Control-plane-to-node mutual TLS | yes |
 | The egress HTTPS interception relay (secret substitution), and the certificates it issues | yes |
 | Outbound HTTPS from the control plane (nodes, webhooks, the SSO provider, DNS-over-HTTPS) and the node daemon | yes |
-| The `hm` CLI's API client and `hm sandbox vm login` | yes |
+| The `ih` CLI's API client and `ih sandbox vm login` | yes |
 | Redis/Valkey TLS (`rediss://`) | yes, through the process default the binary installs |
-| The GPU sandbox's client for a remote GCPU worker (`hm sandbox exec --backend gpu --gcpu-endpoint https://...`) | yes |
-| `hv2-urltrace`'s fetch of an untrusted URL | yes, built with `--features hv2-tls/fips` |
+| The GPU sandbox's client for a remote GCPU worker (`ih sandbox exec --backend gpu --gcpu-endpoint https://...`) | yes |
+| `ih2-urltrace`'s fetch of an untrusted URL | yes, built with `--features ih2-tls/fips` |
 | The node's workload-identity tokens (ES256) and cloud registry logins (HMAC-SHA256, RS256) | IronCrypto in both builds |
 
 ## What it does not cover yet
@@ -92,13 +92,13 @@ refusing every service until the process restarts.
   access audit MAC, SSO sessions and webhooks. They are pure Rust, but they are
   not IronCrypto, and approved mode does not govern them.
 - **Other clients.**
-  - The local `t1` management tool and `hm-gui`.
-  - hv2-core's optional remote telemetry, which is off by default.
+  - The local `t1` management tool and `ih-gui`.
+  - ih2-core's optional remote telemetry, which is off by default.
 - **Test fixtures,** which are never shipped.
 
 ## Performance
 
 IronCrypto's P-256 and AES-GCM are slower than `ring`'s assembly. IronSocketLayer
 measured TLS on IronCrypto at about 0.7× `ring`'s full-handshake rate and 0.5× its
-bulk throughput, on IronCrypto 0.8 against rustls 0.23 with `ring`. HyperMachine's
+bulk throughput, on IronCrypto 0.8 against rustls 0.23 with `ring`. IronHypervisor's
 own TLS endpoints have not been re-measured since the move.

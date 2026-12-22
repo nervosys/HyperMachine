@@ -1,4 +1,4 @@
-// A client for HyperMachine's machine API, for Node 18+ and other runtimes
+// A client for IronHypervisor's machine API, for Node 18+ and other runtimes
 // with `fetch`. No dependencies. Types are in index.d.ts.
 //
 // Every call is one HTTP request to a node or a control plane, which answer
@@ -33,14 +33,14 @@ function given(pairs) {
 
 export class Client {
   /**
-   * `endpoint` defaults to HV2_SANDBOX_URL, then http://127.0.0.1:3980;
-   * `apiKey` to HV2_API_KEY. The key is sent as `x-api-key` and nowhere else.
+   * `endpoint` defaults to IH2_SANDBOX_URL, then http://127.0.0.1:3980;
+   * `apiKey` to IH2_API_KEY. The key is sent as `x-api-key` and nowhere else.
    */
   constructor({ endpoint, apiKey, timeoutMs = 120_000 } = {}) {
     const env = typeof process !== 'undefined' ? process.env : {};
-    this.endpoint = (endpoint ?? env.HV2_SANDBOX_URL ?? 'http://127.0.0.1:3980').replace(/\/+$/, '');
+    this.endpoint = (endpoint ?? env.IH2_SANDBOX_URL ?? 'http://127.0.0.1:3980').replace(/\/+$/, '');
     // Not enumerable: not printed, not serialized.
-    Object.defineProperty(this, 'apiKey', { value: apiKey ?? env.HV2_API_KEY, enumerable: false });
+    Object.defineProperty(this, 'apiKey', { value: apiKey ?? env.IH2_API_KEY, enumerable: false });
     this.timeoutMs = timeoutMs;
     this.machines = new Machines(this);
   }

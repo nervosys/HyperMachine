@@ -1,4 +1,4 @@
-# Rustfmt configuration for HyperMachine
+# Rustfmt configuration for IronHypervisor
 # https://rust-lang.github.io/rustfmt/
 
 edition = "2021"

@@ -11,7 +11,7 @@ curl -s localhost:3980/sandboxes/$SBX/checkpoints            # oldest first
 curl -s -X POST localhost:3980/sandboxes/$SBX/checkpoints/before-upgrade/restore
 curl -s -X DELETE localhost:3980/sandboxes/$SBX/checkpoints/before-upgrade
 
-hm sandbox vm checkpoint save|list|restore|delete $SBX [NAME]
+ih sandbox vm checkpoint save|list|restore|delete $SBX [NAME]
 ```
 
 - **Up to 10 a sandbox,** named with letters, digits, `-`, `_` and `.`.
@@ -54,8 +54,8 @@ curl -s "localhost:3980/sandboxes/$SBX/checkpoints/before-upgrade/file?path=/roo
 # A whole directory, as a gzipped tar with its contents at the top:
 curl -s -o notes.tar.gz "localhost:3980/sandboxes/$SBX/checkpoints/before-upgrade/archive?path=/root/notes"
 
-hm sandbox vm checkpoint ls $SBX before-upgrade /root
-hm sandbox vm checkpoint cat $SBX before-upgrade /root/notes/a.txt
+ih sandbox vm checkpoint ls $SBX before-upgrade /root
+ih sandbox vm checkpoint cat $SBX before-upgrade /root/notes/a.txt
 ```
 
 The answers have the same shape as for a

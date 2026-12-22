@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine's runs kept across a node restart, on real KVM.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine, starts runs
+Runs an owned ih2-sandboxd with a --machine-dir and one machine, starts runs
 in it, then kills the node outright (SIGKILL) and starts another on the same
 --machine-dir. Checks through its API:
 
@@ -49,9 +49,9 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-runs-durable-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-runs-durable-check-", dir="/var/tmp"))
     machines = work / "machines"
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     daemons = []

@@ -1,7 +1,7 @@
 # The other half of the machine.
 #
 # Everything in this repository that only Windows can compile, which is more
-# than it looks: `crates/hv2-core/src/backends/whpx.rs` is about five thousand
+# than it looks: `crates/ih2-core/src/backends/whpx.rs` is about five thousand
 # lines that WSL cannot build at all, and its sixteen documented examples were
 # fenced with ```ignore for exactly that reason -- so nothing checked them until
 # somebody ran this. All sixteen were broken against the current API.
@@ -34,12 +34,12 @@ function Measure-Tests($output) {
     [pscustomobject]@{ Lines = $lines.Count; Passed = $p; Failed = $f; Ignored = $i }
 }
 
-if (-not (Test-Path 'crates/hv2-core/Cargo.toml')) {
+if (-not (Test-Path 'crates/ih2-core/Cargo.toml')) {
     Write-Host 'Run this from the repository root.'
     exit 1
 }
 
-# hv2-api's build script needs protoc and there is no system one.
+# ih2-api's build script needs protoc and there is no system one.
 $protoc = (Get-Command protoc.exe -ErrorAction SilentlyContinue).Source
 if ($protoc) { $env:PROTOC = $protoc }
 
@@ -54,15 +54,15 @@ Step 'core (mirrors CI job "Test Core (Windows)")'
 # doc-tests too -- which is what checks the sixteen whpx examples. Worth stating
 # because the workspace's other doc-test step runs on the Linux job, where
 # whpx.rs does not exist.
-$out = & cargo test -p hv2-core 2>&1 | Out-String
+$out = & cargo test -p ih2-core 2>&1 | Out-String
 $r = Measure-Tests $out
 Write-Host "  $($r.Passed) passed, $($r.Failed) failed, $($r.Ignored) ignored, across $($r.Lines) result lines"
-if ($out -notmatch 'Doc-tests hv2_core') { Bad 'no doc-tests ran, so the whpx examples went unchecked' }
+if ($out -notmatch 'Doc-tests ih2_core') { Bad 'no doc-tests ran, so the whpx examples went unchecked' }
 if ($r.Failed -ne 0) { Bad "$($r.Failed) tests failed" }
 if ($r.Lines -ne $EXPECT_CORE_LINES) { Bad "expected $EXPECT_CORE_LINES result lines, saw $($r.Lines)" }
 
 Step 'the rest (mirrors CI job "Test (Windows)")'
-$out = & cargo test --workspace --exclude hv2-core 2>&1 | Out-String
+$out = & cargo test --workspace --exclude ih2-core 2>&1 | Out-String
 $r = Measure-Tests $out
 Write-Host "  $($r.Passed) passed, $($r.Failed) failed, $($r.Ignored) ignored, across $($r.Lines) result lines"
 if ($r.Failed -ne 0) { Bad "$($r.Failed) tests failed" }
@@ -71,15 +71,15 @@ if ($r.Lines -ne $EXPECT_REST_LINES) { Bad "expected $EXPECT_REST_LINES result l
 Step 'clippy'
 # CI does not lint this crate on Windows at all, so the whpx code path has no
 # lint coverage anywhere else.
-$out = & cargo clippy -p hv2-core --all-targets 2>&1 | Out-String
+$out = & cargo clippy -p ih2-core --all-targets 2>&1 | Out-String
 $n = (($out -split "`n") | Where-Object { $_ -match '^(warning|error)' }).Count
-Write-Host "  hv2-core: $n"
+Write-Host "  ih2-core: $n"
 if ($n -ne 0) { Bad "clippy reported $n" }
 
 Step 'examples build'
 # Including pic_timer_interrupts, which is Windows-gated and which CI never
 # touches, because CI runs no examples on any platform.
-$out = & cargo build -p hv2-core --examples 2>&1 | Out-String
+$out = & cargo build -p ih2-core --examples 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { Bad 'examples did not build' } else { Write-Host '  ok' }
 
 Step 'WHPX availability'
@@ -87,7 +87,7 @@ Step 'WHPX availability'
 # a run that skips its integration test should say why rather than look clean.
 $f = Get-CimInstance Win32_OptionalFeature -Filter "Name='HypervisorPlatform'" -ErrorAction SilentlyContinue
 if ($f -and $f.InstallState -eq 1) {
-    Write-Host '  HypervisorPlatform enabled -- `cargo test -p hv2-core -- --ignored` can run the WHPX test'
+    Write-Host '  HypervisorPlatform enabled -- `cargo test -p ih2-core -- --ignored` can run the WHPX test'
 } else {
     Write-Host '  HypervisorPlatform DISABLED -- WhpxBackend::new() cannot succeed here.'
     Write-Host '  Everything above compiled the backend; nothing above ran it.'

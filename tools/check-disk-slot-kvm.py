@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sandboxes with a disk restored from a template, on real KVM.
 
-Runs two owned hv2-sandboxd daemons from one binary, alike except that one has
+Runs two owned ih2-sandboxd daemons from one binary, alike except that one has
 `--disk-slot` (and a warm pool). With the slot, a template's guest boots with a
 placeholder disk, so a sandbox that asks for a disk is restored like any other
 and given the real one, where without it such a sandbox cold-boots.
@@ -51,7 +51,7 @@ class Node:
         self.label = label
         self.api = port()
         self.base = f"http://127.0.0.1:{self.api}"
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
         self.log = (args.output / f"{label}.log").open("wb")
         self.process = subprocess.Popen(
             [str(args.daemon), "--port", str(self.api), "--proxy-port", str(port()), "--memory-mb", "512",
@@ -154,7 +154,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "host_load_1m_at_start": os.getloadavg()[0], "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-disk-slot-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-disk-slot-check-", dir="/var/tmp"))
     slot = Node(args, work, "with-slot", ["--disk-slot", "--warm-pool", "2"])
     plain = Node(args, work, "without-slot", [])
     sha = "sha256sum {} | cut -d' ' -f1"

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compose `healthcheck:` and `depends_on: condition: service_healthy`, on KVM.
 
-Runs an owned Redis, one hv2-sandboxd node with `--network` and a guest kit (it
-pulls `alpine:3.20` itself; no Docker anywhere), the hv2-control-plane over
-verified TLS and node mTLS, and hv2-native-gateway. Then the shipped
-`hm sandbox vm compose` is driven with these files:
+Runs an owned Redis, one ih2-sandboxd node with `--network` and a guest kit (it
+pulls `alpine:3.20` itself; no Docker anywhere), the ih2-control-plane over
+verified TLS and node mTLS, and ih2-native-gateway. Then the shipped
+`ih sandbox vm compose` is driven with these files:
 
 1. `db` becomes ready ~20 s after it starts (`test -f /tmp/ready`); `app` waits
    for it with `condition: service_healthy`. `up` returns only after that
@@ -15,7 +15,7 @@ verified TLS and node mTLS, and hv2-native-gateway. Then the shipped
    saying the service is unhealthy, and no sandbox is left behind.
 4. `service_healthy` on a service with no `healthcheck` is refused before
    anything is created.
-5. No API key or cluster token is in anything `hm` printed.
+5. No API key or cluster token is in anything `ih` printed.
 
 `restart:` is not supported and is not exercised.
 
@@ -99,7 +99,7 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["daemon", "control", "gateway", "hm", "kernel", "initrd", "kit", "output"]:
+    for name in ["daemon", "control", "gateway", "ih", "kernel", "initrd", "kit", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     require(os.geteuid() == 0 and Path("/dev/kvm").exists(), "root and KVM required")
@@ -107,13 +107,13 @@ def main():
     report = {"success": False, "cases": [],
               "purpose": "functional verification of compose health checks; the timings are bounds, not measurements",
               "input_sha256": {k: digest(getattr(args, k)) for k in
-                               ["daemon", "control", "gateway", "hm", "kernel", "initrd"]}}
+                               ["daemon", "control", "gateway", "ih", "kernel", "initrd"]}}
     report["input_sha256"]["driver"] = digest(__file__)
     keys = {name: uuid.uuid4().hex for name in ["red", "blue", "admin", "token"]}
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "info"}
     processes, handles = [], []
     state = {}
-    printed = []  # everything hm printed
+    printed = []  # everything ih printed
 
     def api(method, path, key="red", status=(200, 201), body=None):
         conn = http.client.HTTPSConnection("127.0.0.1", state["api_port"], context=state["context"], timeout=120)
@@ -128,11 +128,11 @@ def main():
         finally:
             conn.close()
 
-    def hm(key, *argv, timeout=1500):
-        full = [str(args.hm), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
+    def ih(key, *argv, timeout=1500):
+        full = [str(args.ih), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
                 "--api-ca-cert", str(state["work"] / "ca.pem"), "--request-timeout", "300", *argv]
         done = subprocess.run(full, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env={"PATH": env["PATH"], "HOME": str(args.output), "HV2_API_KEY": keys[key]})
+                              env={"PATH": env["PATH"], "HOME": str(args.output), "IH2_API_KEY": keys[key]})
         printed.extend([done.stdout, done.stderr])
         return done
 
@@ -157,7 +157,7 @@ def main():
                     raise
                 time.sleep(0.2)
 
-    work = Path(tempfile.mkdtemp(prefix="hm-compose-health-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-compose-health-", dir="/var/tmp"))
     state["work"] = work
     try:
         def openssl(argv):
@@ -166,7 +166,7 @@ def main():
         openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=owned-network-ca",
                  "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
                  "-keyout", str(work / "ca.key"), "-out", str(work / "ca.pem")])
-        for name, usage, san in [("node", "serverAuth,clientAuth", "DNS:tcp-node.test,DNS:hv2-node,IP:127.0.0.1"),
+        for name, usage, san in [("node", "serverAuth,clientAuth", "DNS:tcp-node.test,DNS:ih2-node,IP:127.0.0.1"),
                                  ("control", "clientAuth", "DNS:tcp-control.test"),
                                  ("api", "serverAuth", "IP:127.0.0.1,DNS:localhost")]:
             openssl(["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
@@ -220,8 +220,8 @@ def main():
                        "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                        "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "node.pem"),
                        "--mtls-key", str(work / "node.key")],
-              {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd),
-               "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd),
+               "IH2_CLUSTER_TOKEN": keys["token"]})
         start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                           "--proxy-port", str(proxy_port), "--api-keys-file", str(work / "keys.json"),
                           "--native-port-range", f"{first}-{first + 3}",
@@ -229,12 +229,12 @@ def main():
                           "--tls-cert", str(work / "api.pem"), "--tls-key", str(work / "api.key"),
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test"],
-              {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
         start("gateway", [str(args.gateway), "--bind-ip", "127.0.0.1", "--namespace", namespace,
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test",
                           "--poll-ms", "100"],
-              {**env, "HV2_STORE_URL": store, "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_STORE_URL": store, "IH2_CLUSTER_TOKEN": keys["token"]})
 
         def prepared():
             require(all(child.poll() is None for child in processes), "an owned service exited")
@@ -258,7 +258,7 @@ def main():
 
         def waits_for_health():
             began = time.monotonic()
-            done = hm("red", "compose", "-f", str(healthy), "-p", "wait", "up")
+            done = ih("red", "compose", "-f", str(healthy), "-p", "wait", "up")
             took = time.monotonic() - began
             require(done.returncode == 0, (done.returncode, done.stdout[-400:], done.stderr[-800:]))
             services = {s["service"]: s["sandboxID"] for s in json.loads(done.stdout)["services"]}
@@ -270,7 +270,7 @@ def main():
         case("up waits until the dependency's health check passes before starting the dependent", waits_for_health)
 
         def down(project, file):
-            done = hm("red", "compose", "-f", str(file), "-p", project, "down")
+            done = ih("red", "compose", "-f", str(file), "-p", project, "down")
             require(done.returncode == 0, (done.returncode, done.stderr[-600:]))
             _, rows = api("GET", "/sandboxes", key="admin")
             require(rows == [], rows)
@@ -281,7 +281,7 @@ def main():
 
         def plain_does_not_wait():
             began = time.monotonic()
-            done = hm("red", "compose", "-f", str(plain), "-p", "plain", "up")
+            done = ih("red", "compose", "-f", str(plain), "-p", "plain", "up")
             took = time.monotonic() - began
             require(done.returncode == 0, (done.returncode, done.stderr[-800:]))
             require(took < 15, f"plain depends_on took {took:.1f}s")
@@ -292,7 +292,7 @@ def main():
         broken = write("broken.yaml", compose_text(1, "{db: {condition: service_healthy}}", '["CMD-SHELL", "false"]').replace("retries: 30", "retries: 2"))
 
         def unhealthy_fails():
-            done = hm("red", "compose", "-f", str(broken), "-p", "bad", "up")
+            done = ih("red", "compose", "-f", str(broken), "-p", "bad", "up")
             require(done.returncode != 0, done.stdout[-300:])
             require("unhealthy" in done.stderr, done.stderr[-600:])
             _, rows = api("GET", "/sandboxes", key="admin")
@@ -303,7 +303,7 @@ def main():
         nocheck = write("nocheck.yaml", NOCHECK)
 
         def refused():
-            done = hm("red", "compose", "-f", str(nocheck), "-p", "none", "up")
+            done = ih("red", "compose", "-f", str(nocheck), "-p", "none", "up")
             require(done.returncode != 0 and "no healthcheck" in done.stderr, (done.returncode, done.stderr[-400:]))
             _, rows = api("GET", "/sandboxes", key="admin")
             require(rows == [], rows)
@@ -312,9 +312,9 @@ def main():
         def no_secrets():
             text = "\n".join(printed)
             for name, value in keys.items():
-                require(value not in text, f"hm printed the {name} credential")
-            return {"hm_output_bytes": len(text)}
-        case("no API key or cluster token is in anything hm printed", no_secrets)
+                require(value not in text, f"ih printed the {name} credential")
+            return {"ih_output_bytes": len(text)}
+        case("no API key or cluster token is in anything ih printed", no_secrets)
 
         report["success"] = all(row["success"] for row in report["cases"])
     except BaseException as error:

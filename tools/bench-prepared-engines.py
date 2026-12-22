@@ -33,11 +33,11 @@ def fapi(path,method,route,value=None):
 
 
 def prepare_command(seed):
-    return f"HM_PREPARED_MARKER={seed} /bin/sh -c 'while :; do sleep 1; done' >/dev/null 2>&1 & printf '%s' \"$!\" >/tmp/hm-warm-pid; printf '%s' {seed} >/tmp/hm-warm-marker; printf prepared"
+    return f"IH_PREPARED_MARKER={seed} /bin/sh -c 'while :; do sleep 1; done' >/dev/null 2>&1 & printf '%s' \"$!\" >/tmp/ih-warm-pid; printf '%s' {seed} >/tmp/ih-warm-marker; printf prepared"
 
 
 def verify_command(seed,marker):
-    return f"test \"$(cat /tmp/hm-warm-marker)\" = {seed} && p=$(cat /tmp/hm-warm-pid) && kill -0 \"$p\" && tr '\\000' '\\n' </proc/\"$p\"/environ | grep -Fx 'HM_PREPARED_MARKER={seed}' >/dev/null && test ! -e /tmp/hm-warm-child && printf '%s' {marker} >/tmp/hm-warm-child && printf '%s' {marker}"
+    return f"test \"$(cat /tmp/ih-warm-marker)\" = {seed} && p=$(cat /tmp/ih-warm-pid) && kill -0 \"$p\" && tr '\\000' '\\n' </proc/\"$p\"/environ | grep -Fx 'IH_PREPARED_MARKER={seed}' >/dev/null && test ! -e /tmp/ih-warm-child && printf '%s' {marker} >/tmp/ih-warm-child && printf '%s' {marker}"
 
 
 def valid_exec(value,expected,firecracker=False):
@@ -70,7 +70,7 @@ def batch(args,engine,pair,url,node,seed,snapshot,directory):
         report['empty_mapping_observations']=[args.mapping_diagnostics.observe(node.pid)]
     def attempt(index):
         row={'index':index,'success':False,'cleanup_success':False};sandbox=None;process=None
-        marker='hm-prepared-'+uuid.uuid4().hex
+        marker='ih-prepared-'+uuid.uuid4().hex
         child=directory/f'child-{pair}-{index}';child.mkdir()
         barrier.wait();started=time.perf_counter();row['started_monotonic']=started
         try:
@@ -179,22 +179,22 @@ def main():
     hashes={name:engines.digest(path) for name,path in paths.items()}
     affinity=sorted(os.sched_getaffinity(0))[:8];os.sched_setaffinity(0,affinity);os.umask(0o077)
     report={'success':False,'purpose':'prepared snapshot startup, no managed endpoint or universal performance claim','artifact_sha256':hashes,'driver_cpu_affinity':affinity,'cpu_count':1,'memory_mb':1024,'concurrency':args.concurrency,'pairs':args.pairs,'guest_readiness_timeout_s':15,'preparation':{},'runs':[],'cleanup_errors':[],
-        'limitations':['Shared WSL nested KVM and uncontrolled host background load','Persistent HyperMachine HTTP daemon versus fresh Firecracker process/Unix API','Prepared resident/cache-warm sources; no dropped-cache or storage durability comparison','PSS excludes kernel memory and unmapped page cache; not fleet density','Failed attempts retained; conditional latency and memory summaries','Engine-generated device kernel arguments differ']}
+        'limitations':['Shared WSL nested KVM and uncontrolled host background load','Persistent IronHypervisor HTTP daemon versus fresh Firecracker process/Unix API','Prepared resident/cache-warm sources; no dropped-cache or storage durability comparison','PSS excludes kernel memory and unmapped page cache; not fleet density','Failed attempts retained; conditional latency and memory summaries','Engine-generated device kernel arguments differ']}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     report['diagnostic_only']=bool(args.mapping_diagnostics or args.readiness_diagnostics)
-    log_filter='warn,hv2_agent::agent_vm=debug' if args.readiness_diagnostics else 'warn'
-    if args.creation_diagnostics:log_filter+=',hv2_sandboxd=debug'
+    log_filter='warn,ih2_agent::agent_vm=debug' if args.readiness_diagnostics else 'warn'
+    if args.creation_diagnostics:log_filter+=',ih2_sandboxd=debug'
     if args.readiness_diagnostics:report['readiness_diagnostics']={'rust_log':log_filter,'max_log_bytes':16*1024*1024,'logging_may_affect_timing':True}
     if args.creation_diagnostics:report['readiness_diagnostics']['creation_stages']=True
     report['guest_restore_contract']={'clock_rng_resynchronised':True,'entropy_bytes':64,'hypermachine':'acknowledged by successful create, source-bound after_restore','firecracker':'Restored RPC acknowledgement before exec; replaces readiness ping'}
     report['latency_phase_measurement']='client_monotonic_no_added_rpc'
     report['resource_validation_phase']='after_all_timed_attempts'
     def save():args.output.write_text(json.dumps(report,indent=2)+'\n')
-    with tempfile.TemporaryDirectory(prefix='hm-prepared-',dir='/var/tmp') as scratch:
+    with tempfile.TemporaryDirectory(prefix='ih-prepared-',dir='/var/tmp') as scratch:
         scratch=Path(scratch);node=None;parent=None;log=None;seed=uuid.uuid4().hex;url=None
         try:
-            hm=scratch/'hm';hm.mkdir();api_port=engines.free_port();proxy=engines.free_port();url=f'http://127.0.0.1:{api_port}'
-            log=(hm/'console.log').open('wb');node=subprocess.Popen([str(args.hypermachine),'--port',str(api_port),'--proxy-port',str(proxy),'--memory-mb','1024','--cpu-cores','1','--capacity','128','--volume-dir',str(hm/'volumes'),'--snapshot-store',str(hm/'snapshots')],env={'PATH':'/usr/local/bin:/usr/bin:/bin','HV2_KERNEL':str(args.kernel),'HV2_INITRD':str(args.initrd),'RUST_LOG':log_filter},stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+            ih=scratch/'ih';ih.mkdir();api_port=engines.free_port();proxy=engines.free_port();url=f'http://127.0.0.1:{api_port}'
+            log=(ih/'console.log').open('wb');node=subprocess.Popen([str(args.ironhypervisor),'--port',str(api_port),'--proxy-port',str(proxy),'--memory-mb','1024','--cpu-cores','1','--capacity','128','--volume-dir',str(ih/'volumes'),'--snapshot-store',str(ih/'snapshots')],env={'PATH':'/usr/local/bin:/usr/bin:/bin','IH2_KERNEL':str(args.kernel),'IH2_INITRD':str(args.initrd),'RUST_LOG':log_filter},stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
             deadline=time.perf_counter()+30
             while True:
                 require(node.poll() is None,'node exited during startup')
@@ -203,20 +203,20 @@ def main():
                     require(time.perf_counter()<deadline,'node startup timed out');time.sleep(.01)
             base=next((t for t in templates if 'base' in t.get('aliases',[])),None)
             require(base is not None and base['snapshot'] is True and base['cpuCount']==1 and base['memoryMB']==1024,'base template not prepared at matching resources')
-            report['preparation_phase']='hypermachine-create-parent';save()
+            report['preparation_phase']='ironhypervisor-create-parent';save()
             started=time.perf_counter();created=engines.request(url,'POST','/v2/sandboxes',{'templateID':'base','timeout':600,'allowInternetAccess':False});id=created['sandboxID']
-            report['preparation_phase']='hypermachine-populate-parent';save()
+            report['preparation_phase']='ironhypervisor-populate-parent';save()
             result=engines.request(url,'POST',f'/sandboxes/{id}/exec',{'cmd':prepare_command(seed),'timeout_secs':10});valid_exec(result,'prepared')
-            report['preparation_phase']='hypermachine-capture-named-snapshot';save()
+            report['preparation_phase']='ironhypervisor-capture-named-snapshot';save()
             capture_started=time.perf_counter()
             engines.request(url,'POST',f'/sandboxes/{id}/snapshots',{'name':'warm-benchmark'})
             named_capture_ms=(time.perf_counter()-capture_started)*1000
-            report['preparation_phase']='hypermachine-delete-parent';save()
+            report['preparation_phase']='ironhypervisor-delete-parent';save()
             engines.request(url,'DELETE',f'/sandboxes/{id}')
-            report['preparation_phase']='hypermachine-verify-named-snapshot';save()
+            report['preparation_phase']='ironhypervisor-verify-named-snapshot';save()
             offerings=engines.request(url,'GET','/snapshots?name=warm-benchmark');offering=next((t for t in offerings if t.get('snapshotID')=='warm-benchmark:default'),None)
             require(offering is not None and offering.get('sandboxID')==id,'named snapshot not listed for prepared parent')
-            report['preparation']['hypermachine']={'duration_ms':(time.perf_counter()-started)*1000,'named_capture_ms':named_capture_ms,'offering':offering,'base_template':base,'source_files':file_catalog(hm/'snapshots')}
+            report['preparation']['hypermachine']={'duration_ms':(time.perf_counter()-started)*1000,'named_capture_ms':named_capture_ms,'offering':offering,'base_template':base,'source_files':file_catalog(ih/'snapshots')}
             report['preparation_phase']='firecracker-prepare-parent';save()
             snapshot=scratch/'fc';snapshot.mkdir();api=snapshot/'api.sock';vsock=snapshot/'vsock.sock';plog=(snapshot/'console.log').open('wb');started=time.perf_counter()
             parent=subprocess.Popen([str(args.firecracker),'--api-sock',str(api)],stdin=subprocess.DEVNULL,stdout=plog,stderr=subprocess.STDOUT)
@@ -230,7 +230,7 @@ def main():
             for pair in range(args.pairs):
                 for engine in (('hypermachine','firecracker') if pair%2==0 else ('firecracker','hypermachine')):
                     directory=scratch/f'{engine}-{pair}';directory.mkdir();row=batch(args,engine,pair,url,node,seed,snapshot,directory);report['runs'].append(row);save();print(json.dumps({'pair':pair,'engine':engine,'success':row['success']}),flush=True)
-            report['preparation']['hypermachine']['source_unchanged']=file_catalog(hm/'snapshots')==report['preparation']['hypermachine']['source_files']
+            report['preparation']['hypermachine']['source_unchanged']=file_catalog(ih/'snapshots')==report['preparation']['hypermachine']['source_files']
             report['preparation']['firecracker']['source_unchanged']=engines.digest(snapshot/'vm.state')==report['preparation']['firecracker']['state_sha256'] and engines.digest(snapshot/'memory.raw')==report['preparation']['firecracker']['memory_sha256']
         except Exception as error:report['setup_error']=str(error)
         finally:
@@ -248,9 +248,9 @@ def main():
                     require(report['remaining_sandboxes']==0,'node retained guests after final cleanup')
                 except Exception as error:report['cleanup_errors'].append(str(error))
                 report['owned_node_stopped']=engines.stop(node);report['owned_node_exit_code']=node.returncode
-            if log:log.close();report['node_log_tail']=(scratch/'hm/console.log').read_bytes()[-8000:].decode(errors='replace')
+            if log:log.close();report['node_log_tail']=(scratch/'ih/console.log').read_bytes()[-8000:].decode(errors='replace')
             if log and args.readiness_diagnostics:
-                with (scratch/'hm/console.log').open('rb') as captured:raw=captured.read(16*1024*1024+1)
+                with (scratch/'ih/console.log').open('rb') as captured:raw=captured.read(16*1024*1024+1)
                 report['readiness_diagnostics'].update(log_bytes=len(raw),log_truncated=len(raw)>16*1024*1024,node_log=raw[:16*1024*1024].decode(errors='replace'))
                 if len(raw)>16*1024*1024:report['cleanup_errors'].append('readiness diagnostic log exceeded retention bound')
             report['artifacts_unchanged']=all(engines.digest(path)==hashes[name] for name,path in paths.items())

@@ -50,7 +50,7 @@ def main():
     api_key,cluster_token,mcp_token,observer = [secrets.token_urlsafe(32) for _ in range(4)]
     observer_token=secrets.token_urlsafe(32)
     environment = {'PATH':'/usr/local/bin:/usr/bin:/bin','RUST_LOG':'warn'}
-    with tempfile.TemporaryDirectory(prefix='hm-mcp-http-kvm-',dir='/var/tmp') as scratch:
+    with tempfile.TemporaryDirectory(prefix='ih-mcp-http-kvm-',dir='/var/tmp') as scratch:
         root=Path(scratch)
         def run(command): subprocess.run(command,check=True,capture_output=True,timeout=20)
         def start(name,command,env):
@@ -59,7 +59,7 @@ def main():
             processes.append((name,process));return process
         def alive(): require(all(process.poll() is None for _,process in processes),'owned service exited')
         try:
-            run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=HM owned MCP CA',
+            run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=IH owned MCP CA',
                  '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign','-keyout',str(root/'ca.key'),'-out',str(root/'ca.pem')])
             for name,usage,san in [('node','serverAuth','DNS:mcp-node.test,IP:127.0.0.1'),('control','clientAuth','DNS:mcp-control.test'),('api','serverAuth','IP:127.0.0.1,DNS:localhost')]:
                 run(['openssl','req','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',str(root/(name+'.key')),'-out',str(root/(name+'.csr'))])
@@ -85,10 +85,10 @@ def main():
             start('node',[str(paths['daemon']),'--port',str(node_port),'--proxy-port',str(node_proxy),'--memory-mb','1024','--cpu-cores','1','--capacity','4',
                   '--volume-dir',str(root/'volumes'),'--snapshot-store',str(root/'snapshots'),'--cluster-store',store,'--cluster-namespace',namespace,'--node-id','mcp-node',
                   '--advertise-api',f'https://127.0.0.1:{node_port}','--advertise-proxy',f'127.0.0.1:{node_proxy}','--mtls-ca',str(root/'ca.pem'),'--mtls-cert',str(root/'node.pem'),'--mtls-key',str(root/'node.key')],
-                  dict(environment,HV2_KERNEL=str(paths['kernel']),HV2_INITRD=str(paths['initrd']),HV2_CLUSTER_TOKEN=cluster_token))
+                  dict(environment,IH2_KERNEL=str(paths['kernel']),IH2_INITRD=str(paths['initrd']),IH2_CLUSTER_TOKEN=cluster_token))
             start('control',[str(paths['control-plane']),'--store',store,'--namespace',namespace,'--port',str(api_port),'--proxy-port',str(api_proxy),'--api-keys-file',str(policies),
                   '--api-tls-cert',str(root/'api.pem'),'--api-tls-key',str(root/'api.key'),'--mtls-ca',str(root/'ca.pem'),'--mtls-cert',str(root/'control.pem'),'--mtls-key',str(root/'control.key'),'--mtls-node-name','mcp-node.test'],
-                  dict(environment,HV2_API_KEY=api_key,HV2_CLUSTER_TOKEN=cluster_token))
+                  dict(environment,IH2_API_KEY=api_key,IH2_CLUSTER_TOKEN=cluster_token))
             def api(method,path,key=api_key,body=None):
                 request=urllib.request.Request(api_url+path,method=method,headers={'x-api-key':key,'content-type':'application/json'},data=None if body is None else json.dumps(body).encode())
                 with urllib.request.urlopen(request,context=context,timeout=20) as response:return json.loads(response.read())
@@ -100,7 +100,7 @@ def main():
                 except OSError:pass
                 require(time.monotonic()<deadline,'prepared template readiness timeout');time.sleep(.05)
             start('mcp',[str(paths['cli']),'sandbox','vm','--endpoint',api_url,'--api-ca-cert',str(root/'ca.pem'),'mcp-http','--listen',f'127.0.0.1:{mcp_port}','--allow-origin','https://agent.example.test']+(['--envd-endpoint',f'https://127.0.0.1:{tls_port}','--envd-domain','sandbox.local','--envd-ca-cert',str(root/'ca.pem')] if args.files else []),
-                  dict(environment,HV2_API_KEY=api_key,HM_MCP_TOKEN=mcp_token))
+                  dict(environment,IH2_API_KEY=api_key,IH_MCP_TOKEN=mcp_token))
             deadline=time.monotonic()+10
             while True:
                 alive()
@@ -109,7 +109,7 @@ def main():
                 except OSError:
                     require(time.monotonic()<deadline,'MCP listener readiness timeout');time.sleep(.05)
             if args.observer:
-                start('mcp-observer',[str(paths['cli']),'sandbox','vm','--endpoint',api_url,'--api-ca-cert',str(root/'ca.pem'),'mcp-http','--listen',f'127.0.0.1:{observer_port}']+(['--envd-endpoint',f'https://127.0.0.1:{tls_port}','--envd-domain','sandbox.local','--envd-ca-cert',str(root/'ca.pem')] if args.files else []),dict(environment,HV2_API_KEY=observer,HM_MCP_TOKEN=observer_token))
+                start('mcp-observer',[str(paths['cli']),'sandbox','vm','--endpoint',api_url,'--api-ca-cert',str(root/'ca.pem'),'mcp-http','--listen',f'127.0.0.1:{observer_port}']+(['--envd-endpoint',f'https://127.0.0.1:{tls_port}','--envd-domain','sandbox.local','--envd-ca-cert',str(root/'ca.pem')] if args.files else []),dict(environment,IH2_API_KEY=observer,IH_MCP_TOKEN=observer_token))
                 deadline=time.monotonic()+10
                 while True:
                     alive()
@@ -148,7 +148,7 @@ def main():
             require(probe({'Origin':'https://untrusted.example.test'})==403,'HTTPS unauthenticated invalid Origin not forbidden');report['checks'].append('https_invalid_origin_forbidden_before_authentication')
             require(probe({'Authorization':'Bearer '+mcp_token,'Origin':'https://untrusted.example.test'})==403,'HTTPS invalid origin accepted');report['checks'].append('https_origin_refused')
             result=subprocess.run([sys.executable,str(paths['client']),'--binary',str(paths['cli']),'--api-url',api_url,'--environment','owned WSL KVM; verified MCP/API TLS and node mTLS','--http-url',url,'--http-ca',str(root/'ca.pem'),'--api-ca',str(root/'ca.pem')]+(['--check-cancellation'] if args.check_cancellation else [])+(['--envd-proxy',f'https://127.0.0.1:{tls_port}'] if args.files else []),
-                    env=dict(environment,HV2_API_KEY=api_key,HM_MCP_TOKEN=mcp_token),capture_output=True,timeout=180)
+                    env=dict(environment,IH2_API_KEY=api_key,IH_MCP_TOKEN=mcp_token),capture_output=True,timeout=180)
             stdout=result.stdout.decode(errors='replace');stderr=result.stderr.decode(errors='replace')
             for secret in [api_key,cluster_token,mcp_token,observer,observer_token]:stdout=stdout.replace(secret,'[redacted]');stderr=stderr.replace(secret,'[redacted]')
             (args.output/'client-stdout.log').write_text(stdout);(args.output/'client-stderr.log').write_text(stderr)
@@ -167,7 +167,7 @@ def main():
                     require(api('POST',f'/sandboxes/{target}/exec',body={'cmd':f'printf {marker} > /tmp/observer-marker','timeout_secs':5})['exit_code']==0,'observer fixture marker setup failed')
                     try:api('POST',f'/sandboxes/{target}/exec',key=observer,body={'cmd':'true','timeout_secs':5});raise ValueError('direct observer role accepted exec')
                     except urllib.error.HTTPError as error:require(error.code==403,'direct observer denial differs')
-                    tested=subprocess.run([sys.executable,str(paths['observer-client']),'--url',f'https://127.0.0.1:{tls_port}/observer-mcp','--ca',str(root/'ca.pem'),'--target',target]+(['--files'] if args.files else []),env=dict(environment,HM_MCP_TOKEN=observer_token),capture_output=True,timeout=60)
+                    tested=subprocess.run([sys.executable,str(paths['observer-client']),'--url',f'https://127.0.0.1:{tls_port}/observer-mcp','--ca',str(root/'ca.pem'),'--target',target]+(['--files'] if args.files else []),env=dict(environment,IH_MCP_TOKEN=observer_token),capture_output=True,timeout=60)
                     require(tested.returncode==0,'observer client failed: '+tested.stderr.decode(errors='replace')[-1500:])
                     observer_report=json.loads(tested.stdout);require(observer_report['success'],'observer role verification failed')
                     require(api('POST',f'/sandboxes/{target}/exec',body={'cmd':'cat /tmp/observer-marker','timeout_secs':5})['stdout']==marker,'observer changed guest marker')

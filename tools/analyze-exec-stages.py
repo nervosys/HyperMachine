@@ -61,9 +61,9 @@ def analyze(report, directory):
         raw = outer['prepared_report']
         diagnostic = raw['readiness_diagnostics']
         agent, auxiliary = traces(diagnostic['node_log'], AGENT_MESSAGE, AGENT,
-                                  'hv2_agent::agent_vm', ['blocking_queue', 'connect', 'command_rpc'])
+                                  'ih2_agent::agent_vm', ['blocking_queue', 'connect', 'command_rpc'])
         handler, _ = traces(diagnostic['node_log'], HANDLER_MESSAGE, HANDLER,
-                            'hv2_sandboxd', ['handler', 'guest_exec'])
+                            'ih2_sandboxd', ['handler', 'guest_exec'])
         matched, seen = [], set()
         for batch in raw['runs']:
             if batch['engine'] != 'hypermachine':

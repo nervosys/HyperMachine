@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end egress check: real KVM guests, created through the E2B API,
-# trying to leave through hv2-sandboxd's gateway.
+# trying to leave through ih2-sandboxd's gateway.
 #
-#   HV2_KERNEL=bzImage HV2_INITRD=guest-net.cpio.gz tools/e2e-egress.sh path/to/hv2-sandboxd
+#   IH2_KERNEL=bzImage IH2_INITRD=guest-net.cpio.gz tools/e2e-egress.sh path/to/ih2-sandboxd
 #
 # The initramfs needs curl (tools/guest-image/build.sh builds one). Needs
 # /dev/kvm, python3, curl and jq on the host, and the internet for the one
@@ -19,9 +19,9 @@
 #
 # Uses ports 13980/13981, not the daemon's defaults, so it can run beside one.
 set -u
-bin=${1:?usage: $0 path/to/hv2-sandboxd}
-: "${HV2_KERNEL:?set HV2_KERNEL}" "${HV2_INITRD:?set HV2_INITRD}"
-export HV2_KERNEL HV2_INITRD
+bin=${1:?usage: $0 path/to/ih2-sandboxd}
+: "${IH2_KERNEL:?set IH2_KERNEL}" "${IH2_INITRD:?set IH2_INITRD}"
+export IH2_KERNEL IH2_INITRD
 
 api=http://127.0.0.1:13980
 work=$(mktemp -d)

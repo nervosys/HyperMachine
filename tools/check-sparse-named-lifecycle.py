@@ -26,7 +26,7 @@ def main():
     args.output.parent.mkdir(parents=True,exist_ok=True)
     for variant in ('baseline','candidate'):
         row={'variant':variant,'checks':[],'cleanup_errors':[]};node=None;log=None
-        with tempfile.TemporaryDirectory(prefix='hm-named-lifecycle-',dir='/var/tmp') as scratch:
+        with tempfile.TemporaryDirectory(prefix='ih-named-lifecycle-',dir='/var/tmp') as scratch:
             root=Path(scratch);url='http://127.0.0.1:'+str(engines.free_port())
             def request(method,path,value=None): return engines.request(url,method,path,value)
             try:
@@ -34,8 +34,8 @@ def main():
                 node=subprocess.Popen([str(paths[variant]),'--port',url.rsplit(':',1)[1],
                     '--proxy-port',str(engines.free_port()),'--memory-mb','1024','--cpu-cores','1','--capacity','4',
                     '--snapshot-store',str(root/'store'),'--volume-dir',str(root/'volumes')],
-                    env={'PATH':'/usr/local/bin:/usr/bin:/bin','HV2_KERNEL':str(paths['kernel']),
-                         'HV2_INITRD':str(paths['initrd']),'RUST_LOG':'warn'},
+                    env={'PATH':'/usr/local/bin:/usr/bin:/bin','IH2_KERNEL':str(paths['kernel']),
+                         'IH2_INITRD':str(paths['initrd']),'RUST_LOG':'warn'},
                     stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
                 deadline=time.monotonic()+30
                 while True:
@@ -44,7 +44,7 @@ def main():
                     except OSError:
                         if time.monotonic()>=deadline: raise
                         time.sleep(.02)
-                seed=uuid.uuid4().hex;marker='hm-lifecycle-'+uuid.uuid4().hex
+                seed=uuid.uuid4().hex;marker='ih-lifecycle-'+uuid.uuid4().hex
                 parent=request('POST','/v2/sandboxes',{'templateID':'base','timeout':300,'allowInternetAccess':False})['sandboxID']
                 warm.valid_exec(request('POST',f'/sandboxes/{parent}/exec',{'cmd':warm.prepare_command(seed),'timeout_secs':10}),'prepared')
                 request('POST',f'/sandboxes/{parent}/snapshots',{'name':'lifecycle-source'})
@@ -53,7 +53,7 @@ def main():
                 warm.valid_exec(request('POST',f'/sandboxes/{child}/exec',{'cmd':warm.verify_command(seed,marker),'timeout_secs':10}),marker)
                 row['checks'].append('prepared-child-state')
                 request('DELETE','/templates/lifecycle-source')
-                command=f'test "$(cat /tmp/hm-warm-marker)" = {seed} && test "$(cat /tmp/hm-warm-child)" = {marker} && p=$(cat /tmp/hm-warm-pid) && kill -0 "$p" && printf %s {marker}'
+                command=f'test "$(cat /tmp/ih-warm-marker)" = {seed} && test "$(cat /tmp/ih-warm-child)" = {marker} && p=$(cat /tmp/ih-warm-pid) && kill -0 "$p" && printf %s {marker}'
                 warm.valid_exec(request('POST',f'/sandboxes/{child}/exec',{'cmd':command,'timeout_secs':10}),marker)
                 row['checks'].append('child-runs-after-source-deletion')
                 request('POST',f'/sandboxes/{child}/pause',{})

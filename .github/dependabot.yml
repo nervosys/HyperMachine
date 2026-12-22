@@ -11,7 +11,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 10
     reviewers:
-      - "nervosys/hypermachine-team"
+      - "nervosys/ironhypervisor-team"
     labels:
       - "dependencies"
       - "rust"
@@ -47,7 +47,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     reviewers:
-      - "nervosys/hypermachine-team"
+      - "nervosys/ironhypervisor-team"
     labels:
       - "dependencies"
       - "ci"

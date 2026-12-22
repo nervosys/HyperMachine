@@ -32,7 +32,7 @@ def main():
               "coordinator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "roles_requested": args.roles, "checks": []}
     process = None
-    with tempfile.TemporaryDirectory(prefix="hm-key-reload-") as raw:
+    with tempfile.TemporaryDirectory(prefix="ih-key-reload-") as raw:
         root = Path(raw)
         policies = root / "policies.json"
         log_path = root / "service.log"
@@ -75,7 +75,7 @@ def main():
                 time.sleep(.02)
         with log_path.open("wb") as log:
             try:
-                environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "HV2_API_KEY": admin}
+                environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "IH2_API_KEY": admin}
                 process = subprocess.Popen([str(args.control_plane), "--store", "memory:",
                     "--port", str(api), "--proxy-port", str(proxy), "--api-keys-file", str(policies)],
                     env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log)

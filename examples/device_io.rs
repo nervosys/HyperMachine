@@ -7,12 +7,12 @@
 //! - Running guest code with automatic I/O handling
 //! - Multiple devices with different ports
 
-use hv2_core::backends::whpx::{WhpxBackend, WhpxVm};
-use hv2_core::hypervisor::HypervisorBackend;
+use ih2_core::backends::whpx::{WhpxBackend, WhpxVm};
+use ih2_core::hypervisor::HypervisorBackend;
 use std::sync::{Arc, RwLock};
 
 #[tokio::main]
-async fn main() -> hv2_core::Result<()> {
+async fn main() -> ih2_core::Result<()> {
     // Initialize tracing
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)

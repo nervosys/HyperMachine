@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two teams on one real KVM cluster: what each can reach, and what it cannot.
 
-Runs an owned Redis, one hv2-sandboxd node and the hv2-control-plane over
+Runs an owned Redis, one ih2-sandboxd node and the ih2-control-plane over
 verified TLS and node mTLS, with an API key policy of two red keys (different
 principals), one blue key and the legacy administrator. Then, through the
 control plane's API only:
@@ -103,7 +103,7 @@ def main():
     def ids(rows, field="sandboxID"):
         return sorted(row[field] for row in rows)
 
-    with tempfile.TemporaryDirectory(prefix="hm-teams-kvm-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-teams-kvm-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -167,14 +167,14 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"

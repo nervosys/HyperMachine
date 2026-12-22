@@ -111,7 +111,7 @@ def main():
     process = None
     server = None
     thread = None
-    with tempfile.TemporaryDirectory(prefix='hm-secret-kvm-') as directory:
+    with tempfile.TemporaryDirectory(prefix='ih-secret-kvm-') as directory:
         root = Path(directory)
         policy = root / 'policy.json'
         policy.write_text('{"version":1,"sandboxes":[]}'); policy.chmod(0o600)
@@ -167,7 +167,7 @@ def main():
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def api(method, path, body=None):
             request = urllib.request.Request(endpoint + path, method=method,
-                headers={'X-Hv2-Cluster-Token': cluster_token, 'Content-Type': 'application/json'},
+                headers={'X-Ih2-Cluster-Token': cluster_token, 'Content-Type': 'application/json'},
                 data=None if body is None else json.dumps(body).encode())
             with opener.open(request, timeout=60) as response:
                 data = response.read()
@@ -196,8 +196,8 @@ def main():
                 binary = b'\x00prefix:\xff' + token.encode() + b':suffix\x00\xfe'
                 encoded = base64.b64encode(binary).decode()
                 execute(sandbox, "printf '%s' " + shlex.quote(encoded) +
-                        ' | /bin/busybox base64 -d > /tmp/hm-secret-binary-body')
-                payload = '@/tmp/hm-secret-binary-body'
+                        ' | /bin/busybox base64 -d > /tmp/ih-secret-binary-body')
+                payload = '@/tmp/ih-secret-binary-body'
             else:
                 raise ValueError('unknown owned fixture body format')
             command = shlex.join(['curl', '--silent', '--show-error', '--fail', '--max-time', '12',
@@ -221,7 +221,7 @@ def main():
             elif body_format == 'binary':
                 require(row['body'] == b'\x00prefix:\xff' + expected.encode() + b':suffix\x00\xfe',
                         'binary substitution changed surrounding bytes')
-                execute(sandbox, 'rm /tmp/hm-secret-binary-body')
+                execute(sandbox, 'rm /tmp/ih-secret-binary-body')
             else:
                 require(row['body'] == ('prefix:' + expected + ':suffix').encode(), 'raw substitution differs')
             require(int(headers['content-length']) == len(row['body']), 'rewritten length differs')
@@ -231,8 +231,8 @@ def main():
                     '--proxy-port', str(port()), '--snapshot-store', str(root / 'snapshots'),
                     '--tenant-reserved-cidr', address + '/32', '--egress-secrets-file', str(policy),
                     '--egress-upstream-ca', str(root / 'root.pem'), '--cpu-cores', str(args.cpu_cores)],
-                    env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                             HV2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'), stdout=log, stderr=log)
+                    env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                             IH2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'), stdout=log, stderr=log)
                 deadline = time.monotonic() + 30
                 while True:
                     require(process.poll() is None, 'owned daemon exited during readiness')
@@ -329,13 +329,13 @@ def main():
                 if args.timing_repetitions:
                     lines = 15000
                     execute(sandbox, shlex.join(['/bin/busybox', 'yes', token]) +
-                            f' | /bin/busybox head -n {lines} > /tmp/hm-secret-large-body')
+                            f' | /bin/busybox head -n {lines} > /tmp/ih-secret-large-body')
                     expected_body = (b'fixture-two\n') * lines
                     timed_command = shlex.join(['curl', '--silent', '--show-error', '--fail', '--max-time', '12',
                         '--noproxy', '*', '--cacert', '/etc/ssl/certs/ca-certificates.crt',
                         '--resolve', f'api.secret.example.test:{server.server_port}:{address}',
                         '--header', f'X-Fixture: {token}', '--header', 'Content-Type: application/octet-stream',
-                        '--data-binary', '@/tmp/hm-secret-large-body', '--output', '/dev/null',
+                        '--data-binary', '@/tmp/ih-secret-large-body', '--output', '/dev/null',
                         '--write-out', '%{time_total}\n', f'https://api.secret.example.test:{server.server_port}/large'])
                     samples = []
                     with overlap_lock:
@@ -351,7 +351,7 @@ def main():
                         if args.request_concurrency == 1:
                             output = execute(sandbox, timed_command)
                         else:
-                            files = [f'/tmp/hm-secret-timing-{index}' for index in range(args.request_concurrency)]
+                            files = [f'/tmp/ih-secret-timing-{index}' for index in range(args.request_concurrency)]
                             script = "pids=''\nstatus=0\n"
                             for path in files:
                                 script += f'({timed_command} > {path}) &\npids="$pids $!"\n'
@@ -373,7 +373,7 @@ def main():
                     driver_cpu = time.process_time() - measured_driver_cpu
                     daemon_cpu = cpu_delta(measured_cpu, cpu_snapshot(process.pid))
                     daemon_threads = thread_delta(measured_threads, thread_snapshot(process.pid))
-                    execute(sandbox, 'rm /tmp/hm-secret-large-body')
+                    execute(sandbox, 'rm /tmp/ih-secret-large-body')
                     if args.request_concurrency > 1:
                         require(request_overlap['peak'] > 1, 'parallel HTTP overlap was not observed')
                     http_timings = {'warmup_requests': 3 * args.request_concurrency,
@@ -426,8 +426,8 @@ def main():
                     process.terminate(); process.wait(timeout=10)
                     require(process.returncode == 0, 'previous daemon did not stop cleanly')
                     process = subprocess.Popen(command,
-                        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                                 HV2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'), stdout=log, stderr=log)
+                        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                                 IH2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'), stdout=log, stderr=log)
                     require(process.pid != previous_pid, 'fresh daemon process identity reused')
                     deadline = time.monotonic() + 30
                     while True:

@@ -128,7 +128,7 @@ def generate(root, context, patch):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('accepted source differs: ' + name)
-    names = ['crates/hv2-core/src/boot/linux.rs', 'crates/hv2-core/src/boot/source.rs', 'crates/hv2-core/src/backends/kvm.rs']
+    names = ['crates/ih2-core/src/boot/linux.rs', 'crates/ih2-core/src/boot/source.rs', 'crates/ih2-core/src/backends/kvm.rs']
     original = {name: (root / name).read_bytes().decode('utf-8') for name in names}
     changed = dict(original)
     linux, source, kvm = names

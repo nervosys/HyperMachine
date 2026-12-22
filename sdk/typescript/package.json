@@ -1,17 +1,17 @@
 {
-  "name": "@nervosys/hypermachine",
+  "name": "@nervosys/ironhypervisor",
   "version": "0.1.0",
-  "description": "A client for HyperMachine's machine API, with no dependencies.",
+  "description": "A client for IronHypervisor's machine API, with no dependencies.",
   "license": "AGPL-3.0-only OR LicenseRef-Commercial",
   "author": "NERVOSYS, LLC",
-  "keywords": ["hypermachine", "sandbox", "microvm", "agents"],
-  "homepage": "https://github.com/nervosys/HyperMachine/tree/master/sdk/typescript",
+  "keywords": ["ironhypervisor", "sandbox", "microvm", "agents"],
+  "homepage": "https://github.com/nervosys/IronHypervisor/tree/master/sdk/typescript",
   "bugs": {
-    "url": "https://github.com/nervosys/HyperMachine/issues"
+    "url": "https://github.com/nervosys/IronHypervisor/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/nervosys/HyperMachine.git",
+    "url": "https://github.com/nervosys/IronHypervisor.git",
     "directory": "sdk/typescript"
   },
   "publishConfig": {

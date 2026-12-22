@@ -264,18 +264,18 @@ ACCEPTED = {
     'TimerMode::Reserved': 'The reserved LAPIC timer-mode encoding, correctly never acted on.',
     'CpuMode::LongModeCompatibility': (
         'WHPX CpuMode is an observation, not a choice: the backend reports the '
-        "guest's mode to callers and tests, and nothing in hv2 is meant to branch "
+        "guest's mode to callers and tests, and nothing in ih2 is meant to branch "
         'on it. Matched only because the name ends in Mode.'),
     'CpuMode::LongMode64Bit': 'As CpuMode::LongModeCompatibility.',
     'MsiDestMode::Physical': 'The `else` of `== MsiDestMode::Logical`.',
     'TimerMode::OneShot': 'The `else` of `== TimerMode::Periodic` in the LAPIC timer.',
     'VlanMode::None': 'Falls through the Access/Trunk match: no tag, no filtering.',
     # --- C: claims without callers ------------------------------------------------
-    'crates/hv2-agent/src/sandbox.rs:check_permission': (
+    'crates/ih2-agent/src/sandbox.rs:check_permission': (
         'The claim is a denial ("It does not install seccomp filters ... '
         'check_permission ..."): the header says what the module does NOT do.'),
-    'crates/hv2-agent/src/sandbox.rs:validate_resources': 'As sandbox.rs:check_permission.',
-    'crates/hv2-api/src/permission_middleware.rs:permission_handler': (
+    'crates/ih2-agent/src/sandbox.rs:validate_resources': 'As sandbox.rs:check_permission.',
+    'crates/ih2-api/src/permission_middleware.rs:permission_handler': (
         'True and stated: the header opens "Nothing installs this". Tracked in the '
         'implementation plan (wire or remove permission_middleware).'),
 }

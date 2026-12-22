@@ -56,10 +56,10 @@ def memory(pid):
     return values
 
 
-def hm_sample(url,index,pid=None):
+def ih_sample(url,index,pid=None):
     row = {"index":index,"success":False,"cleanup_success":False}
     sandbox = None
-    marker = "hm-engine-" + uuid.uuid4().hex
+    marker = "ih-engine-" + uuid.uuid4().hex
     try:
         started = time.perf_counter()
         value = request(url,"POST","/v2/sandboxes",{"templateID":"base","timeout":300,"allowInternetAccess":False})
@@ -103,16 +103,16 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("hyperMachine","firecracker","kernel","initrd"):
-        parser.add_argument("--" + ("hypermachine" if name == "hyperMachine" else name), dest=name, required=True, type=Path)
+    for name in ("ironHypervisor","firecracker","kernel","initrd"):
+        parser.add_argument("--" + ("hypermachine" if name == "ironHypervisor" else name), dest=name, required=True, type=Path)
     parser.add_argument("--environment", required=True)
     parser.add_argument("--pairs", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=30)
-    parser.add_argument("--hypermachine-log-filter", default="warn", help="Diagnostic tracing changes timing; default warn is used for benchmarks")
+    parser.add_argument("--ironhypervisor-log-filter", default="warn", help="Diagnostic tracing changes timing; default warn is used for benchmarks")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() != "x86_64": parser.error("requires Linux x86_64")
     if not 1 <= args.pairs <= 1000 or not 1 <= args.timeout <= 300: parser.error("invalid pair count/timeout")
-    paths = {name:getattr(args,name).resolve() for name in ("hyperMachine","firecracker","kernel","initrd")}
+    paths = {name:getattr(args,name).resolve() for name in ("ironHypervisor","firecracker","kernel","initrd")}
     paths["harness"] = Path(__file__).resolve()
     paths["firecracker_harness"] = Path(fc.__file__).resolve()
     identities = {name:digest(path) for name,path in paths.items()}
@@ -122,23 +122,23 @@ def main():
     cleanup_error = None
     baseline_memory = None
     node_log_tail = None
-    with tempfile.TemporaryDirectory(prefix="hm-native-",dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-native-",dir="/var/tmp") as directory:
         directory = Path(directory)
         port, proxy = free_port(), free_port()
         while proxy == port: proxy = free_port()
         url = f"http://127.0.0.1:{port}"
-        command = [str(paths["hyperMachine"]),"--port",str(port),"--proxy-port",str(proxy),
+        command = [str(paths["ironHypervisor"]),"--port",str(port),"--proxy-port",str(proxy),
             "--memory-mb","1024","--cpu-cores","1","--capacity","128","--no-template",
             "--volume-dir",str(directory/"volumes"),"--snapshot-store",str(directory/"snapshots")]
         process = None
         try:
             with (directory/"node.log").open("wb") as log:
                 process = subprocess.Popen(command,env={"PATH":"/usr/local/bin:/usr/bin:/bin",
-                    "HV2_KERNEL":str(paths["kernel"]),"HV2_INITRD":str(paths["initrd"]),"RUST_LOG":args.hypermachine_log_filter},
+                    "IH2_KERNEL":str(paths["kernel"]),"IH2_INITRD":str(paths["initrd"]),"RUST_LOG":args.ironhypervisor_log_filter},
                     stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
                 deadline = time.perf_counter() + 30
                 while time.perf_counter() < deadline:
-                    if process.poll() is not None: raise RuntimeError("isolated HyperMachine node exited during startup")
+                    if process.poll() is not None: raise RuntimeError("isolated IronHypervisor node exited during startup")
                     try:
                         preflight = request(url,"GET","/templates")
                         break
@@ -152,7 +152,7 @@ def main():
                     # Alternate order to reduce drift bias; concurrency is one.
                     order = ("hypermachine","firecracker") if index % 2 == 0 else ("firecracker","hypermachine")
                     for engine in order:
-                        row = hm_sample(url,index,process.pid) if engine == "hypermachine" else fc.sample(args,index)
+                        row = ih_sample(url,index,process.pid) if engine == "hypermachine" else fc.sample(args,index)
                         row["engine"] = engine
                         row["pair"] = index
                         if engine == "hypermachine" and not row["success"]:
@@ -162,7 +162,7 @@ def main():
                         records.append(row)
                 if request(url,"GET","/sandboxes") != []:
                     cleanup_error = "isolated node has remaining sandbox records"
-                if args.hypermachine_log_filter != "warn" or any(not row["success"] for row in records):
+                if args.ironhypervisor_log_filter != "warn" or any(not row["success"] for row in records):
                     with (directory/"node.log").open("rb") as source:
                         source.seek(max(0,(directory/"node.log").stat().st_size-8000))
                         node_log_tail = source.read(8000).decode(errors="replace")
@@ -184,17 +184,17 @@ def main():
         unchanged = False
     passed = not setup_error and not cleanup_error and unchanged and len(records) == args.pairs*2 and all(row["success"] and row["cleanup_success"] for row in records)
     print(json.dumps({"schema_version":1,"lifecycle":"native-cold-create-to-command","concurrency":1,
-        "hypermachine_log_filter":args.hypermachine_log_filter,"diagnostic_tracing":args.hypermachine_log_filter != "warn",
+        "ironhypervisor_log_filter":args.ironhypervisor_log_filter,"diagnostic_tracing":args.ironhypervisor_log_filter != "warn",
         "pairs":args.pairs,"order":"alternating AB/BA","environment":args.environment,"host":platform.platform(),
         "artifact_sha256":identities,"artifacts_unchanged":unchanged,"cpu_count":1,"memory_mb":1024,
         "driver_cpu_affinity":sorted(os.sched_getaffinity(0)),
         "guest_readiness_timeout_s":{"hypermachine":15,"firecracker":fc.GUEST_READY_TIMEOUT_SECONDS},
         "firecracker_total_startup_timeout_s":args.timeout,
-        "common_boot_args":fc.BOOT_ARGS,"hypermachine_template_preflight":preflight,
+        "common_boot_args":fc.BOOT_ARGS,"ironhypervisor_template_preflight":preflight,
         "setup_error":setup_error,"cleanup_error":cleanup_error,"samples":records,
         "node_memory_baseline":baseline_memory,"node_log_tail":node_log_tail,
         "ready_ms":{engine:fc.summary([row["ready_ms"] for row in records if row["engine"]==engine and row["success"] and row["cleanup_success"]]) for engine in ("hypermachine","firecracker")},
-        "limitations":["Shared nested-KVM host; no dedicated hardware; inspect driver/coordinator affinity metadata","Different native control paths: persistent HyperMachine HTTP node versus Firecracker process and Unix API","Cold lifecycle only; no snapshot/SDK/platform comparison","Engine-generated device kernel arguments differ"],"success":passed},indent=2))
+        "limitations":["Shared nested-KVM host; no dedicated hardware; inspect driver/coordinator affinity metadata","Different native control paths: persistent IronHypervisor HTTP node versus Firecracker process and Unix API","Cold lifecycle only; no snapshot/SDK/platform comparison","Engine-generated device kernel arguments differ"],"success":passed},indent=2))
     return 0 if passed else 1
 
 

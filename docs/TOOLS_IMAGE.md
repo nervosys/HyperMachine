@@ -1,6 +1,6 @@
 # A template with the development tools in it
 
-A sandbox boots from a template, and the template HyperMachine ships holds
+A sandbox boots from a template, and the template IronHypervisor ships holds
 little beyond the guest agent. This is a second kind: Ubuntu 24.04 with the
 tools a coding agent reaches for already installed, so a sandbox can run
 `git`, `python3`, `node`, `npm`, `gcc` and `make` at once, with nothing to
@@ -24,7 +24,7 @@ Nothing is shipped as a binary. You build it, from Ubuntu's archive, with
 ```sh
 sudo tools/guest-image/build-tools-image.sh -o tools.cpio.gz \
     --busybox /path/to/static/busybox \
-    --agent /path/to/static/hv2-guest-agentd
+    --agent /path/to/static/ih2-guest-agentd
 ```
 
 It needs root (for `chroot` and `mount`), `debootstrap` and `ubuntu-keyring`,
@@ -42,7 +42,7 @@ the day it was built. Record the archive date, or keep the file.
 
 The `Tools image` workflow (`.github/workflows/tools-image.yml`) runs the same
 script on a GitHub runner, checks the result holds the agent, Ubuntu 24.04 and
-git, Python, Node.js, npm and gcc, and keeps `hm-tools.cpio.gz` with its
+git, Python, Node.js, npm and gcc, and keeps `ih-tools.cpio.gz` with its
 `.sha256` as a workflow artifact for 30 days. Start it from the Actions tab.
 Pushing a tag named `tools-image-vX.Y.Z` also attaches both files to a release
 of that name. The workflow does not boot the image, but the one it built
@@ -53,7 +53,7 @@ passed. No release has been tagged, so nothing is published for anyone else.
 ## Using it
 
 ```sh
-HV2_INITRD=tools.cpio.gz hv2-sandboxd --memory-mb 1536 ...
+IH2_INITRD=tools.cpio.gz ih2-sandboxd --memory-mb 1536 ...
 ```
 
 That is how the check ran it. The daemon's `--template NAME=INITRAMFS` flag
@@ -101,7 +101,7 @@ Three runs in a row passed. The network cases need the Internet, and
 `build-tools-image.sh --systemd` adds `systemd`, `systemd-sysv`, `dbus` and
 `iproute2` and uses [`init-systemd`](../tools/guest-image/init-systemd) as the
 guest's `/init`: it mounts what systemd needs, writes the guest agent as a unit
-(`hv2-agent.service`), masks the getty units, and becomes systemd. The flag may
+(`ih2-agent.service`), masks the getty units, and becomes systemd. The flag may
 come before or after `--packages`. The agent being a unit is what keeps creates
 fast: a template is snapshotted when the agent answers, so the snapshot holds a
 system that has already booted. Needs the 1536 MiB above.
@@ -118,7 +118,7 @@ download.docker.com) adds the engine, `iptables` (legacy) and a `docker.service`
 and implies `--systemd`. It needs a kernel from `build-kernel.sh --docker`, which
 appends [`docker.fragment`](../tools/guest-image/docker.fragment) to the sandbox
 defconfig (memory cgroups, overlayfs, veth, bridge, user namespaces, NAT); point
-the node at it with `HV2_KERNEL`. The default kernel is unchanged. Give it 2048 MiB.
+the node at it with `IH2_KERNEL`. The default kernel is unchanged. Give it 2048 MiB.
 
 Checked on KVM with [`tools/check-docker-sandbox-kvm.py`](../tools/check-docker-sandbox-kvm.py)
 ([evidence](benchmarks/2026-10-23/docker-sandbox-kvm/README.md)): `dockerd`

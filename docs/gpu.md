@@ -1,7 +1,7 @@
-# GPUs in HyperMachine
+# GPUs in IronHypervisor
 
 What exists, and what does not. The short version: there is host-side GPU
-code in `hv2-gpu`, and **no VM created by this project has a GPU in it**.
+code in `ih2-gpu`, and **no VM created by this project has a GPU in it**.
 
 ## What does not exist
 
@@ -17,7 +17,7 @@ code in `hv2-gpu`, and **no VM created by this project has a GPU in it**.
 
 ## What exists
 
-### Passthrough (`crates/hv2-gpu/src/passthrough.rs`), Linux only
+### Passthrough (`crates/ih2-gpu/src/passthrough.rs`), Linux only
 
 Host-side VFIO code: it opens `/dev/vfio`, binds a device and maps its BARs
 with real ioctls. It refuses on other platforms.
@@ -33,12 +33,12 @@ setup: IOMMU enabled in firmware and on the kernel command line
 (`intel_iommu=on iommu=pt`, or AMD-Vi), the GPU alone in its IOMMU group, and
 the device unbound from its host driver and bound to `vfio-pci`.
 
-### Virtual GPU (`crates/hv2-gpu/src/vgpu.rs`)
+### Virtual GPU (`crates/ih2-gpu/src/vgpu.rs`)
 
 A software GPU built on `wgpu` (Vulkan/WebGPU) that runs in the host process.
 It is not presented to a guest as a device.
 
-### Fleet metadata and placement (`hv2-runtime`)
+### Fleet metadata and placement (`ih2-runtime`)
 
 GPU classes, interconnect topology and capacity reservations are a data model
 used for placement decisions. They describe GPUs; they do not drive one.

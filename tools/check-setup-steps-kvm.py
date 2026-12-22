@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Setup steps of a template (its RUN steps, in E2B's Template.build) on real KVM.
 
-Runs an owned hv2-sandboxd (`--guest-kit` set to an empty directory) whose base template is
+Runs an owned ih2-sandboxd (`--guest-kit` set to an empty directory) whose base template is
 the image under test (it needs /bin/sh: use the busybox image), and drives the template-build
 API (POST /v3/templates, the COPY upload, POST /v2/templates/{id}/builds/{buildID}, GET
 .../status). Each build is `fromTemplate: base`. Cases:
@@ -57,7 +57,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-setup-steps-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-setup-steps-check-", dir="/var/tmp"))
     kit = work / "kit"
     kit.mkdir()
     api = port()
@@ -67,8 +67,8 @@ def main():
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--guest-kit", str(kit),
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "6"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                 RUST_LOG="info,hv2_sandboxd::builds=debug"),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                 RUST_LOG="info,ih2_sandboxd::builds=debug"),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, url=None, data=None):

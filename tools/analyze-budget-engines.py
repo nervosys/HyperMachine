@@ -50,7 +50,7 @@ def analyze(report):
                 if batch["engine"] == "firecracker": require(base == 0, "Firecracker baseline mismatch")
         complete = all(b["success"] for b in batches)
         means = {b["engine"]: statistics.mean(s["ready_ms"] for s in b["samples"]) for b in batches} if complete else {}
-        paired.append({"pair": pair, "complete": complete, "hypermachine_mean_reduction_ms": means["firecracker"] - means["hypermachine"] if complete else None})
+        paired.append({"pair": pair, "complete": complete, "ironhypervisor_mean_reduction_ms": means["firecracker"] - means["hypermachine"] if complete else None})
     engines = {}
     for engine in ["hypermachine", "firecracker"]:
         batches = [b for b in report["batches"] if b["engine"] == engine]

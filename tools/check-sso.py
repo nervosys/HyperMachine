@@ -2,7 +2,7 @@
 """Single sign-on with the shipped binaries, against an owned OIDC provider.
 
 Starts a fixture OpenID Connect provider over TLS (an owned CA; RS256 ID tokens
-signed by the openssl CLI) and the real `hv2-control-plane` with its `--sso-*`
+signed by the openssl CLI) and the real `ih2-control-plane` with its `--sso-*`
 options and API TLS, then checks:
 
 1. With SSO on, an anonymous API request is refused.
@@ -11,8 +11,8 @@ options and API TLS, then checks:
 3. A cookie-authenticated change without this control plane's Origin is
    refused.
 4. A provider identity that is not a member gets no session.
-5. `hm sandbox vm login --no-browser`, with this script as the browser,
-   stores a session the CLI then uses with no HV2_API_KEY; `logout` forgets
+5. `ih sandbox vm login --no-browser`, with this script as the browser,
+   stores a session the CLI then uses with no IH2_API_KEY; `logout` forgets
    it and the next call is refused.
 6. A SIGHUP reload that removes the member ends the browser session.
 
@@ -135,7 +135,7 @@ def main():
             row["detail"] = detail
         print("ok:", name, flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="hm-sso-check-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-sso-check-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def openssl(argv):
@@ -225,11 +225,11 @@ def main():
                 """Follow a sign-in from `start` to the control plane's callback."""
                 status, headers, _ = request("GET", start)
                 assert status == 303, status
-                pending = cookie(headers, "__Host-hm_login")
+                pending = cookie(headers, "__Host-ih_login")
                 status, headers, _ = request("GET", header(headers, "location")[0])
                 assert status == 302, status
                 status, headers, body = request("GET", header(headers, "location")[0],
-                                                {"Cookie": f"__Host-hm_login={pending}"})
+                                                {"Cookie": f"__Host-ih_login={pending}"})
                 return status, headers, body
 
             def anonymous():
@@ -241,12 +241,12 @@ def main():
             def browser():
                 status, headers, _ = browser_sign_in(f"{api}/auth/login?returnTo=/sandboxes")
                 assert status == 303 and header(headers, "location") == ["/sandboxes"], status
-                session = cookie(headers, "__Host-hm_session")
+                session = cookie(headers, "__Host-ih_session")
                 assert session and session.startswith("hms1.")
-                set_cookie = [v for v in header(headers, "set-cookie") if v.startswith("__Host-hm_session=")][0]
+                set_cookie = [v for v in header(headers, "set-cookie") if v.startswith("__Host-ih_session=")][0]
                 for attribute in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"]:
                     assert attribute in set_cookie, attribute
-                state["cookie"] = {"Cookie": f"__Host-hm_session={session}"}
+                state["cookie"] = {"Cookie": f"__Host-ih_session={session}"}
                 status, _, body = request("GET", f"{api}/auth/session", state["cookie"])
                 who = json.loads(body)
                 assert status == 200 and who["email"] == "alice@example.com" and who["teamID"] == "red", who
@@ -273,7 +273,7 @@ def main():
                     status, headers, _ = browser_sign_in(f"{api}/auth/login")
                 finally:
                     provider.email = "alice@example.com"
-                assert status == 403 and cookie(headers, "__Host-hm_session") is None, status
+                assert status == 403 and cookie(headers, "__Host-ih_session") is None, status
                 return {"status": status}
             case("a provider identity that is not a member gets no session", outsider)
 
@@ -312,7 +312,7 @@ def main():
                 after = subprocess.run(base + ["list"], env=env, capture_output=True, text=True, timeout=30)
                 assert after.returncode != 0 and "401" in after.stderr, (after.returncode, after.stderr)
                 return {"email": signed_in["email"], "session_file_mode": mode, "after_logout": "401"}
-            case("hm sandbox vm login keeps a session the CLI uses, and logout forgets it", cli)
+            case("ih sandbox vm login keeps a session the CLI uses, and logout forgets it", cli)
 
             def removal():
                 write_members(["someone-else@example.com"])

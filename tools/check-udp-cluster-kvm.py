@@ -200,7 +200,7 @@ def main():
         except urllib.error.HTTPError as error:
             return error.code,error.read()
     udp_path = 'udp6' if args.guest_ipv6 else 'udp'
-    udp_protocol = 'hv2-udp6/1' if args.guest_ipv6 else 'hv2-udp/1'
+    udp_protocol = 'ih2-udp6/1' if args.guest_ipv6 else 'ih2-udp/1'
     peer_family = socket.AF_INET6 if args.local_ipv6 else socket.AF_INET
     peer_host = '::1' if args.local_ipv6 else '127.0.0.1'
     def tunnel(id, credential=None, protocol=None):
@@ -280,7 +280,7 @@ def main():
         measurements.append({'path': label, 'payload_bytes': 64, 'warmups': 10, 'samples_ms': samples,
             'p50_ms': statistics.median(samples), 'p95_ms': ordered[math.ceil(len(ordered)*.95)-1],
             'p99_ms': ordered[math.ceil(len(ordered)*.99)-1], 'concurrency': 1})
-    with tempfile.TemporaryDirectory(prefix='hm-udp-kvm-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ih-udp-kvm-') as temporary:
         root = Path(temporary)
         tls_arguments = []
         node_tls_arguments = []
@@ -301,7 +301,7 @@ def main():
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
             tls_arguments = ['--api-tls-cert', str(root / 'leaf.pem'), '--api-tls-key', str(root / 'leaf.key')]
             if args.mtls:
-                for name, usage in [('hv2-node', 'serverAuth,clientAuth'), ('control', 'clientAuth')]:
+                for name, usage in [('ih2-node', 'serverAuth,clientAuth'), ('control', 'clientAuth')]:
                     subprocess.run(['openssl', 'req', '-new', '-newkey', 'ed25519', '-nodes',
                         '-keyout', str(root / (name + '.key')), '-out', str(root / (name + '.csr')),
                         '-subj', '/CN=' + name, '-addext', 'subjectAltName=DNS:' + name,
@@ -311,7 +311,7 @@ def main():
                         '-CA', str(root / 'ca.pem'), '-CAkey', str(root / 'ca.key'), '-CAcreateserial',
                         '-copy_extensions', 'copy', '-days', '1', '-out', str(root / (name + '.pem'))],
                         capture_output=True, check=True, timeout=20)
-                node_tls_arguments = ['--mtls-ca', str(root / 'ca.pem'), '--mtls-cert', str(root / 'hv2-node.pem'), '--mtls-key', str(root / 'hv2-node.key')]
+                node_tls_arguments = ['--mtls-ca', str(root / 'ca.pem'), '--mtls-cert', str(root / 'ih2-node.pem'), '--mtls-key', str(root / 'ih2-node.key')]
                 control_mtls_arguments = ['--mtls-ca', str(root / 'ca.pem'), '--mtls-cert', str(root / 'control.pem'), '--mtls-key', str(root / 'control.key')]
 
 
@@ -349,14 +349,14 @@ def main():
                     owner_arguments += ['--api-keys-file', str(policy_path)]
                     control_api_key = secrets.token_hex(32)
                     fixture_credentials.append(control_api_key)
-                control = subprocess.Popen([str(args.control_plane), '--store', store_url, '--namespace', namespace, '--port', str(api_port), '--proxy-port', str(port())] + tls_arguments + control_mtls_arguments + owner_arguments, stdout=log, stderr=log, env=dict(os.environ, HV2_API_KEY=control_api_key, HV2_CLUSTER_TOKEN=cluster_token))
+                control = subprocess.Popen([str(args.control_plane), '--store', store_url, '--namespace', namespace, '--port', str(api_port), '--proxy-port', str(port())] + tls_arguments + control_mtls_arguments + owner_arguments, stdout=log, stderr=log, env=dict(os.environ, IH2_API_KEY=control_api_key, IH2_CLUSTER_TOKEN=cluster_token))
                 services.append(control)
                 process = subprocess.Popen([str(args.daemon), '--port', str(node_port), '--proxy-port', str(node_proxy),
                     '--cluster-store', store_url, '--cluster-namespace', namespace, '--node-id', 'owned-udp-node',
                     '--advertise-api', f'{"https" if args.mtls else "http"}://127.0.0.1:{node_port}', '--advertise-proxy', f'127.0.0.1:{node_proxy}',
                     ] + (['--network'] if args.private_guest_tcp else []) + (['--capacity','3','--evict-idle-after','1'] if args.pending_idle_eviction else []) + (['--registration-reconcile-interval','1'] if args.automatic_registration_recovery else []) + ([] if args.in_memory_pauses else ['--snapshot-store', str(root / 'snapshots')]) + node_tls_arguments, stdout=log, stderr=log,
-                    env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                             HV2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'))
+                    env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                             IH2_CLUSTER_TOKEN=cluster_token, RUST_LOG='info'))
                 deadline = time.monotonic() + 30
                 last_error = None
                 while True:
@@ -378,8 +378,8 @@ def main():
                             time.sleep(.02)
                     try:
                         with socket.create_connection(('127.0.0.1', node_port), timeout=5) as plain:
-                            with context.wrap_socket(plain, server_hostname='hv2-node') as anonymous:
-                                anonymous.sendall(b'GET /sandboxes HTTP/1.1\r\nHost: hv2-node\r\n\r\n')
+                            with context.wrap_socket(plain, server_hostname='ih2-node') as anonymous:
+                                anonymous.sendall(b'GET /sandboxes HTTP/1.1\r\nHost: ih2-node\r\n\r\n')
                                 if anonymous.recv(1): raise ValueError('node accepted a TLS peer without a client certificate')
                     except (ssl.SSLError, ConnectionResetError, BrokenPipeError): pass
                     checks.append('Node mTLS refuses a peer without a client certificate')
@@ -388,7 +388,7 @@ def main():
                         command = [str(args.cli), 'sandbox', 'vm', '--endpoint', endpoint]
                         if trusted: command += ['--api-ca-cert', str(root / 'ca.pem')]
                         command += ['list']
-                        refused = subprocess.run(command, env=dict(os.environ, HV2_API_KEY=token), capture_output=True, timeout=8)
+                        refused = subprocess.run(command, env=dict(os.environ, IH2_API_KEY=token), capture_output=True, timeout=8)
                         if refused.returncode == 0: raise ValueError('CLI accepted untrusted or wrong-host TLS')
                         if token.encode() in refused.stdout + refused.stderr: raise ValueError('CLI exposed fixture API key')
                     checks.append('CLI refuses untrusted control certificate and trusted wrong hostname')
@@ -397,10 +397,10 @@ def main():
                     node_context.load_cert_chain(root/'control.pem', root/'control.key')
                     for credential in (None, 'wrong-cluster-token'):
                         body = json.dumps({'templateID':'base'}).encode()
-                        extra = '' if credential is None else f'X-Hv2-Cluster-Token: {credential}\r\n'
+                        extra = '' if credential is None else f'X-Ih2-Cluster-Token: {credential}\r\n'
                         with socket.create_connection(('127.0.0.1',node_port),timeout=5) as raw:
-                            with node_context.wrap_socket(raw,server_hostname='hv2-node') as client:
-                                client.sendall((f'POST /sandboxes HTTP/1.1\r\nHost: hv2-node\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nX-Hv2-Sandbox-Owner: spoofed-principal\r\n{extra}\r\n').encode()+body)
+                            with node_context.wrap_socket(raw,server_hostname='ih2-node') as client:
+                                client.sendall((f'POST /sandboxes HTTP/1.1\r\nHost: ih2-node\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nX-Ih2-Sandbox-Owner: spoofed-principal\r\n{extra}\r\n').encode()+body)
                                 headers = bytearray()
                                 while not headers.endswith(b'\r\n\r\n'):
                                     byte = client.recv(1)
@@ -411,17 +411,17 @@ def main():
                 if args.creation_publication_fault:
                     def creation_node(method, path, payload=None, credential=cluster_token):
                         connection=http.client.HTTPSConnection('127.0.0.1',node_port,context=node_context,timeout=30)
-                        connection.connect=lambda:setattr(connection,'sock',node_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='hv2-node'))
+                        connection.connect=lambda:setattr(connection,'sock',node_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='ih2-node'))
                         try:
                             connection.request(method,path,body=json.dumps(payload or {}).encode(),headers={'Content-Type':'application/json',
-                                'X-Hv2-Cluster-Token':credential,'X-Hv2-Sandbox-Owner':'owned-principal-a'})
+                                'X-Ih2-Cluster-Token':credential,'X-Ih2-Sandbox-Owner':'owned-principal-a'})
                             response=connection.getresponse();body=response.read();return response.status,body
                         finally:connection.close()
                     def discover_cli(key, node='owned-udp-node', after=None):
                         command=[str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
                             'pending-registrations','--node-id',node]
                         if after is not None:command+=['--after',after]
-                        result=subprocess.run(command,env=dict(os.environ,HV2_API_KEY=key),capture_output=True,timeout=30)
+                        result=subprocess.run(command,env=dict(os.environ,IH2_API_KEY=key),capture_output=True,timeout=30)
                         if any(secret.encode() in result.stdout+result.stderr for secret in (token,cluster_token,control_api_key,other_key,observer_key,inventory_key,sandboxes_key)):raise ValueError('pending discovery leaked API credentials')
                         return result
                     def require_pending(expected, kind='unnamed'):
@@ -495,7 +495,7 @@ def main():
                         initial_body={'templateID':'base','timeout':300}
                         initial_name='owned-recovery-'+secrets.token_hex(8)
                         if args.named_registration_recovery:
-                            initial_body['metadata']={'hm.name':initial_name}
+                            initial_body['metadata']={'ih.name':initial_name}
                             creation_status=status_api('POST','/sandboxes',token,initial_body)[0]
                         else:creation_status=creation_node('POST','/sandboxes',initial_body)[0]
                         if creation_status!=503:raise ValueError('failed initial registration did not return uncertainty')
@@ -545,14 +545,14 @@ def main():
                         checks.append('Automatic worker recovers initial preserved KVM guest after Redis refusal without a reconciliation request')
                     else:
                         recovered=subprocess.run([str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
-                            'reconcile-registration',preserved,'--node-id','owned-udp-node'],env=dict(os.environ,HV2_API_KEY=token),capture_output=True,timeout=30)
+                            'reconcile-registration',preserved,'--node-id','owned-udp-node'],env=dict(os.environ,IH2_API_KEY=token),capture_output=True,timeout=30)
                         if recovered.returncode!=0 or json.loads(recovered.stdout).get('sandboxID')!=preserved:raise ValueError('CLI did not recover initial preserved guest')
                         if any(secret.encode() in recovered.stdout+recovered.stderr for secret in (token,cluster_token,control_api_key)):raise ValueError('initial recovery leaked API credentials')
                     record=json.loads(redis_command('GET',prefix+':sandbox:'+preserved))
                     if record.get('owner_id')!='owned-principal-a' or record.get('paused'):raise ValueError('initial recovered owner record differs')
                     if args.named_registration_recovery:
                         recovered_reservation=json.loads(redis_command('HGET',prefix+':name-reservations',initial_name))
-                        if recovered_reservation['token']!=original_reservation['token'] or recovered_reservation['sandbox_id']!=preserved or record['metadata'].get('hm.name')!=initial_name:raise ValueError('automatic named recovery changed operation or binding')
+                        if recovered_reservation['token']!=original_reservation['token'] or recovered_reservation['sandbox_id']!=preserved or record['metadata'].get('ih.name')!=initial_name:raise ValueError('automatic named recovery changed operation or binding')
                     if args.pending_discovery:
                         require_pending(set())
                         checks.append('Administrator CLI discovers initial pending KVM guest without shared record; scoped refusals exclusive cursor and post-recovery disappearance verified')
@@ -572,7 +572,7 @@ def main():
                 if args.owner_context:
                     creation_body.update({'owner_id':'spoofed-principal','metadata':{'owner_id':'spoofed-principal'}})
                 sandbox = api('POST', '/sandboxes', creation_body,
-                    {'x-hv2-sandbox-owner':'spoofed-principal'} if args.owner_context else None)['sandboxID']
+                    {'x-ih2-sandbox-owner':'spoofed-principal'} if args.owner_context else None)['sandboxID']
                 creation_owner = json.loads(redis_command('GET', prefix + ':sandbox:' + sandbox)).get('owner_id')
                 if not args.owner_context and creation_owner is not None: raise ValueError('legacy creation gained owner context')
                 if args.owner_context:
@@ -581,14 +581,14 @@ def main():
                     api('DELETE',f'/sandboxes/{sandbox}'); sandbox=None
                     create_key=control_api_key if args.owner_adoption else token
                     created=subprocess.run([str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
-                        'create','--template','base','--lifetime','300'],env=dict(os.environ,HV2_API_KEY=create_key),capture_output=True,timeout=30)
+                        'create','--template','base','--lifetime','300'],env=dict(os.environ,IH2_API_KEY=create_key),capture_output=True,timeout=30)
                     if created.returncode!=0 or create_key.encode() in created.stdout+created.stderr: raise ValueError('CLI owned VM creation failed or exposed API credential')
                     descriptor=json.loads(created.stdout);sandbox=descriptor['sandboxID']
                     if descriptor.get('envdAccessToken'): fixture_credentials.append(descriptor['envdAccessToken'])
                     if args.owner_adoption:
                         if json.loads(redis_command('GET',prefix+':sandbox:'+sandbox)).get('owner_id') is not None: raise ValueError('CLI legacy VM unexpectedly had an owner')
                         adopted=subprocess.run([str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
-                            'adopt-owner',sandbox,'--principal-id','owned-principal-a'],env=dict(os.environ,HV2_API_KEY=control_api_key),capture_output=True,timeout=15)
+                            'adopt-owner',sandbox,'--principal-id','owned-principal-a'],env=dict(os.environ,IH2_API_KEY=control_api_key),capture_output=True,timeout=15)
                         if adopted.returncode!=0 or adopted.stdout.strip() or control_api_key.encode() in adopted.stdout+adopted.stderr: raise ValueError('main CLI adoption failed')
                         verify_owner(sandbox,'cli-created-legacy-adopted')
                         checks.append('Shipped CLI V2 legacy creation and administrator adoption establish owner before real native forwarding')
@@ -601,11 +601,11 @@ def main():
                 if any(not isinstance(value, int) or value <= 0 for value in guest_resources.values()):
                     raise ValueError('invalid measured guest resources')
                 result = api('POST', f'/sandboxes/{sandbox}/exec',
-                    {'cmd': '/bin/hm-udp-echo' + (' --ipv6' if args.guest_ipv6 else '') + ' >/tmp/udp-echo.log 2>&1 &', 'timeout_secs': 5})
+                    {'cmd': '/bin/ih-udp-echo' + (' --ipv6' if args.guest_ipv6 else '') + ' >/tmp/udp-echo.log 2>&1 &', 'timeout_secs': 5})
                 if result['exit_code'] != 0: raise ValueError('echo service launch failed')
                 if args.probe_ipv6:
                     probe = api('POST', f'/sandboxes/{sandbox}/exec',
-                        {'cmd': '/bin/hm-udp-echo --ipv6-probe', 'timeout_secs': 10})
+                        {'cmd': '/bin/ih-udp-echo --ipv6-probe', 'timeout_secs': 10})
                     if probe['exit_code'] != 0 or probe.get('timed_out'):
                         raise ValueError('owned guest IPv6 probe failed: ' + probe.get('stderr', ''))
                     details = json.loads(probe['stdout'])
@@ -619,7 +619,7 @@ def main():
                 if status != 401: raise ValueError('wrong cluster credential accepted')
                 checks.append('Wrong control-plane API key refused')
                 if args.guest_ipv6:
-                    refused, status = tunnel(sandbox, protocol='hv2-udp/1')
+                    refused, status = tunnel(sandbox, protocol='ih2-udp/1')
                     refused.close()
                     if status != 400: raise ValueError('IPv6 route accepted IPv4 upgrade protocol')
                     checks.append('IPv6 route refuses IPv4 upgrade protocol')
@@ -629,11 +629,11 @@ def main():
                         node_context.load_cert_chain(root / 'control.pem', root / 'control.key')
                     for node_credential in ['wrong-owned-cluster-token', None]:
                         with socket.create_connection(('127.0.0.1', node_port), timeout=5) as plain:
-                            node_stream = node_context.wrap_socket(plain, server_hostname='hv2-node') if args.mtls else plain
+                            node_stream = node_context.wrap_socket(plain, server_hostname='ih2-node') if args.mtls else plain
                             with node_stream:
-                                credential_header = '' if node_credential is None else f'X-Hv2-Cluster-Token: {node_credential}\r\n'
-                                node_stream.sendall((f'GET /sandboxes/{sandbox}/ports/5353/udp6 HTTP/1.1\r\nHost: hv2-node\r\n'
-                                    f'Connection: Upgrade\r\nUpgrade: hv2-udp6/1\r\n{credential_header}\r\n').encode())
+                                credential_header = '' if node_credential is None else f'X-Ih2-Cluster-Token: {node_credential}\r\n'
+                                node_stream.sendall((f'GET /sandboxes/{sandbox}/ports/5353/udp6 HTTP/1.1\r\nHost: ih2-node\r\n'
+                                    f'Connection: Upgrade\r\nUpgrade: ih2-udp6/1\r\n{credential_header}\r\n').encode())
                                 headers = bytearray()
                                 while not headers.endswith(b'\r\n\r\n'):
                                     byte = node_stream.recv(1)
@@ -661,7 +661,7 @@ def main():
 
                 cli_process = subprocess.Popen([str(args.cli), 'sandbox', 'vm', '--endpoint', base] + (['--api-ca-cert', str(root / 'ca.pem')] if args.tls else []) + [
                     'udp', sandbox, '--port', '5353', '--max-peers', str(args.peer_count)] + (['--guest-ipv6'] if args.guest_ipv6 else []) + (['--listen', '[::1]:0'] if args.local_ipv6 else []), stdout=subprocess.PIPE, stderr=log,
-                    env=dict(os.environ, HV2_API_KEY=token))
+                    env=dict(os.environ, IH2_API_KEY=token))
                 if not select.select([cli_process.stdout], [], [], 5)[0]: raise TimeoutError('CLI readiness')
                 announced = json.loads(cli_process.stdout.readline())
                 host, local_port = announced['listen'].rsplit(':', 1)
@@ -730,7 +730,7 @@ def main():
 
                 if args.native_gateway:
                     result = api('POST', f'/sandboxes/{sandbox}/exec',
-                        {'cmd': '/bin/tcp-fixture '+('--capacity ' if args.native_tcp_capacity else '')+'>/tmp/native-tcp.log 2>&1 & /bin/hm-udp-echo --port 18082 '+('--receive-buffer 8388608 ' if args.private_receiving_capacity else '')+'>/tmp/native-udp.log 2>&1 &', 'timeout_secs': 5})
+                        {'cmd': '/bin/tcp-fixture '+('--capacity ' if args.native_tcp_capacity else '')+'>/tmp/native-tcp.log 2>&1 & /bin/ih-udp-echo --port 18082 '+('--receive-buffer 8388608 ' if args.private_receiving_capacity else '')+'>/tmp/native-udp.log 2>&1 &', 'timeout_secs': 5})
                     if result['exit_code'] != 0: raise ValueError('native guest fixture launch failed')
                     public_port = managed_public_port if args.owner_port_api else port()
                     native_address = (peer_host, public_port)
@@ -742,7 +742,7 @@ def main():
                             'public-ports',action,sandbox if target is None else target]
                         if action != 'list': command += ['--port',str(destination)]
                         if action == 'expose' and protocol is not None: command += ['--protocol',protocol]
-                        result = subprocess.run(command,env=dict(os.environ,HV2_API_KEY=credential),capture_output=True,timeout=15)
+                        result = subprocess.run(command,env=dict(os.environ,IH2_API_KEY=credential),capture_output=True,timeout=15)
                         if credential.encode() in result.stdout+result.stderr: raise ValueError('public CLI exposed API credential')
                         if expect_status is not None:
                             if result.returncode == 0 or str(expect_status).encode() not in result.stderr:
@@ -857,14 +857,14 @@ def main():
                                 raw_source=redis_command('GET',prefix+':sandbox:'+claim['source_id'])
                                 source_node=json.loads(raw_source)['node_id'] if raw_source else private_source_node
                             plain=socket.create_connection(('127.0.0.1',node_port),timeout=8)
-                            sock=private_context.wrap_socket(plain,server_hostname='hv2-node');sock.settimeout(8);streams.append(sock)
+                            sock=private_context.wrap_socket(plain,server_hostname='ih2-node');sock.settimeout(8);streams.append(sock)
                             context_header=json.dumps(claim,separators=(',',':'))
                             route='ports' if standard else 'private-ports'
                             transport='udp' if udp else 'tcp'
-                            selected_protocol=protocol or ('hv2-udp/1' if udp else 'hv2-tcp/1')
-                            message=f'GET /sandboxes/{sandbox}/{route}/{target_port}/{transport} HTTP/1.1\r\nHost: hv2-node\r\nConnection: Upgrade\r\nUpgrade: {selected_protocol}\r\nX-Hv2-Cluster-Token: {credential}\r\nX-Hv2-Private-Source-Node: {source_node}\r\nX-Hv2-Private-Route: {context_header}\r\n'
-                            if standard:message=message.split('X-Hv2-Private-Source-Node:',1)[0]
-                            if duplicate:message+=f'X-Hv2-Private-Route: {context_header}\r\n'
+                            selected_protocol=protocol or ('ih2-udp/1' if udp else 'ih2-tcp/1')
+                            message=f'GET /sandboxes/{sandbox}/{route}/{target_port}/{transport} HTTP/1.1\r\nHost: ih2-node\r\nConnection: Upgrade\r\nUpgrade: {selected_protocol}\r\nX-Ih2-Cluster-Token: {credential}\r\nX-Ih2-Private-Source-Node: {source_node}\r\nX-Ih2-Private-Route: {context_header}\r\n'
+                            if standard:message=message.split('X-Ih2-Private-Source-Node:',1)[0]
+                            if duplicate:message+=f'X-Ih2-Private-Route: {context_header}\r\n'
                             sock.sendall((message+'\r\n').encode())
                             headers=bytearray()
                             while not headers.endswith(b'\r\n\r\n'):
@@ -896,16 +896,16 @@ def main():
                                     '--cluster-store',store_url,'--cluster-namespace',namespace,'--node-id',private_source_node,
                                     '--advertise-api',f'https://127.0.0.1:{secondary_port}','--advertise-proxy',f'127.0.0.1:{secondary_proxy}',
                                     '--network','--snapshot-store',str(root/'snapshots')]+node_tls_arguments,stdout=log,stderr=log,
-                                    env=dict(os.environ,HV2_KERNEL=str(args.kernel),HV2_INITRD=str(args.initrd),HV2_CLUSTER_TOKEN=cluster_token,RUST_LOG='info'))
+                                    env=dict(os.environ,IH2_KERNEL=str(args.kernel),IH2_INITRD=str(args.initrd),IH2_CLUSTER_TOKEN=cluster_token,RUST_LOG='info'))
                                 services.append(secondary_process)
                                 deadline=time.monotonic()+30
                                 while redis_command('EXISTS',prefix+':node:'+private_source_node)!='1':
                                     if secondary_process.poll() is not None or time.monotonic()>deadline:raise TimeoutError('private secondary node readiness')
                                     time.sleep(.05)
                                 connection=http.client.HTTPSConnection('127.0.0.1',secondary_port,context=private_context,timeout=30)
-                                connection.connect=lambda:setattr(connection,'sock',private_context.wrap_socket(socket.create_connection(('127.0.0.1',secondary_port),timeout=30),server_hostname='hv2-node'))
+                                connection.connect=lambda:setattr(connection,'sock',private_context.wrap_socket(socket.create_connection(('127.0.0.1',secondary_port),timeout=30),server_hostname='ih2-node'))
                                 try:
-                                    connection.request('POST','/sandboxes',body=json.dumps(source_body).encode(),headers={'Content-Type':'application/json','X-Hv2-Cluster-Token':cluster_token,'X-Hv2-Sandbox-Owner':'owned-principal-a'})
+                                    connection.request('POST','/sandboxes',body=json.dumps(source_body).encode(),headers={'Content-Type':'application/json','X-Ih2-Cluster-Token':cluster_token,'X-Ih2-Sandbox-Owner':'owned-principal-a'})
                                     response=connection.getresponse();body=response.read(1048577)
                                     if response.status!=201 or len(body)>1048576:raise ValueError('private secondary source creation failed')
                                     descriptor=json.loads(body)
@@ -926,7 +926,7 @@ def main():
                             target_revision=private_membership(sandbox,['team'])
                             if args.private_guest_tcp:
                                 import base64
-                                private_name=f'{sandbox}.team.hv2.internal'
+                                private_name=f'{sandbox}.team.ih2.internal'
                                 dns_result=api('POST',f'/sandboxes/{private_source}/exec',{'cmd':f'/bin/busybox nslookup {private_name} 10.0.2.3','timeout_secs':10})
                                 if dns_result['exit_code']!=0 or '198.18.' not in dns_result.get('stdout',''):raise ValueError('source guest private DNS failed: '+repr(dns_result))
                                 payload=b'\0\xffprivate-guest-tcp'
@@ -1029,7 +1029,7 @@ def main():
                                 udp_address=re.search(r'198\.18\.[0-9]+\.[0-9]+',udp_dns.get('stdout',''))
                                 if udp_dns['exit_code']!=0 or not udp_address:raise ValueError('source guest UDP private DNS failed')
                                 def guest_udp_client(source,address,mode='--probe',key=token,executor=None):
-                                    body={'cmd':f'/bin/hm-private-udp-client {mode} {address} 18082','timeout_secs':20}
+                                    body={'cmd':f'/bin/ih-private-udp-client {mode} {address} 18082','timeout_secs':20}
                                     if executor is None:
                                         status,raw=status_api('POST',f'/sandboxes/{source}/exec',key,body)
                                         if status!=200:raise ValueError('guest UDP client execution refused')
@@ -1050,7 +1050,7 @@ def main():
                                 if args.private_guest_revocation:
                                     def guest_udp_live_remove(member,address,label,action=None,executor=api):
                                         prefix='/tmp/private-udp-'+label
-                                        launch=f"(/bin/hm-private-udp-client --live {address} 18082 {prefix}.revoked >{prefix}.out 2>{prefix}.err; /bin/busybox printf '%s' $? >{prefix}.exit) </dev/null >/dev/null 2>&1 & /bin/busybox echo $! >{prefix}.pid"
+                                        launch=f"(/bin/ih-private-udp-client --live {address} 18082 {prefix}.revoked >{prefix}.out 2>{prefix}.err; /bin/busybox printf '%s' $? >{prefix}.exit) </dev/null >/dev/null 2>&1 & /bin/busybox echo $! >{prefix}.pid"
                                         launched=executor('POST',f'/sandboxes/{private_source}/exec',{'cmd':launch,'timeout_secs':5})
                                         if launched['exit_code']!=0:raise ValueError('active UDP launch failed')
                                         deadline=time.monotonic()+5
@@ -1113,9 +1113,9 @@ def main():
                                         target_port=secondary_port if args.private_cross_node else node_port
                                         payload=json.dumps(body).encode()
                                         with socket.create_connection(('127.0.0.1',target_port),timeout=10) as raw:
-                                            with private_context.wrap_socket(raw,server_hostname='hv2-node') as peer:
+                                            with private_context.wrap_socket(raw,server_hostname='ih2-node') as peer:
                                                 peer.settimeout(30)
-                                                peer.sendall((f'{method} {path} HTTP/1.1\r\nHost: hv2-node\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nX-Hv2-Cluster-Token: {cluster_token}\r\n\r\n').encode()+payload)
+                                                peer.sendall((f'{method} {path} HTTP/1.1\r\nHost: ih2-node\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nX-Ih2-Cluster-Token: {cluster_token}\r\n\r\n').encode()+payload)
                                                 response=http.client.HTTPResponse(peer);response.begin();data=response.read(1048577)
                                                 if response.status!=200 or len(data)>1048576:raise ValueError('owned direct node guest control failed')
                                                 return json.loads(data)
@@ -1137,9 +1137,9 @@ def main():
                                     checks.append('Established source guest UDP fails closed during verified Redis GET refusal; numeric and DNS access refuse')
                                     checks.append('Restored route-store lookups recover private DNS and exact maximum-sized guest UDP delivery')
                                     connection=http.client.HTTPSConnection('127.0.0.1',node_port,context=private_context,timeout=30)
-                                    connection.connect=lambda:setattr(connection,'sock',private_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='hv2-node'))
+                                    connection.connect=lambda:setattr(connection,'sock',private_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='ih2-node'))
                                     try:
-                                        connection.request('POST','/sandboxes',body=json.dumps({'templateID':'base','timeout':300,'allowInternetAccess':False}).encode(),headers={'Content-Type':'application/json','X-Hv2-Cluster-Token':cluster_token,'X-Hv2-Sandbox-Owner':'owned-principal-a'})
+                                        connection.request('POST','/sandboxes',body=json.dumps({'templateID':'base','timeout':300,'allowInternetAccess':False}).encode(),headers={'Content-Type':'application/json','X-Ih2-Cluster-Token':cluster_token,'X-Ih2-Sandbox-Owner':'owned-principal-a'})
                                         response=connection.getresponse();body=response.read(1048577)
                                         if response.status!=201 or len(body)>1048576:raise ValueError('owned UDP deletion target creation failed')
                                         delete_descriptor=json.loads(body)
@@ -1148,10 +1148,10 @@ def main():
                                     if delete_descriptor.get('envdAccessToken'):fixture_credentials.append(delete_descriptor['envdAccessToken'])
                                     delete_record=json.loads(redis_command('GET',prefix+':sandbox:'+delete_target))
                                     if delete_record['node_id']!='owned-udp-node' or delete_record.get('owner_id')!='owned-principal-a':raise ValueError('UDP deletion target placement/owner differs')
-                                    launch_echo=api('POST',f'/sandboxes/{delete_target}/exec',{'cmd':'/bin/hm-udp-echo --port 18082 >/tmp/private-delete-echo.log 2>&1 &','timeout_secs':5})
+                                    launch_echo=api('POST',f'/sandboxes/{delete_target}/exec',{'cmd':'/bin/ih-udp-echo --port 18082 >/tmp/private-delete-echo.log 2>&1 &','timeout_secs':5})
                                     if launch_echo['exit_code']!=0:raise ValueError('UDP deletion target echo failed')
                                     private_membership(delete_target,['team'])
-                                    delete_name=f'{delete_target}.team.hv2.internal'
+                                    delete_name=f'{delete_target}.team.ih2.internal'
                                     delete_dns=api('POST',f'/sandboxes/{private_source}/exec',{'cmd':f'/bin/busybox nslookup {delete_name} 10.0.2.3','timeout_secs':10})
                                     delete_address=re.search(r'198\.18\.[0-9]+\.[0-9]+',delete_dns.get('stdout',''))
                                     if delete_dns['exit_code']!=0 or not delete_address:raise ValueError('UDP deletion target private DNS failed')
@@ -1179,7 +1179,7 @@ def main():
                                         address=re.search(r'198\.18\.[0-9]+\.[0-9]+',dns.get('stdout',''))
                                         if dns['exit_code']!=0 or not address:raise ValueError('source UDP lifecycle private DNS failed')
                                         baseline=target_udp_relay_sockets();prefix='/tmp/private-udp-'+label;started=time.monotonic()
-                                        launched=api('POST',f'/sandboxes/{private_source}/exec',{'cmd':f'/bin/hm-private-udp-client --live {address.group(0)} 18082 {prefix}.revoked </dev/null >{prefix}.out 2>{prefix}.err & /bin/busybox echo $! >{prefix}.pid','timeout_secs':5})
+                                        launched=api('POST',f'/sandboxes/{private_source}/exec',{'cmd':f'/bin/ih-private-udp-client --live {address.group(0)} 18082 {prefix}.revoked </dev/null >{prefix}.out 2>{prefix}.err & /bin/busybox echo $! >{prefix}.pid','timeout_secs':5})
                                         if launched['exit_code']!=0:raise ValueError('source UDP lifecycle launch failed')
                                         deadline=time.monotonic()+5
                                         while True:
@@ -1227,7 +1227,7 @@ def main():
                                 malformed,status=private_open(claim,udp=True)
                                 if status!=101:raise ValueError('private UDP malformed-frame test setup failed')
                                 malformed.sendall((65508).to_bytes(2,'big'));closed(malformed);malformed.close()
-                                udp_refusal('wrong-upgrade',claim,400,protocol='hv2-tcp/1')
+                                udp_refusal('wrong-upgrade',claim,400,protocol='ih2-tcp/1')
                                 udp_refusal('wrong-cluster-token',claim,401,credential=token)
                                 udp_refusal('wrong-source-node',claim,403,source_node='other-node')
                                 udp_refusal('duplicate-context',claim,400,duplicate=True)
@@ -1587,7 +1587,7 @@ def main():
                                 if args.owner_port_cli:
                                     public_cli({'PUT':'expose','GET':'list','DELETE':'remove'}[method],credential=key,
                                         protocol='both' if method=='PUT' else None,expect_status=403)
-                                if status_api(method,path,key,body,{'x-hv2-sandbox-owner':'owned-principal-a'})[0] != 403:
+                                if status_api(method,path,key,body,{'x-ih2-sandbox-owner':'owned-principal-a'})[0] != 403:
                                     raise ValueError('public port API accepted wrong observer or unassigned creator')
                         if redis_command('HLEN',prefix+':public-ports') != '0': raise ValueError('refused public port requests wrote allocations')
                         legacy = api('POST','/sandboxes',{'templateID':'base','timeout':60},{'X-Api-Key':control_api_key})['sandboxID']
@@ -1602,7 +1602,7 @@ def main():
                             def adopt_cli(target,credential=control_api_key,principal='owned-principal-a',expect_status=None):
                                 command=[str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
                                     'adopt-owner',target,'--principal-id',principal]
-                                result=subprocess.run(command,env=dict(os.environ,HV2_API_KEY=credential),capture_output=True,timeout=15)
+                                result=subprocess.run(command,env=dict(os.environ,IH2_API_KEY=credential),capture_output=True,timeout=15)
                                 if credential.encode() in result.stdout+result.stderr: raise ValueError('adoption CLI exposed API credential')
                                 if expect_status is not None:
                                     if result.returncode==0 or str(expect_status).encode() not in result.stderr: raise ValueError('adoption CLI refusal differs')
@@ -1641,7 +1641,7 @@ def main():
                                     '--cluster-store',store_url,'--cluster-namespace',namespace,'--node-id',secondary_id,
                                     '--advertise-api',f'https://127.0.0.1:{secondary_port}','--advertise-proxy',f'127.0.0.1:{secondary_proxy}',
                                     '--snapshot-store',str(root/'snapshots')]+node_tls_arguments,stdout=log,stderr=log,
-                                    env=dict(os.environ,HV2_KERNEL=str(args.kernel),HV2_INITRD=str(args.initrd),HV2_CLUSTER_TOKEN=cluster_token,RUST_LOG='info'))
+                                    env=dict(os.environ,IH2_KERNEL=str(args.kernel),IH2_INITRD=str(args.initrd),IH2_CLUSTER_TOKEN=cluster_token,RUST_LOG='info'))
                                 services.append(secondary_process)
                                 deadline=time.monotonic()+30
                                 while redis_command('EXISTS',prefix+':node:'+secondary_id)!='1':
@@ -1650,9 +1650,9 @@ def main():
                                 def direct_node(target_port,method,path,body):
                                     payload=json.dumps(body).encode()
                                     with socket.create_connection(('127.0.0.1',target_port),timeout=10) as raw:
-                                        with node_context.wrap_socket(raw,server_hostname='hv2-node') as client:
+                                        with node_context.wrap_socket(raw,server_hostname='ih2-node') as client:
                                             client.settimeout(30)
-                                            client.sendall((f'{method} {path} HTTP/1.1\r\nHost: hv2-node\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nX-Hv2-Cluster-Token: {cluster_token}\r\n\r\n').encode()+payload)
+                                            client.sendall((f'{method} {path} HTTP/1.1\r\nHost: ih2-node\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nX-Ih2-Cluster-Token: {cluster_token}\r\n\r\n').encode()+payload)
                                             response=http.client.HTTPResponse(client);response.begin()
                                             data=response.read(1048577)
                                             if len(data)>1048576: raise ValueError('migration response exceeds bound')
@@ -1661,7 +1661,7 @@ def main():
                                 status,data=direct_node(node_port,'POST','/sandboxes',{'templateID':'base','timeout':120})
                                 if status!=201: raise ValueError('migration legacy source creation failed')
                                 migrating=json.loads(data)['sandboxID'];owned_children.append(migrating)
-                                launch=api('POST',f'/sandboxes/{migrating}/exec',{'cmd':'/bin/tcp-fixture >/tmp/migration-tcp.log 2>&1 & /bin/hm-udp-echo --port 18082 >/tmp/migration-udp.log 2>&1 &','timeout_secs':5})
+                                launch=api('POST',f'/sandboxes/{migrating}/exec',{'cmd':'/bin/tcp-fixture >/tmp/migration-tcp.log 2>&1 & /bin/ih-udp-echo --port 18082 >/tmp/migration-udp.log 2>&1 &','timeout_secs':5})
                                 if launch['exit_code']!=0: raise ValueError('migration guest fixtures failed')
                                 api('POST',f'/sandboxes/{migrating}/pause',{})
                                 barrier=threading.Barrier(2,timeout=15)
@@ -1705,7 +1705,7 @@ def main():
                                 result=api('POST',f'/sandboxes/{migrating}/exec',{'cmd':'printf migrated-owned','timeout_secs':5})
                                 if result['exit_code']!=0 or result['stdout']!='migrated-owned': raise ValueError('migrated guest execution differs')
                                 public_cli('expose',target=migrating,protocol='both')
-                                native_process=subprocess.Popen(gateway_command(),env=dict(os.environ,HV2_STORE_URL=store_url,HV2_CLUSTER_TOKEN=cluster_token),stdout=log,stderr=log)
+                                native_process=subprocess.Popen(gateway_command(),env=dict(os.environ,IH2_STORE_URL=store_url,IH2_CLUSTER_TOKEN=cluster_token),stdout=log,stderr=log)
                                 services.append(native_process)
                                 migrated_tcp=native_connect();native_tcp_echo(migrated_tcp,bytes(range(256))*4096)
                                 with socket.socket(peer_family,socket.SOCK_DGRAM) as migrated_udp:
@@ -1765,7 +1765,7 @@ def main():
                         checks.append('Public port first reservation listing and removal refuse wrong observer inventory unassigned legacy principals and ownerless VMs')
                     reserve_native()
                     native_process = subprocess.Popen(gateway_command(),
-                        env=dict(os.environ,HV2_STORE_URL=store_url,HV2_CLUSTER_TOKEN=cluster_token),stdout=log,stderr=log)
+                        env=dict(os.environ,IH2_STORE_URL=store_url,IH2_CLUSTER_TOKEN=cluster_token),stdout=log,stderr=log)
                     services.append(native_process)
                     native_tcp = native_connect(); native_tcp_echo(native_tcp, bytes(range(256))*4096)
                     for index in range(args.peer_count):
@@ -1777,7 +1777,7 @@ def main():
                         cli_process = subprocess.Popen([str(args.cli), 'sandbox', 'vm', '--endpoint', base,
                             '--api-ca-cert', str(root/'ca.pem'), 'udp', sandbox, '--port', '18082',
                             '--max-peers', str(args.peer_count)] + (['--listen', '[::1]:0'] if args.local_ipv6 else []),
-                            stdout=subprocess.PIPE, stderr=log, env=dict(os.environ, HV2_API_KEY=token))
+                            stdout=subprocess.PIPE, stderr=log, env=dict(os.environ, IH2_API_KEY=token))
                         if not select.select([cli_process.stdout], [], [], 5)[0]: raise TimeoutError('comparison CLI readiness')
                         announced = json.loads(cli_process.stdout.readline())
                         compare_host, compare_port = announced['listen'].rsplit(':', 1)
@@ -1878,7 +1878,7 @@ def main():
                         if args.owner_port_cli: checks.append('Shipped CLI exposes lists removes defaults to TCP updates to both and enforces owner and rotated credential refusals through real KVM')
                     if args.native_capacity:
                         public_cli('remove');closed(native_tcp);native_absent()
-                        command='; '.join(f'/bin/hm-udp-echo --port {19000+i} --tag-port >/tmp/capacity-{i}.log 2>&1 &' for i in range(16))
+                        command='; '.join(f'/bin/ih-udp-echo --port {19000+i} --tag-port >/tmp/capacity-{i}.log 2>&1 &' for i in range(16))
                         # Background commands need newlines, not a second separator after '&'.
                         command=command.replace('&; ','&\n')
                         result=api('POST',f'/sandboxes/{sandbox}/exec',{'cmd':command,'timeout_secs':5})
@@ -2008,10 +2008,10 @@ def main():
                 if args.resume_publication_fault:
                     def fault_node(method, suffix, credential=cluster_token):
                         connection=http.client.HTTPSConnection('127.0.0.1',node_port,context=node_context,timeout=30)
-                        # Certificate uses hv2-node: wrap the actual connected socket explicitly.
-                        connection.connect = lambda: setattr(connection,'sock',node_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='hv2-node'))
+                        # Certificate uses ih2-node: wrap the actual connected socket explicitly.
+                        connection.connect = lambda: setattr(connection,'sock',node_context.wrap_socket(socket.create_connection(('127.0.0.1',node_port),timeout=30),server_hostname='ih2-node'))
                         try:
-                            connection.request(method,f'/sandboxes/{sandbox}'+suffix,body=b'{}',headers={'Content-Type':'application/json','X-Hv2-Cluster-Token':credential})
+                            connection.request(method,f'/sandboxes/{sandbox}'+suffix,body=b'{}',headers={'Content-Type':'application/json','X-Ih2-Cluster-Token':credential})
                             response=connection.getresponse();body=response.read();return response.status,body
                         finally:connection.close()
                     original=redis_command('GET',prefix+':sandbox:'+sandbox)
@@ -2030,7 +2030,7 @@ def main():
                     if args.recovery_cli:
                         def reconcile_cli(key, node='owned-udp-node'):
                             result=subprocess.run([str(args.cli),'sandbox','vm','--endpoint',base,'--api-ca-cert',str(root/'ca.pem'),
-                                'reconcile-registration',sandbox,'--node-id',node],env=dict(os.environ,HV2_API_KEY=key),capture_output=True,timeout=30)
+                                'reconcile-registration',sandbox,'--node-id',node],env=dict(os.environ,IH2_API_KEY=key),capture_output=True,timeout=30)
                             if any(secret.encode() in result.stdout+result.stderr for secret in (token,old_token,cluster_token,other_key,observer_key,inventory_key,unassigned_key,sandboxes_key,control_api_key)):raise ValueError('recovery CLI leaked API or cluster credentials')
                             return result
                         for key in (observer_key,inventory_key,sandboxes_key):

@@ -4,9 +4,9 @@ real control plane on KVM.
 
 DRAFT: written against the shipped API and modelled on tools/check-key-presets-roles-kvm.py;
 it has not been run. Run it on a Linux host with KVM, an owned Redis, and release builds of
-hv2-sandboxd and hv2-control-plane, the same inputs as that script.
+ih2-sandboxd and ih2-control-plane, the same inputs as that script.
 
-It starts an owned Redis, one hv2-sandboxd node and two hv2-control-plane processes over the
+It starts an owned Redis, one ih2-sandboxd node and two ih2-control-plane processes over the
 same Redis (verified TLS and node mTLS), with a small policy file and the legacy admin key, and
 then, through the public API only, checks:
 
@@ -139,7 +139,7 @@ def main():
                "message": None if status == 201 or not isinstance(data, dict) else data.get("message")})
         return status, data
 
-    with tempfile.TemporaryDirectory(prefix="hm-keyapi-kvm-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-keyapi-kvm-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -214,7 +214,7 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def start_control(name, listen, proxy):
                 return start(name, [str(args.control), "--store", store, "--namespace", namespace, "--port", str(listen),
@@ -224,7 +224,7 @@ def main():
                                     "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                                     "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                                     "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                             {**env, "HV2_API_KEY": keys["legacy_admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                             {**env, "IH2_API_KEY": keys["legacy_admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             control_proc = start_control("control", api_port, proxy_port)
 
@@ -251,7 +251,7 @@ def main():
                                  "teamId": "red", "principalId": "managed-member"})
             member_id = made.get("id")
             extra("the creation response carries the documented fields and a recognisable secret",
-                  status == 201 and made["key"].startswith("hm_") and made["id"].startswith("mk_")
+                  status == 201 and made["key"].startswith("ih_") and made["id"].startswith("mk_")
                   and made["teamId"] == "red" and made["role"] == "operator"
                   and made["expiresAt"] - made["createdAt"] == 1800,
                   {k: v for k, v in made.items() if k != "key"})
@@ -328,7 +328,7 @@ def main():
                 assert "blue-member" not in found and "blue-lead" not in found
                 assert found["red-lead"]["roles"] == ["team-admin"] and found["managed-member"]["roles"] == ["operator"]
                 text = json.dumps(data)
-                assert "sha256" not in text and "hm_" not in text and "mk_" not in text
+                assert "sha256" not in text and "ih_" not in text and "mk_" not in text
                 return "file and managed principals, no secrets"
             case("the member listing covers file and managed keys of one team", [
                 ("legacy_admin", "GET", "/teams/red/members", None, {200}, members),

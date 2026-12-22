@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forks of a sandbox at another size, on real KVM.
 
-Runs an owned hv2-sandboxd whose template is one vCPU and 256 MiB, with a
+Runs an owned ih2-sandboxd whose template is one vCPU and 256 MiB, with a
 disk directory, and checks through its API and from inside each guest:
 
 1. `fork` with `cpuCount` and `memoryMB` starts forks at that size, booted:
@@ -46,8 +46,8 @@ def main():
               "host_cpus": os.cpu_count(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-fork-size-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-fork-size-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

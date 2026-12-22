@@ -1,7 +1,7 @@
 # Scheduled certificate renewal
 
 `tools/renew-tls-certificates.py` is a Linux operator worker for configured Certbot
-lineages and HyperMachine certificate bundles. Its built-in scheduler checks due
+lineages and IronHypervisor certificate bundles. Its built-in scheduler checks due
 jobs, runs Certbot, and verifies deployment through new TLS connections. It
 reconciles deployment even when Certbot reports that renewal is not needed, so a
 previously issued certificate awaiting activation can recover on a later run.
@@ -32,9 +32,9 @@ An example configuration for one existing lineage:
       "id": "app",
       "cert_name": "app",
       "lineage": "/etc/letsencrypt/live/app",
-      "manifest": "/etc/hypermachine/tls-bundle.json",
-      "generations": "/etc/hypermachine/certificate-generations",
-      "control_plane": "/opt/hypermachine/bin/hv2-control-plane",
+      "manifest": "/etc/ironhypervisor/tls-bundle.json",
+      "generations": "/etc/ironhypervisor/certificate-generations",
+      "control_plane": "/opt/ironhypervisor/bin/ih2-control-plane",
       "domains": ["app.example.com"],
       "port": 443
     }
@@ -43,9 +43,9 @@ An example configuration for one existing lineage:
 ```
 
 ```sh
-python3 /opt/hypermachine/tools/renew-tls-certificates.py \
-  --config /etc/hypermachine/renewals.json \
-  --state /var/lib/hypermachine/tls-renewal/state.json --watch
+python3 /opt/ironhypervisor/tools/renew-tls-certificates.py \
+  --config /etc/ironhypervisor/renewals.json \
+  --state /var/lib/ironhypervisor/tls-renewal/state.json --watch
 ```
 
 Without `--watch`, the command performs one due cycle and exits nonzero if an
@@ -112,7 +112,7 @@ Add this optional field to a job to authorize first issuance:
 
 ```json
 "initial_issuance": {
-  "webroot": "/var/lib/hypermachine/acme-webroot",
+  "webroot": "/var/lib/ironhypervisor/acme-webroot",
   "email": "operator@example.com",
   "agree_tos": true
 }
@@ -187,7 +187,7 @@ an unattended worker. Ownership revalidation and worker integration remain open.
 The planner can attach `domain_claim` metadata when given a trusted HTTPS
 control-plane origin. The record contains the hostname, sandbox ID and guest
 port, plus an optional absolute private CA path. The worker reads its API key
-from `HV2_DOMAIN_DISCOVERY_API_KEY`; credentials are not stored in job JSON.
+from `IH2_DOMAIN_DISCOVERY_API_KEY`; credentials are not stored in job JSON.
 It collects bounded authenticated inventory before Certbot and again before
 TLS activation, refusing a missing claim, different owner or changed port.
 Existing manually configured jobs without claim metadata retain their prior mode.
@@ -210,13 +210,13 @@ with the worker lock and persistence boundary remain incomplete.
 
 ## Run discovery in the worker
 
-Pass `--discovery-config /etc/hypermachine/domain-discovery.json` alongside the
+Pass `--discovery-config /etc/ironhypervisor/domain-discovery.json` alongside the
 normal `--config` and `--state` arguments. This optional owned JSON file contains
 `origin`, `allowed_suffixes` and `template`, plus optional `ca_file`. The origin
 must be a trusted HTTPS control-plane API. The template supplies the ordinary
 job's manifest, generation directory, control-plane binary, TLS endpoint and
 explicit `initial_issuance` settings; identity, domains and lineage are generated.
-Set `HV2_DOMAIN_DISCOVERY_API_KEY` in the worker environment, not in JSON.
+Set `IH2_DOMAIN_DISCOVERY_API_KEY` in the worker environment, not in JSON.
 
 With discovery enabled, the base worker configuration may use an empty `jobs`
 list. Each cycle discovers and reconciles under the existing journal lock,

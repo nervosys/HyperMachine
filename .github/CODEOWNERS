@@ -1,29 +1,29 @@
 # Default owners for all files
-* @nervosys/hypermachine-team
+* @nervosys/ironhypervisor-team
 
 # Hypervisor core
-/crates/hv1-*/ @nervosys/hypervisor-team
-/crates/hv2-core/ @nervosys/hypervisor-team
-/crates/hv2-cpu/ @nervosys/hypervisor-team
+/crates/ih1-*/ @nervosys/hypervisor-team
+/crates/ih2-core/ @nervosys/hypervisor-team
+/crates/ih2-cpu/ @nervosys/hypervisor-team
 
 # GPU and networking
-/crates/hv2-gpu/ @nervosys/hypervisor-team
-/crates/hv2-net/ @nervosys/hypervisor-team
+/crates/ih2-gpu/ @nervosys/hypervisor-team
+/crates/ih2-net/ @nervosys/hypervisor-team
 
 # CLI tools
-/crates/hv2-cli/ @nervosys/hypervisor-team
-/crates/hm-cli/ @nervosys/hypervisor-team
+/crates/ih2-cli/ @nervosys/hypervisor-team
+/crates/ih-cli/ @nervosys/hypervisor-team
 
 # API and agent
-/crates/hv2-api/ @nervosys/api-team
-/crates/hv2-agent/ @nervosys/ai-team
+/crates/ih2-api/ @nervosys/api-team
+/crates/ih2-agent/ @nervosys/ai-team
 
 # GUI
-/crates/hm-gui/ @nervosys/gui-team
+/crates/ih-gui/ @nervosys/gui-team
 
 # Documentation and examples
-/docs/ @nervosys/hypermachine-team
-/examples/ @nervosys/hypermachine-team
+/docs/ @nervosys/ironhypervisor-team
+/examples/ @nervosys/ironhypervisor-team
 
 # Security
 /docs/security/ @nervosys/infra-team

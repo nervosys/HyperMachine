@@ -235,7 +235,7 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured
 ### Loading the Bootloader
 
 ```rust
-use hv2_core::vm::{Vm, VmConfig};
+use ih2_core::vm::{Vm, VmConfig};
 use std::fs;
 
 // Read the combined bootloader image

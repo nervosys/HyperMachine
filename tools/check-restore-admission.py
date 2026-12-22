@@ -16,7 +16,7 @@ def check(path,directory):
         value=copy.deepcopy(raw);change(value);cases[name]=value
     case('missing_run',lambda r:r['runs'].pop())
     case('wrong_order',lambda r:r['runs'][0].update(variant='candidate'))
-    case('wrong_binary',lambda r:nested(r)['artifact_sha256'].update(hypermachine='0'*64))
+    case('wrong_binary',lambda r:nested(r)['artifact_sha256'].update(ironhypervisor='0'*64))
     case('diagnostic_ranked',lambda r:nested(r).update(diagnostic_only=True))
     case('prepared_source_changed',lambda r:nested(r)['preparation']['hypermachine'].update(source_unchanged=False))
     case('wrong_resources',lambda r:nested(r).update(memory_mb=512))

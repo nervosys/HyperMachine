@@ -8,7 +8,7 @@ from pathlib import Path
 
 PROBE = '''    /// Isolated diagnostic only: no contents or host addresses are logged.
     pub fn diagnose_restore_memory(&self, phase: &str) -> Result<()> {
-        if std::env::var("HM_RESTORE_MEMORY_DIAGNOSTICS").as_deref() != Ok("1") {
+        if std::env::var("IH_RESTORE_MEMORY_DIAGNOSTICS").as_deref() != Ok("1") {
             return Ok(());
         }
         #[cfg(target_os = "linux")]
@@ -83,8 +83,8 @@ def generate(root, context, patch, restore_stages=False):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('accepted source differs: ' + name)
-    vm = 'crates/hv2-core/src/vm.rs'
-    agent = 'crates/hv2-agent/src/agent_vm.rs'
+    vm = 'crates/ih2-core/src/vm.rs'
+    agent = 'crates/ih2-agent/src/agent_vm.rs'
     original = {n: (root / n).read_bytes().decode('utf-8') for n in (vm, agent)}
     changed = dict(original)
     anchor = '    /// Get guest memory\n    pub fn memory(&self) -> Arc<GuestMemory> {'
@@ -112,7 +112,7 @@ def generate(root, context, patch, restore_stages=False):
         (root / name).write_bytes(text.encode('utf-8'))
     return {'diagnostic_only': True, 'production_runtime_changed': False, 'source_files_verified': len(catalog),
             'source_sha256': {n: hashlib.sha256((root / n).read_bytes()).hexdigest() for n in changed},
-            'activation_environment': 'HM_RESTORE_MEMORY_DIAGNOSTICS=1',
+            'activation_environment': 'IH_RESTORE_MEMORY_DIAGNOSTICS=1',
             'counter_profile': 'anonymous_private_clean',
             'restore_stage_profile': 'host_restore' if restore_stages else 'launch_only',
             'logged_payload': 'VM identity, phase, residency counters and read duration only'}

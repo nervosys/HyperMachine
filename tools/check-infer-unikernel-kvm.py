@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The inference unikernel on real KVM: an answer, every processor, and its page tables.
 
-Boots hv2-infer-unikernel through hv2-core's `infer_unikernel` example, once to answer a
+Boots ih2-infer-unikernel through ih2-core's `infer_unikernel` example, once to answer a
 question and once for each of the guest's self-tests:
 
 a. Answer: with --vcpus N, the guest reports `cpus : N`, reports its page tables
@@ -21,8 +21,8 @@ b. Self-tests (`selftest=<name>`): each tries one access the page tables forbid 
 
    A guest printing `SELFTEST FAILED` is a failure, as is any other outcome.
 
-Needs /dev/kvm, the guest ELF (built per crates/hv2-unikernel/.cargo/config.toml), the
-example binary (cargo build --release -p hv2-core --example infer_unikernel), and a GGUF
+Needs /dev/kvm, the guest ELF (built per crates/ih2-unikernel/.cargo/config.toml), the
+example binary (cargo build --release -p ih2-core --example infer_unikernel), and a GGUF
 model the engine reads (Qwen3-0.6B Q8_0 was used). Exits nonzero on any failure.
 """
 import argparse, re, subprocess, sys
@@ -48,7 +48,7 @@ def boot(args, vcpus, timeout, *cmdline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--example", required=True, help="the infer_unikernel example binary")
-    parser.add_argument("--guest", required=True, help="hv2-infer-unikernel ELF")
+    parser.add_argument("--guest", required=True, help="ih2-infer-unikernel ELF")
     parser.add_argument("--model", required=True, help="a GGUF model")
     parser.add_argument("--vcpus", type=int, default=4)
     parser.add_argument("--mib", type=int, default=2048)

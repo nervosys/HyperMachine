@@ -1,6 +1,6 @@
 # Security Overview
 
-HyperMachine is designed with security as a first-class concern.
+IronHypervisor is designed with security as a first-class concern.
 
 ## Security Model
 
@@ -54,10 +54,10 @@ HyperMachine is designed with security as a first-class concern.
 
 ```bash
 # High security (production)
-hm t2 create --name secure-vm --security-profile high
+ih t2 create --name secure-vm --security-profile high
 
 # AI sandbox (isolated but network-enabled)
-hm t2 create --name ai-vm --security-profile ai-sandbox
+ih t2 create --name ai-vm --security-profile ai-sandbox
 ```
 
 ### Profile Definitions

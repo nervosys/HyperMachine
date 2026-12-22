@@ -85,12 +85,12 @@ def main():
               "cpu_affinity":sorted(os.sched_getaffinity(0)), "host":platform.platform(),
               "concurrency":args.concurrency, "idle_seconds":args.idle_seconds,
               "allocator_arena_max":args.allocator_arena_max}
-    daemon_env = {"PATH":"/usr/local/bin:/usr/bin:/bin", "HV2_KERNEL":str(paths["kernel"]),
-                  "HV2_INITRD":str(paths["initrd"]), "RUST_LOG":"warn"}
+    daemon_env = {"PATH":"/usr/local/bin:/usr/bin:/bin", "IH2_KERNEL":str(paths["kernel"]),
+                  "IH2_INITRD":str(paths["initrd"]), "RUST_LOG":"warn"}
     if args.allocator_arena_max is not None:
         daemon_env["MALLOC_ARENA_MAX"] = str(args.allocator_arena_max)
     process = None
-    with tempfile.TemporaryDirectory(prefix="hm-retention-", dir="/var/tmp") as scratch:
+    with tempfile.TemporaryDirectory(prefix="ih-retention-", dir="/var/tmp") as scratch:
         scratch = Path(scratch)
         port, proxy = engines.free_port(), engines.free_port()
         while proxy == port:

@@ -4,7 +4,7 @@ On Unix, a control plane started with `--api-keys-file PATH` reloads that same f
 
 Policy documents are limited to 1 MiB and must be UTF-8. Startup and reload read at most the limit plus one byte; embedded JSON replacement applies the same limit before parsing. Oversized and invalid UTF-8 files are refused with errors that omit file contents. The full replacement is parsed and validated before it becomes active. Invalid JSON, empty arrays, duplicate credentials, invalid scopes and collisions with the legacy admin credential are rejected; active policies remain unchanged. A read or task error also preserves active policies. Error messages omit credential values and policy contents. Expiry remains checked on every request. Existing authorized requests and open streams continue; revocation applies to subsequent authorization decisions.
 
-This replaces only scoped policies. The legacy `HV2_API_KEY` admin credential remains unchanged and requires restarting the process to rotate. An empty policy list is refused, so a reload cannot accidentally open an unauthenticated API. To revoke all scoped credentials, replace them with a valid policy whose expiry has already passed. Newly created policy files and their replacement must remain readable by the service account.
+This replaces only scoped policies. The legacy `IH2_API_KEY` admin credential remains unchanged and requires restarting the process to rotate. An empty policy list is refused, so a reload cannot accidentally open an unauthenticated API. To revoke all scoped credentials, replace them with a valid policy whose expiry has already passed. Newly created policy files and their replacement must remain readable by the service account.
 
 On other platforms, signal reload is unavailable; restart the binary with the replacement file. Embedded users can call `ControlPlane::replace_api_key_policies` to apply the same validated atomic replacement. Unix signal handling is installed only when `--api-keys-file` is configured; do not send SIGHUP to an instance without that option.
 
@@ -124,7 +124,7 @@ record naming the `admin` scope under the digest of a secret it chose, every man
 HMAC-SHA256 under a secret that only control planes hold:
 
 ```
-hv2-control-plane --managed-key-secret-file /etc/hypermachine/managed-key-secret ...
+ih2-control-plane --managed-key-secret-file /etc/ironhypervisor/managed-key-secret ...
 ```
 
 - **Format.** The file's bytes, all of them (a trailing newline included), are the secret; at least 32 bytes.
@@ -149,7 +149,7 @@ hv2-control-plane --managed-key-secret-file /etc/hypermachine/managed-key-secret
 | `DELETE /keys/{id}` | Revokes a key: `{"deleted": id, "kind": "key"}`. An id the store does not hold is 404. |
 | `GET /teams/{team}/members` | Lists a team's principals; see [Teams](TEAMS.md#members). |
 
-These routes are on the control plane only, not on `hv2-sandboxd`.
+These routes are on the control plane only, not on `ih2-sandboxd`.
 
 ```json
 POST /keys
@@ -169,7 +169,7 @@ POST /keys
   a team always has a principal: `principalId` if given, otherwise its own `id`. A team-admin may name a
   principal its own team already uses (a new key for a member), but not one a key outside its team, or an
   administrator's key, carries (403): principals are global, and a key for one is a key as that person.
-- The secret is `hm_` and 43 characters from 32 bytes of the OS random generator (through the same
+- The secret is `ih_` and 43 characters from 32 bytes of the OS random generator (through the same
   FIPS-capable module the control plane uses for its session tokens). The `id` (`mk_` and 16 characters) is
   random and not derived from it. The store holds the SHA-256 of the secret, the id, the expanded scopes, the
   role, the team, the principal, the label, who created it and when. A secret whose digest equals a policy
@@ -239,7 +239,7 @@ Redis, no scan), **on that request, with no cache**. So:
 
 ## Redis roles: keep nodes away from the key records
 
-Every node (`hv2-sandboxd --cluster-store`), every control plane and the native gateway share one Redis. On a
+Every node (`ih2-sandboxd --cluster-store`), every control plane and the native gateway share one Redis. On a
 single shared Redis user, a node with write access could `HDEL` a revoked key's sealed revocation record and
 `HSET` the key's old record back, which makes the key work again. The seal and the revocation record stop a
 *forged* record; they cannot stop a Redis writer from deleting. Take the write access away instead, with one
@@ -249,32 +249,32 @@ Redis ACL user per role. This needs Redis or Valkey 7 or later (key-permission `
 passwords from the environment and writes only their SHA-256 hashes, so the output holds no secret:
 
 ```sh
-export HV2_ACL_CONTROL_PLANE_PASSWORD=$(openssl rand -hex 24)
-export HV2_ACL_NODE_PASSWORD=$(openssl rand -hex 24)
-export HV2_ACL_GATEWAY_PASSWORD=$(openssl rand -hex 24)
-tools/redis-acl.py --namespace default > /etc/redis/hypermachine.acl     # then: redis-server --aclfile ...
+export IH2_ACL_CONTROL_PLANE_PASSWORD=$(openssl rand -hex 24)
+export IH2_ACL_NODE_PASSWORD=$(openssl rand -hex 24)
+export IH2_ACL_GATEWAY_PASSWORD=$(openssl rand -hex 24)
+tools/redis-acl.py --namespace default > /etc/redis/ironhypervisor.acl     # then: redis-server --aclfile ...
 tools/redis-acl.py --namespace default --format commands                  # or ACL SETUSER lines for redis-cli
 ```
 
 | Role (user) | Reads and writes | Reads only | No access |
 |---|---|---|---|
-| control plane (`hv2-control-plane`) | every family | | |
-| node (`hv2-node`) | everything a node serves: nodes, sandboxes, ports, names, domains, private networks, events, usage, environments, webhooks | | **`managed-keys`, `managed-key-ids`, `managed-key-tombstones`, `team-telemetry`** |
-| native gateway (`hv2-gateway`) | | `nodes`, `node:*`, `sandboxes`, `sandbox:*`, `ports:*`, `public-ports` | everything else |
+| control plane (`ih2-control-plane`) | every family | | |
+| node (`ih2-node`) | everything a node serves: nodes, sandboxes, ports, names, domains, private networks, events, usage, environments, webhooks | | **`managed-keys`, `managed-key-ids`, `managed-key-tombstones`, `team-telemetry`** |
+| native gateway (`ih2-gateway`) | | `nodes`, `node:*`, `sandboxes`, `sandbox:*`, `ports:*`, `public-ports` | everything else |
 
 The `default` user is turned off. Give each process a URL that carries its user and password:
 
 ```sh
-hv2-control-plane --store redis://hv2-control-plane:$CP_PW@redis:6379 --managed-key-secret-file ...
-hv2-sandboxd      --cluster-store redis://hv2-node:$NODE_PW@redis:6379 ...
-HV2_STORE_URL=redis://hv2-gateway:$GW_PW@redis:6379 hv2-native-gateway ...
+ih2-control-plane --store redis://ih2-control-plane:$CP_PW@redis:6379 --managed-key-secret-file ...
+ih2-sandboxd      --cluster-store redis://ih2-node:$NODE_PW@redis:6379 ...
+IH2_STORE_URL=redis://ih2-gateway:$GW_PW@redis:6379 ih2-native-gateway ...
 ```
 
 Use hex passwords (no URL escaping needed) and `rediss://` as before. The key families are the single table in
-`tools/redis-acl.py`; `tools/redis-acl.py --check-source crates/hv2-cluster/src/store.rs` fails if `store.rs`
+`tools/redis-acl.py`; `tools/redis-acl.py --check-source crates/ih2-cluster/src/store.rs` fails if `store.rs`
 builds a family the table does not name, so run it when `store.rs` changes. The compose file and the
 sandbox Helm chart in `deploy/` apply these roles: compose runs `tools/redis-acl.py` in a `store-acl` job
-and needs `HV2_STORE_CONTROL_PLANE_PASSWORD`, `HV2_STORE_NODE_PASSWORD` and `HV2_STORE_GATEWAY_PASSWORD`;
+and needs `IH2_STORE_CONTROL_PLANE_PASSWORD`, `IH2_STORE_NODE_PASSWORD` and `IH2_STORE_GATEWAY_PASSWORD`;
 the chart renders the ACL from its embedded copy of the table (`files/redis-acl-table.txt`, kept equal to
 the script's table by `tools/redis-acl.py --check-file`, which CI runs), takes the passwords from the
 Secret keys `store-password-control-plane`, `-node` and `-gateway` (`auth.storePasswords.*`, generated
@@ -286,12 +286,12 @@ check; its evidence is in `docs/benchmarks/2026-11-17/redis-acl-roles`.
 
 ## Starting with no key
 
-With no `--api-key` (or `HV2_API_KEY`), no non-empty `--api-keys-file` and no `--sso-issuer`, nothing tells one
-caller from another, so every caller who can reach the port would be an administrator. `hv2-control-plane`
+With no `--api-key` (or `IH2_API_KEY`), no non-empty `--api-keys-file` and no `--sso-issuer`, nothing tells one
+caller from another, so every caller who can reach the port would be an administrator. `ih2-control-plane`
 therefore refuses to start, with an error naming `--allow-unauthenticated`. Pass that flag to run open anyway
 (for a throwaway local run); the control plane then logs a warning at every start. A managed-key secret
 (`--managed-key-secret-file`) does not count: managed keys are minted by an administrator, so on their own they
-authenticate nobody. `hv2-sandboxd` has the same flag for binding beyond loopback with no token.
+authenticate nobody. `ih2-sandboxd` has the same flag for binding beyond loopback with no token.
 
 With the API in use, "revoke all keys" is two actions: replace the file as above, and delete managed keys
 (list, then delete each id).
@@ -311,6 +311,6 @@ Authenticated V1/V2 sandbox creation records this principal in the internal sand
 
 [Owner API rotation verification](benchmarks/2026-10-03/owner-public-port-api/README.md) uses actual policy-file SIGHUP replacement through Redis/mTLS/KVM. The old key is refused, the replacement key retains the same owner and public allocation, and removal/reexposure work with the replacement. No credential change implicitly adopts an ownerless VM or transfers an existing VM to another principal.
 
-[Shipped CLI verification](benchmarks/2026-10-03/owner-public-port-cli/README.md) creates an owned VM through the V2 CLI command before native expose/list/remove. After actual SIGHUP rotation, the old CLI key is refused and the replacement retains the same creator/allocation. Commands take credentials from `HV2_API_KEY` and accept no owner override.
+[Shipped CLI verification](benchmarks/2026-10-03/owner-public-port-cli/README.md) creates an owned VM through the V2 CLI command before native expose/list/remove. After actual SIGHUP rotation, the old CLI key is refused and the replacement retains the same creator/allocation. Commands take credentials from `IH2_API_KEY` and accept no owner override.
 
-Administrator legacy adoption uses POST `/sandboxes/{id}/owner` or `hm sandbox vm adopt-owner ID --principal-id LABEL`. It requires a configured legacy administrator or an operator-role key with admin scope; sandbox scope and observer role are insufficient. It assigns only an unowned VM without legacy public-port reservations, never transfers an existing owner, and accepts same-principal retries. [Verified running/paused adoption and key rotation](benchmarks/2026-10-03/legacy-owner-adoption-workflow/README.md) retain the stable principal through fork and pause/resume.
+Administrator legacy adoption uses POST `/sandboxes/{id}/owner` or `ih sandbox vm adopt-owner ID --principal-id LABEL`. It requires a configured legacy administrator or an operator-role key with admin scope; sandbox scope and observer role are insufficient. It assigns only an unowned VM without legacy public-port reservations, never transfers an existing owner, and accepts same-principal retries. [Verified running/paused adoption and key rotation](benchmarks/2026-10-03/legacy-owner-adoption-workflow/README.md) retain the stable principal through fork and pause/resume.

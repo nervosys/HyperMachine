@@ -1,2905 +1,2905 @@
 {
   "operations": [
     {
-      "component": "hm-cli",
-      "id": "hm_get_agentic_capabilities",
+      "component": "ih-cli",
+      "id": "ih_get_agentic_capabilities",
       "method": "GET",
       "path": "/agentic/capabilities"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_agentic_ontology",
+      "component": "ih-cli",
+      "id": "ih_get_agentic_ontology",
       "method": "GET",
       "path": "/agentic/ontology"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_provider_config",
+      "component": "ih-cli",
+      "id": "ih_get_provider_config",
       "method": "GET",
       "path": "/agentic/providers/{provider}"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_agentic_schema",
+      "component": "ih-cli",
+      "id": "ih_get_agentic_schema",
       "method": "GET",
       "path": "/agentic/schema"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_agentic_schema_compact",
+      "component": "ih-cli",
+      "id": "ih_get_agentic_schema_compact",
       "method": "GET",
       "path": "/agentic/schema/compact"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_anthropic_tools",
+      "component": "ih-cli",
+      "id": "ih_get_anthropic_tools",
       "method": "GET",
       "path": "/agentic/tools/anthropic"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_gemini_tools",
+      "component": "ih-cli",
+      "id": "ih_get_gemini_tools",
       "method": "GET",
       "path": "/agentic/tools/gemini"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_openai_tools",
+      "component": "ih-cli",
+      "id": "ih_get_openai_tools",
       "method": "GET",
       "path": "/agentic/tools/openai"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_health",
+      "component": "ih-cli",
+      "id": "ih_get_health",
       "method": "GET",
       "path": "/health"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_mcp_http_delete",
+      "component": "ih-cli",
+      "id": "ih_mcp_http_delete",
       "method": "DELETE",
       "path": "/mcp"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_mcp_http_get",
+      "component": "ih-cli",
+      "id": "ih_mcp_http_get",
       "method": "GET",
       "path": "/mcp"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_mcp_http_post",
+      "component": "ih-cli",
+      "id": "ih_mcp_http_post",
       "method": "POST",
       "path": "/mcp"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_call_tool",
+      "component": "ih-cli",
+      "id": "ih_call_tool",
       "method": "POST",
       "path": "/mcp/call"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_list_tools",
+      "component": "ih-cli",
+      "id": "ih_list_tools",
       "method": "GET",
       "path": "/mcp/tools"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_list_vms",
+      "component": "ih-cli",
+      "id": "ih_list_vms",
       "method": "GET",
       "path": "/vms"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_create_vm",
+      "component": "ih-cli",
+      "id": "ih_create_vm",
       "method": "POST",
       "path": "/vms"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_delete_vm",
+      "component": "ih-cli",
+      "id": "ih_delete_vm",
       "method": "DELETE",
       "path": "/vms/{name}"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_vm",
+      "component": "ih-cli",
+      "id": "ih_get_vm",
       "method": "GET",
       "path": "/vms/{name}"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_get_vm_metrics",
+      "component": "ih-cli",
+      "id": "ih_get_vm_metrics",
       "method": "GET",
       "path": "/vms/{name}/metrics"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_execute_vm_script",
+      "component": "ih-cli",
+      "id": "ih_execute_vm_script",
       "method": "POST",
       "path": "/vms/{name}/script"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_start_vm",
+      "component": "ih-cli",
+      "id": "ih_start_vm",
       "method": "POST",
       "path": "/vms/{name}/start"
     },
     {
-      "component": "hm-cli",
-      "id": "hm_stop_vm",
+      "component": "ih-cli",
+      "id": "ih_stop_vm",
       "method": "POST",
       "path": "/vms/{name}/stop"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_agent_card",
       "method": "GET",
       "path": "/.well-known/agent.json"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_ai_plugin_manifest",
       "method": "GET",
       "path": "/.well-known/ai-plugin.json"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_affordances",
       "method": "GET",
       "path": "/agentic/affordances/{resource_type}/{state}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_composition_rules",
       "method": "GET",
       "path": "/agentic/compose"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_operation_contracts",
       "method": "GET",
       "path": "/agentic/contracts"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_resource_graph",
       "method": "GET",
       "path": "/agentic/graph"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_mcp_manifest",
       "method": "GET",
       "path": "/agentic/mcp"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_ontology",
       "method": "GET",
       "path": "/agentic/ontology"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "execute_plan",
       "method": "POST",
       "path": "/agentic/plans/execute"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "validate_plan",
       "method": "POST",
       "path": "/agentic/plans/validate"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_plan_templates",
       "method": "GET",
       "path": "/agentic/templates"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "instantiate_plan_template",
       "method": "POST",
       "path": "/agentic/templates"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_plan_template",
       "method": "GET",
       "path": "/agentic/templates/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_anthropic_tools",
       "method": "GET",
       "path": "/agentic/tools/anthropic"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_gemini_tools",
       "method": "GET",
       "path": "/agentic/tools/gemini"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_openai_tools",
       "method": "GET",
       "path": "/agentic/tools/openai"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_agents",
       "method": "GET",
       "path": "/api/v1/agents"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "spawn_agent",
       "method": "POST",
       "path": "/api/v1/agents"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_agent_fleet",
       "method": "GET",
       "path": "/api/v1/agents/fleet"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "reap_agents",
       "method": "POST",
       "path": "/api/v1/agents/reap"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "release_agent",
       "method": "DELETE",
       "path": "/api/v1/agents/{session_id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "publish_event",
       "method": "POST",
       "path": "/api/v1/events/publish"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "stream_events",
       "method": "GET",
       "path": "/api/v1/events/stream"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_webhooks",
       "method": "GET",
       "path": "/api/v1/events/webhooks"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "create_webhook",
       "method": "POST",
       "path": "/api/v1/events/webhooks"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "delete_webhook",
       "method": "DELETE",
       "path": "/api/v1/events/webhooks/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_webhook",
       "method": "GET",
       "path": "/api/v1/events/webhooks/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "stream_events_websocket",
       "method": "GET",
       "path": "/api/v1/events/ws"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_gpu_capacity",
       "method": "GET",
       "path": "/api/v1/gpu-fabric/capacity"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "register_gpu_vm_class",
       "method": "POST",
       "path": "/api/v1/gpu-fabric/capacity/classes"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_gpu_class_placement",
       "method": "GET",
       "path": "/api/v1/gpu-fabric/capacity/classes/{name}/placement"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "create_gpu_reservation",
       "method": "POST",
       "path": "/api/v1/gpu-fabric/capacity/reservations"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "cancel_gpu_reservation",
       "method": "DELETE",
       "path": "/api/v1/gpu-fabric/capacity/reservations/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_gpu_fleet",
       "method": "GET",
       "path": "/api/v1/gpu-fabric/fleet"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_gpu_topology",
       "method": "GET",
       "path": "/api/v1/gpu-fabric/topology"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "add_gpu_device",
       "method": "POST",
       "path": "/api/v1/gpu-fabric/topology/devices"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "add_gpu_link",
       "method": "POST",
       "path": "/api/v1/gpu-fabric/topology/links"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "find_gpu_placement",
       "method": "POST",
       "path": "/api/v1/gpu-fabric/topology/placement"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_full_health",
       "method": "GET",
       "path": "/api/v1/health/full"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_images",
       "method": "GET",
       "path": "/api/v1/images"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "register_image",
       "method": "POST",
       "path": "/api/v1/images"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "check_image_admission",
       "method": "POST",
       "path": "/api/v1/images/check-admission"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_image_registry_config",
       "method": "GET",
       "path": "/api/v1/images/config"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_image",
       "method": "GET",
       "path": "/api/v1/images/{reference}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "approve_image",
       "method": "POST",
       "path": "/api/v1/images/{reference}/approve"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "deny_image",
       "method": "POST",
       "path": "/api/v1/images/{reference}/deny"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "deprecate_image",
       "method": "POST",
       "path": "/api/v1/images/{reference}/deprecate"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "revoke_image",
       "method": "POST",
       "path": "/api/v1/images/{reference}/revoke"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_runtime_health",
       "method": "GET",
       "path": "/api/v1/runtime/health"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "run_runtime_maintenance",
       "method": "POST",
       "path": "/api/v1/runtime/maintenance"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_runtime_metrics",
       "method": "GET",
       "path": "/api/v1/runtime/metrics"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_runtime_metrics_prometheus",
       "method": "GET",
       "path": "/api/v1/runtime/metrics/prometheus"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "create_runtime_session",
       "method": "POST",
       "path": "/api/v1/runtime/sessions"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "destroy_runtime_session",
       "method": "DELETE",
       "path": "/api/v1/runtime/sessions/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_runtime_status",
       "method": "GET",
       "path": "/api/v1/runtime/status"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "run_runtime_workflow",
       "method": "POST",
       "path": "/api/v1/runtime/workflows"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "cancel_runtime_workflow",
       "method": "DELETE",
       "path": "/api/v1/runtime/workflows/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "advance_runtime_workflow_step",
       "method": "POST",
       "path": "/api/v1/runtime/workflows/{id}/steps/{step}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "submit_runtime_workload",
       "method": "POST",
       "path": "/api/v1/runtime/workloads"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "schedule_runtime_workloads",
       "method": "POST",
       "path": "/api/v1/runtime/workloads/schedule"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_vms",
       "method": "GET",
       "path": "/api/v1/vms"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "create_vm",
       "method": "POST",
       "path": "/api/v1/vms"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "delete_vm",
       "method": "DELETE",
       "path": "/api/v1/vms/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_vm",
       "method": "GET",
       "path": "/api/v1/vms/{id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_vm_console",
       "method": "GET",
       "path": "/api/v1/vms/{id}/console"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "exec_in_vm",
       "method": "POST",
       "path": "/api/v1/vms/{id}/exec"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_metrics",
       "method": "GET",
       "path": "/api/v1/vms/{id}/metrics"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "pause_vm",
       "method": "POST",
       "path": "/api/v1/vms/{id}/pause"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "resume_vm",
       "method": "POST",
       "path": "/api/v1/vms/{id}/resume"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "execute_script",
       "method": "POST",
       "path": "/api/v1/vms/{id}/script"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "start_vm",
       "method": "POST",
       "path": "/api/v1/vms/{id}/start"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "stop_vm",
       "method": "POST",
       "path": "/api/v1/vms/{id}/stop"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "list_vm_snapshots",
       "method": "GET",
       "path": "/api/v1/vms/{vm_id}/snapshots"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "create_vm_snapshot",
       "method": "POST",
       "path": "/api/v1/vms/{vm_id}/snapshots"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "delete_vm_snapshot",
       "method": "DELETE",
       "path": "/api/v1/vms/{vm_id}/snapshots/{snap_id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_vm_snapshot",
       "method": "GET",
       "path": "/api/v1/vms/{vm_id}/snapshots/{snap_id}"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "restore_vm_snapshot",
       "method": "POST",
       "path": "/api/v1/vms/{vm_id}/snapshots/{snap_id}/restore"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_health",
       "method": "GET",
       "path": "/health"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_liveness",
       "method": "GET",
       "path": "/health/live"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_readiness",
       "method": "GET",
       "path": "/health/ready"
     },
     {
-      "component": "hv2-api",
+      "component": "ih2-api",
       "id": "get_prometheus_metrics",
       "method": "GET",
       "path": "/metrics"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_identity_jwks",
       "method": "GET",
       "path": "/.well-known/jwks.json"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_identity_openid_configuration",
       "method": "GET",
       "path": "/.well-known/openid-configuration"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_push_access",
       "method": "GET",
       "path": "/api/object-storage/push-access"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_push_access_post",
       "method": "POST",
       "path": "/api/object-storage/push-access"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_s3_context_head",
       "method": "HEAD",
       "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_s3_context_put",
       "method": "PUT",
       "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_list_sandboxes",
       "method": "GET",
       "path": "/api/sandbox"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_create_sandbox",
       "method": "POST",
       "path": "/api/sandbox"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_list_sandboxes_paginated",
       "method": "GET",
       "path": "/api/sandbox/paginated"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_delete_sandbox",
       "method": "DELETE",
       "path": "/api/sandbox/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_get_sandbox",
       "method": "GET",
       "path": "/api/sandbox/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_sandbox_action",
       "method": "ANY",
       "path": "/api/sandbox/{id}/{action}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_sandbox_setting",
       "method": "ANY",
       "path": "/api/sandbox/{id}/{action}/{arg}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_list_snapshots",
       "method": "GET",
       "path": "/api/snapshots"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_get_snapshot",
       "method": "GET",
       "path": "/api/snapshots/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_toolbox",
       "method": "ANY",
       "path": "/api/toolbox/{id}/{*rest}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_create_context",
       "method": "POST",
       "path": "/api/v2/contexts"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_delete_context",
       "method": "DELETE",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_get_context",
       "method": "GET",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_upload_context",
       "method": "PUT",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_create_image",
       "method": "POST",
       "path": "/api/v2/images"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_get_image",
       "method": "GET",
       "path": "/api/v2/images/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_list_sandboxes",
       "method": "GET",
       "path": "/api/v2/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_create_sandbox",
       "method": "POST",
       "path": "/api/v2/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_search_sandboxes",
       "method": "GET",
       "path": "/api/v2/sandboxes/search"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_delete_sandbox",
       "method": "DELETE",
       "path": "/api/v2/sandboxes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_get_sandbox",
       "method": "GET",
       "path": "/api/v2/sandboxes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_sandbox_action",
       "method": "ANY",
       "path": "/api/v2/sandboxes/{id}/{action}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_v2_toolbox",
       "method": "ANY",
       "path": "/api/v2/toolbox/{id}/{*rest}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_list_volumes",
       "method": "GET",
       "path": "/api/volumes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_create_volume",
       "method": "POST",
       "path": "/api/volumes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_get_volume_by_name",
       "method": "GET",
       "path": "/api/volumes/by-name/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_delete_volume",
       "method": "DELETE",
       "path": "/api/volumes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "daytona_get_volume",
       "method": "GET",
       "path": "/api/volumes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_callback",
       "method": "GET",
       "path": "/auth/callback"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_cli_token",
       "method": "POST",
       "path": "/auth/cli-token"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_guest_handoff",
       "method": "GET",
       "path": "/auth/guest"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_login",
       "method": "GET",
       "path": "/auth/login"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_logout",
       "method": "POST",
       "path": "/auth/logout"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "sso_session",
       "method": "GET",
       "path": "/auth/session"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_cluster_events",
       "method": "GET",
       "path": "/cluster/events"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_cluster_nodes",
       "method": "GET",
       "path": "/cluster/nodes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_node_pending_registrations",
       "method": "GET",
       "path": "/cluster/nodes/{node}/registrations/pending"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "reconcile_node_sandbox_registration",
       "method": "POST",
       "path": "/cluster/nodes/{node}/sandboxes/{id}/registration/reconcile"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_environments",
       "method": "GET",
       "path": "/environments"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_environment",
       "method": "DELETE",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_environment",
       "method": "GET",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "put_environment",
       "method": "PUT",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_events",
       "method": "GET",
       "path": "/events/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_events",
       "method": "GET",
       "path": "/events/sandboxes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_webhooks",
       "method": "GET",
       "path": "/events/webhooks"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_sandbox_webhook",
       "method": "POST",
       "path": "/events/webhooks"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_sandbox_webhook",
       "method": "DELETE",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_webhook",
       "method": "GET",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "update_sandbox_webhook",
       "method": "PATCH",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_webhook_deliveries",
       "method": "GET",
       "path": "/events/webhooks/{id}/deliveries"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_webhook_stats",
       "method": "GET",
       "path": "/events/webhooks/{id}/stats"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_control_plane_health",
       "method": "GET",
       "path": "/health"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_managed_keys",
       "method": "GET",
       "path": "/keys"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_managed_key",
       "method": "POST",
       "path": "/keys"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "revoke_managed_key",
       "method": "DELETE",
       "path": "/keys/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machines",
       "method": "GET",
       "path": "/machines"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_machine",
       "method": "POST",
       "path": "/machines"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_machine",
       "method": "DELETE",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine",
       "method": "GET",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "resize_machine",
       "method": "PATCH",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine_console",
       "method": "GET",
       "path": "/machines/{name}/console"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "send_machine_console_input",
       "method": "POST",
       "path": "/machines/{name}/console"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "exec_in_machine",
       "method": "POST",
       "path": "/machines/{name}/exec"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "read_machine_file",
       "method": "GET",
       "path": "/machines/{name}/files"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "write_machine_file",
       "method": "PUT",
       "path": "/machines/{name}/files"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine_network_decisions",
       "method": "GET",
       "path": "/machines/{name}/network/decisions"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_ports",
       "method": "GET",
       "path": "/machines/{name}/ports"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "publish_machine_port",
       "method": "POST",
       "path": "/machines/{name}/ports"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "unpublish_machine_port",
       "method": "DELETE",
       "path": "/machines/{name}/ports/{hostPort}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "open_machine_reverse_port",
       "method": "GET",
       "path": "/machines/{name}/ports/{hostPort}/reverse"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_processes",
       "method": "GET",
       "path": "/machines/{name}/processes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_prompts",
       "method": "GET",
       "path": "/machines/{name}/prompts"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "start_machine_prompt",
       "method": "POST",
       "path": "/machines/{name}/prompts"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine_prompt",
       "method": "GET",
       "path": "/machines/{name}/prompts/{promptID}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "interrupt_machine_prompt",
       "method": "POST",
       "path": "/machines/{name}/prompts/{promptID}/interrupt"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_runs",
       "method": "GET",
       "path": "/machines/{name}/runs"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "start_machine_run",
       "method": "POST",
       "path": "/machines/{name}/runs"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine_run",
       "method": "GET",
       "path": "/machines/{name}/runs/{runID}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "signal_machine_run",
       "method": "POST",
       "path": "/machines/{name}/runs/{runID}/signal"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "write_machine_run_stdin",
       "method": "POST",
       "path": "/machines/{name}/runs/{runID}/stdin"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_snapshots",
       "method": "GET",
       "path": "/machines/{name}/snapshots"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "take_machine_snapshot",
       "method": "POST",
       "path": "/machines/{name}/snapshots"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_machine_snapshot",
       "method": "DELETE",
       "path": "/machines/{name}/snapshots/{snapshotID}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_machine_snapshot",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "archive_machine_snapshot_directory",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/archive"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "download_machine_snapshot_disk",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/disk"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "read_machine_snapshot_file",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/file"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_machine_snapshot_files",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/files"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "restore_machine_snapshot",
       "method": "POST",
       "path": "/machines/{name}/snapshots/{snapshotID}/restore"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "control_machine",
       "method": "POST",
       "path": "/machines/{name}/{action}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_metrics_exposition",
       "method": "GET",
       "path": "/metrics"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "resolve_sandbox_name",
       "method": "GET",
       "path": "/sandbox-names/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandboxes",
       "method": "GET",
       "path": "/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_sandbox",
       "method": "POST",
       "path": "/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandboxes_metrics",
       "method": "GET",
       "path": "/sandboxes/metrics"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_sandbox",
       "method": "DELETE",
       "path": "/sandboxes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox",
       "method": "GET",
       "path": "/sandboxes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_checkpoints",
       "method": "GET",
       "path": "/sandboxes/{id}/checkpoints"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_sandbox_checkpoint",
       "method": "POST",
       "path": "/sandboxes/{id}/checkpoints"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_sandbox_checkpoint",
       "method": "DELETE",
       "path": "/sandboxes/{id}/checkpoints/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "archive_sandbox_checkpoint_directory",
       "method": "GET",
       "path": "/sandboxes/{id}/checkpoints/{name}/archive"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "read_sandbox_checkpoint_file",
       "method": "GET",
       "path": "/sandboxes/{id}/checkpoints/{name}/file"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_checkpoint_files",
       "method": "GET",
       "path": "/sandboxes/{id}/checkpoints/{name}/files"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "restore_sandbox_checkpoint",
       "method": "POST",
       "path": "/sandboxes/{id}/checkpoints/{name}/restore"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_commands",
       "method": "GET",
       "path": "/sandboxes/{id}/commands"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_command",
       "method": "GET",
       "path": "/sandboxes/{id}/commands/{n}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "connect_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/connect"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_domains",
       "method": "GET",
       "path": "/sandboxes/{id}/domains"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "unbind_sandbox_domain",
       "method": "DELETE",
       "path": "/sandboxes/{id}/domains/{domain}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "bind_sandbox_domain",
       "method": "PUT",
       "path": "/sandboxes/{id}/domains/{domain}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_domain_challenge",
       "method": "GET",
       "path": "/sandboxes/{id}/domains/{domain}/challenge"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "exec_in_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/exec"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "fork_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/fork"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_logs",
       "method": "GET",
       "path": "/sandboxes/{id}/logs"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_metrics",
       "method": "GET",
       "path": "/sandboxes/{id}/metrics"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "assign_sandbox_name",
       "method": "PUT",
       "path": "/sandboxes/{id}/names/{name}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "update_sandbox_network",
       "method": "PUT",
       "path": "/sandboxes/{id}/network"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_network_decisions",
       "method": "GET",
       "path": "/sandboxes/{id}/network/decisions"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "adopt_sandbox_owner",
       "method": "POST",
       "path": "/sandboxes/{id}/owner"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "pause_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/pause"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "open_sandbox_reverse_tunnel",
       "method": "GET",
       "path": "/sandboxes/{id}/ports/{port}/reverse"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "open_sandbox_tcp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{id}/ports/{port}/tcp"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "open_sandbox_udp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{id}/ports/{port}/udp"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "open_sandbox_udp6_tunnel",
       "method": "GET",
       "path": "/sandboxes/{id}/ports/{port}/udp6"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_private_networks",
       "method": "GET",
       "path": "/sandboxes/{id}/private-networks"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "set_sandbox_private_networks",
       "method": "PUT",
       "path": "/sandboxes/{id}/private-networks"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_processes",
       "method": "GET",
       "path": "/sandboxes/{id}/processes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandbox_public_ports",
       "method": "GET",
       "path": "/sandboxes/{id}/public-ports"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "remove_sandbox_public_port",
       "method": "DELETE",
       "path": "/sandboxes/{id}/public-ports/{port}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "reserve_sandbox_public_port",
       "method": "PUT",
       "path": "/sandboxes/{id}/public-ports/{port}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "refresh_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/refreshes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "resize_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/resize"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "resume_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/resume"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "snapshot_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/snapshots"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_standby",
       "method": "GET",
       "path": "/sandboxes/{id}/standby"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "standby_sandbox",
       "method": "POST",
       "path": "/sandboxes/{id}/standby"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "set_sandbox_timeout",
       "method": "POST",
       "path": "/sandboxes/{id}/timeout"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_web_sharing",
       "method": "GET",
       "path": "/sandboxes/{id}/web-sharing"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "set_sandbox_web_sharing",
       "method": "PUT",
       "path": "/sandboxes/{id}/web-sharing"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_snapshots",
       "method": "GET",
       "path": "/snapshots"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_team_members",
       "method": "GET",
       "path": "/teams/{team}/members"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_team_telemetry",
       "method": "DELETE",
       "path": "/telemetry"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_team_telemetry",
       "method": "GET",
       "path": "/telemetry"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "put_team_telemetry",
       "method": "PUT",
       "path": "/telemetry"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_templates",
       "method": "GET",
       "path": "/templates"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "build_template_from_image",
       "method": "POST",
       "path": "/templates"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_template_alias",
       "method": "GET",
       "path": "/templates/aliases/{alias}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_template_snapshot",
       "method": "DELETE",
       "path": "/templates/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_template_build_status",
       "method": "GET",
       "path": "/templates/{id}/builds/{build}/status"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_template_file_link",
       "method": "GET",
       "path": "/templates/{id}/files/{hash}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "upload_template_files",
       "method": "PUT",
       "path": "/templates/{id}/files/{hash}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_template_shares",
       "method": "GET",
       "path": "/templates/{id}/shares"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "unshare_template_snapshot",
       "method": "DELETE",
       "path": "/templates/{id}/shares/{team}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "share_template_snapshot",
       "method": "PUT",
       "path": "/templates/{id}/shares/{team}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_control_plane_ui",
       "method": "GET",
       "path": "/ui"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_usage",
       "method": "GET",
       "path": "/usage"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_sandboxes_v2",
       "method": "GET",
       "path": "/v2/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_sandbox_v2",
       "method": "POST",
       "path": "/v2/sandboxes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "connect_sandbox_v2",
       "method": "POST",
       "path": "/v2/sandboxes/{id}/connect"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_sandbox_logs_v2",
       "method": "GET",
       "path": "/v2/sandboxes/{id}/logs"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "start_template_build",
       "method": "POST",
       "path": "/v2/templates/{id}/builds/{build}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "request_template_build",
       "method": "POST",
       "path": "/v3/templates"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "volume_content_dir",
       "method": "ANY",
       "path": "/volumecontent/{id}/dir"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "volume_content_file",
       "method": "ANY",
       "path": "/volumecontent/{id}/file"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "volume_content_path",
       "method": "ANY",
       "path": "/volumecontent/{id}/path"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "list_volumes",
       "method": "GET",
       "path": "/volumes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "create_volume",
       "method": "POST",
       "path": "/volumes"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "delete_volume",
       "method": "DELETE",
       "path": "/volumes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "get_volume",
       "method": "GET",
       "path": "/volumes/{id}"
     },
     {
-      "component": "hv2-cluster",
+      "component": "ih2-cluster",
       "id": "rotate_volume_token",
       "method": "POST",
       "path": "/volumes/{id}/token"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list",
       "method": "GET",
       "path": "/api/v1/jobs"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_submit",
       "method": "POST",
       "path": "/api/v1/jobs"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_get",
       "method": "GET",
       "path": "/api/v1/jobs/{id}"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_cancel",
       "method": "POST",
       "path": "/api/v1/jobs/{id}/cancel"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_get_logs",
       "method": "GET",
       "path": "/api/v1/jobs/{id}/logs"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list_schedules",
       "method": "GET",
       "path": "/api/v1/schedules"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_get_schedule",
       "method": "GET",
       "path": "/api/v1/schedules/{id}"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_create_schedule",
       "method": "POST",
       "path": "/api/v1/schedules/{id}"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_cancel_schedule",
       "method": "POST",
       "path": "/api/v1/schedules/{id}/cancel"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list_occurrences",
       "method": "GET",
       "path": "/api/v1/schedules/{id}/occurrences"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_publish_schedule",
       "method": "POST",
       "path": "/api/v1/schedules/{id}/publish"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_get_receipt",
       "method": "GET",
       "path": "/api/v1/schedules/{id}/receipts/{scheduled_ms}"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_record_receipt",
       "method": "POST",
       "path": "/api/v1/schedules/{id}/receipts/{scheduled_ms}"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list_shields",
       "method": "GET",
       "path": "/shields"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_load_shield",
       "method": "POST",
       "path": "/shields"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_attest_shields",
       "method": "POST",
       "path": "/shields/attestation"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_apply_shield_directive",
       "method": "POST",
       "path": "/shields/directives"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list_shield_events",
       "method": "GET",
       "path": "/shields/events"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_list_shield_hits",
       "method": "GET",
       "path": "/shields/hits"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_reload_shield_keyring",
       "method": "POST",
       "path": "/shields/keyring"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_propose_shield",
       "method": "POST",
       "path": "/shields/proposals"
     },
     {
-      "component": "hv2-jobs",
+      "component": "ih2-jobs",
       "id": "jobs_withdraw_shield_proposal",
       "method": "DELETE",
       "path": "/shields/proposals/{digest}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_identity_jwks",
       "method": "GET",
       "path": "/.well-known/jwks.json"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_identity_openid_configuration",
       "method": "GET",
       "path": "/.well-known/openid-configuration"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_push_access",
       "method": "GET",
       "path": "/api/object-storage/push-access"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_push_access_post",
       "method": "POST",
       "path": "/api/object-storage/push-access"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_s3_context_head",
       "method": "HEAD",
       "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_s3_context_put",
       "method": "PUT",
       "path": "/api/object-storage/s3/{bucket}/{*key}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_list_sandboxes",
       "method": "GET",
       "path": "/api/sandbox"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_create_sandbox",
       "method": "POST",
       "path": "/api/sandbox"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_list_sandboxes_paginated",
       "method": "GET",
       "path": "/api/sandbox/paginated"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_delete_sandbox",
       "method": "DELETE",
       "path": "/api/sandbox/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_get_sandbox",
       "method": "GET",
       "path": "/api/sandbox/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_sandbox_action",
       "method": "ANY",
       "path": "/api/sandbox/{id}/{action}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_sandbox_setting",
       "method": "ANY",
       "path": "/api/sandbox/{id}/{action}/{arg}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_list_snapshots",
       "method": "GET",
       "path": "/api/snapshots"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_get_snapshot",
       "method": "GET",
       "path": "/api/snapshots/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_toolbox",
       "method": "ANY",
       "path": "/api/toolbox/{id}/{*rest}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_create_context",
       "method": "POST",
       "path": "/api/v2/contexts"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_delete_context",
       "method": "DELETE",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_get_context",
       "method": "GET",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_upload_context",
       "method": "PUT",
       "path": "/api/v2/contexts/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_create_image",
       "method": "POST",
       "path": "/api/v2/images"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_get_image",
       "method": "GET",
       "path": "/api/v2/images/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_list_sandboxes",
       "method": "GET",
       "path": "/api/v2/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_create_sandbox",
       "method": "POST",
       "path": "/api/v2/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_search_sandboxes",
       "method": "GET",
       "path": "/api/v2/sandboxes/search"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_delete_sandbox",
       "method": "DELETE",
       "path": "/api/v2/sandboxes/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_get_sandbox",
       "method": "GET",
       "path": "/api/v2/sandboxes/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_sandbox_action",
       "method": "ANY",
       "path": "/api/v2/sandboxes/{id}/{action}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_v2_toolbox",
       "method": "ANY",
       "path": "/api/v2/toolbox/{id}/{*rest}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_list_volumes",
       "method": "GET",
       "path": "/api/volumes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_create_volume",
       "method": "POST",
       "path": "/api/volumes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_get_volume_by_name",
       "method": "GET",
       "path": "/api/volumes/by-name/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_delete_volume",
       "method": "DELETE",
       "path": "/api/volumes/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_daytona_get_volume",
       "method": "GET",
       "path": "/api/volumes/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_disks",
       "method": "GET",
       "path": "/disks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_disk",
       "method": "POST",
       "path": "/disks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_disk",
       "method": "DELETE",
       "path": "/disks/{diskID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_disk",
       "method": "GET",
       "path": "/disks/{diskID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_environments",
       "method": "GET",
       "path": "/environments"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_environment",
       "method": "DELETE",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_environment",
       "method": "GET",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_put_environment",
       "method": "PUT",
       "path": "/environments/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_events",
       "method": "GET",
       "path": "/events/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_events",
       "method": "GET",
       "path": "/events/sandboxes/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_webhooks",
       "method": "GET",
       "path": "/events/webhooks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_sandbox_webhook",
       "method": "POST",
       "path": "/events/webhooks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_sandbox_webhook",
       "method": "DELETE",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_webhook",
       "method": "GET",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_update_sandbox_webhook",
       "method": "PATCH",
       "path": "/events/webhooks/{id}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_webhook_deliveries",
       "method": "GET",
       "path": "/events/webhooks/{id}/deliveries"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_webhook_stats",
       "method": "GET",
       "path": "/events/webhooks/{id}/stats"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machines",
       "method": "GET",
       "path": "/machines"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_machine",
       "method": "POST",
       "path": "/machines"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_machine",
       "method": "DELETE",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine",
       "method": "GET",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_resize_machine",
       "method": "PATCH",
       "path": "/machines/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_console",
       "method": "GET",
       "path": "/machines/{name}/console"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_send_machine_console_input",
       "method": "POST",
       "path": "/machines/{name}/console"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_conversations",
       "method": "GET",
       "path": "/machines/{name}/conversations"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_machine_conversation",
       "method": "POST",
       "path": "/machines/{name}/conversations"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_machine_conversation",
       "method": "DELETE",
       "path": "/machines/{name}/conversations/{conversation}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_conversation",
       "method": "GET",
       "path": "/machines/{name}/conversations/{conversation}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_interrupt_machine_conversation",
       "method": "POST",
       "path": "/machines/{name}/conversations/{conversation}/interrupt"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_send_machine_conversation_message",
       "method": "POST",
       "path": "/machines/{name}/conversations/{conversation}/messages"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_conversation_transcript",
       "method": "GET",
       "path": "/machines/{name}/conversations/{conversation}/transcript"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_desktop",
       "method": "GET",
       "path": "/machines/{name}/desktop"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_act_on_machine_desktop",
       "method": "POST",
       "path": "/machines/{name}/desktop/actions"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_desktop_screenshot",
       "method": "GET",
       "path": "/machines/{name}/desktop/screenshot"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_exec_in_machine",
       "method": "POST",
       "path": "/machines/{name}/exec"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_read_machine_file",
       "method": "GET",
       "path": "/machines/{name}/files"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_write_machine_file",
       "method": "PUT",
       "path": "/machines/{name}/files"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_network_decisions",
       "method": "GET",
       "path": "/machines/{name}/network/decisions"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_ports",
       "method": "GET",
       "path": "/machines/{name}/ports"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_publish_machine_port",
       "method": "POST",
       "path": "/machines/{name}/ports"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_unpublish_machine_port",
       "method": "DELETE",
       "path": "/machines/{name}/ports/{hostPort}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_machine_reverse_port",
       "method": "GET",
       "path": "/machines/{name}/ports/{hostPort}/reverse"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_processes",
       "method": "GET",
       "path": "/machines/{name}/processes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_prompts",
       "method": "GET",
       "path": "/machines/{name}/prompts"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_start_machine_prompt",
       "method": "POST",
       "path": "/machines/{name}/prompts"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_prompt",
       "method": "GET",
       "path": "/machines/{name}/prompts/{promptID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_interrupt_machine_prompt",
       "method": "POST",
       "path": "/machines/{name}/prompts/{promptID}/interrupt"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_runs",
       "method": "GET",
       "path": "/machines/{name}/runs"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_start_machine_run",
       "method": "POST",
       "path": "/machines/{name}/runs"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_run",
       "method": "GET",
       "path": "/machines/{name}/runs/{runID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_signal_machine_run",
       "method": "POST",
       "path": "/machines/{name}/runs/{runID}/signal"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_write_machine_run_stdin",
       "method": "POST",
       "path": "/machines/{name}/runs/{runID}/stdin"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_snapshots",
       "method": "GET",
       "path": "/machines/{name}/snapshots"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_take_machine_snapshot",
       "method": "POST",
       "path": "/machines/{name}/snapshots"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_machine_snapshot",
       "method": "DELETE",
       "path": "/machines/{name}/snapshots/{snapshotID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_machine_snapshot",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_archive_machine_snapshot_directory",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/archive"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_download_machine_snapshot_disk",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/disk"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_read_machine_snapshot_file",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/file"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_machine_snapshot_files",
       "method": "GET",
       "path": "/machines/{name}/snapshots/{snapshotID}/files"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_restore_machine_snapshot",
       "method": "POST",
       "path": "/machines/{name}/snapshots/{snapshotID}/restore"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_control_machine",
       "method": "POST",
       "path": "/machines/{name}/{action}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_metrics_exposition",
       "method": "GET",
       "path": "/metrics"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_local_networks",
       "method": "GET",
       "path": "/networks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_local_network",
       "method": "POST",
       "path": "/networks"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_local_network",
       "method": "DELETE",
       "path": "/networks/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_local_network",
       "method": "GET",
       "path": "/networks/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_connect_sandbox_to_local_network",
       "method": "POST",
       "path": "/networks/{name}/connect"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_disconnect_sandbox_from_local_network",
       "method": "POST",
       "path": "/networks/{name}/disconnect"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_warm_pool",
       "method": "GET",
       "path": "/pool"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_pending_registrations",
       "method": "GET",
       "path": "/registrations/pending"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandboxes",
       "method": "GET",
       "path": "/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_sandbox",
       "method": "POST",
       "path": "/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandboxes_metrics",
       "method": "GET",
       "path": "/sandboxes/metrics"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_sandbox",
       "method": "DELETE",
       "path": "/sandboxes/{sandboxID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_checkpoints",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/checkpoints"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_sandbox_checkpoint",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/checkpoints"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_sandbox_checkpoint",
       "method": "DELETE",
       "path": "/sandboxes/{sandboxID}/checkpoints/{name}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_archive_sandbox_checkpoint_directory",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/checkpoints/{name}/archive"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_read_sandbox_checkpoint_file",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/checkpoints/{name}/file"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_checkpoint_files",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/checkpoints/{name}/files"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_restore_sandbox_checkpoint",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/checkpoints/{name}/restore"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_commands",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/commands"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_command",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/commands/{n}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_connect_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/connect"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_exec_in_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/exec"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_fork_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/fork"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_logs",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/logs"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_metrics",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/metrics"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_update_sandbox_network",
       "method": "PUT",
       "path": "/sandboxes/{sandboxID}/network"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_network_decisions",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/network/decisions"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_adopt_sandbox_owner",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/owner"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_pause_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/pause"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_reverse_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/ports/{port}/reverse"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_tcp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/ports/{port}/tcp"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_udp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/ports/{port}/udp"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_udp6_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/ports/{port}/udp6"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_private_tcp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/private-ports/{port}/tcp"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_open_sandbox_private_udp_tunnel",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/private-ports/{port}/udp"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandbox_processes",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/processes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_reboot_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/reboot"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_refresh_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/refreshes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_reconcile_sandbox_registration",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/registration/reconcile"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_resize_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/resize"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_resume_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/resume"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_snapshot_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/snapshots"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_standby",
       "method": "GET",
       "path": "/sandboxes/{sandboxID}/standby"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_standby_sandbox",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/standby"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_set_sandbox_timeout",
       "method": "POST",
       "path": "/sandboxes/{sandboxID}/timeout"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_shields",
       "method": "GET",
       "path": "/shields"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_load_shield",
       "method": "POST",
       "path": "/shields"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_attest_shields",
       "method": "POST",
       "path": "/shields/attestation"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_apply_shield_directive",
       "method": "POST",
       "path": "/shields/directives"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_shield_events",
       "method": "GET",
       "path": "/shields/events"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_shield_hits",
       "method": "GET",
       "path": "/shields/hits"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_reload_shield_keyring",
       "method": "POST",
       "path": "/shields/keyring"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_propose_shield",
       "method": "POST",
       "path": "/shields/proposals"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_withdraw_shield_proposal",
       "method": "DELETE",
       "path": "/shields/proposals/{digest}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_snapshots",
       "method": "GET",
       "path": "/snapshots"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_templates",
       "method": "GET",
       "path": "/templates"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_build_template_from_image",
       "method": "POST",
       "path": "/templates"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_template_alias",
       "method": "GET",
       "path": "/templates/aliases/{alias}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_template_snapshot",
       "method": "DELETE",
       "path": "/templates/{templateID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_template_build_status",
       "method": "GET",
       "path": "/templates/{templateID}/builds/{buildID}/status"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_template_file_link",
       "method": "GET",
       "path": "/templates/{templateID}/files/{hash}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_upload_template_files",
       "method": "PUT",
       "path": "/templates/{templateID}/files/{hash}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_unshare_template_snapshot",
       "method": "DELETE",
       "path": "/templates/{templateID}/shares/{team}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_share_template_snapshot",
       "method": "PUT",
       "path": "/templates/{templateID}/shares/{team}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_usage",
       "method": "GET",
       "path": "/usage"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_sandboxes_v2",
       "method": "GET",
       "path": "/v2/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_sandbox_v2",
       "method": "POST",
       "path": "/v2/sandboxes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_connect_sandbox_v2",
       "method": "POST",
       "path": "/v2/sandboxes/{sandboxID}/connect"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_sandbox_logs_v2",
       "method": "GET",
       "path": "/v2/sandboxes/{sandboxID}/logs"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_start_template_build",
       "method": "POST",
       "path": "/v2/templates/{templateID}/builds/{buildID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_extract_template_files",
       "method": "POST",
       "path": "/v2/templates/{templateID}/extract"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_request_template_build",
       "method": "POST",
       "path": "/v3/templates"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_volume_dir",
       "method": "GET",
       "path": "/volumecontent/{volumeID}/dir"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_make_volume_dir",
       "method": "POST",
       "path": "/volumecontent/{volumeID}/dir"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_read_volume_file",
       "method": "GET",
       "path": "/volumecontent/{volumeID}/file"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_write_volume_file",
       "method": "PUT",
       "path": "/volumecontent/{volumeID}/file"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_remove_volume_path",
       "method": "DELETE",
       "path": "/volumecontent/{volumeID}/path"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_stat_volume_path",
       "method": "GET",
       "path": "/volumecontent/{volumeID}/path"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_update_volume_path",
       "method": "PATCH",
       "path": "/volumecontent/{volumeID}/path"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_list_volumes",
       "method": "GET",
       "path": "/volumes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_create_volume",
       "method": "POST",
       "path": "/volumes"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_delete_volume",
       "method": "DELETE",
       "path": "/volumes/{volumeID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_get_volume",
       "method": "GET",
       "path": "/volumes/{volumeID}"
     },
     {
-      "component": "hv2-sandboxd",
+      "component": "ih2-sandboxd",
       "id": "node_rotate_volume_token",
       "method": "POST",
       "path": "/volumes/{volumeID}/token"

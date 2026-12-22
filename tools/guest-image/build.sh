@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Build the sandbox guest's initramfs: busybox, hv2-guest-agentd, and this
+# Build the sandbox guest's initramfs: busybox, ih2-guest-agentd, and this
 # directory's init, plus whatever else a template needs.
 #
 #   tools/guest-image/build.sh -o guest.cpio.gz \
-#       [--busybox /bin/busybox] [--agent path/to/hv2-guest-agentd] \
+#       [--busybox /bin/busybox] [--agent path/to/ih2-guest-agentd] \
 #       [--extra /path/to/curl[:NAME] ...] [--ca-bundle /etc/ssl/certs/ca-certificates.crt] \
 #       [--rootfs DIR]   # start from a root filesystem, e.g. from-oci.sh's
 #       [--init FILE]    # PID 1; init in this directory by default, or init-systemd
 #       [--no-busybox]   # no busybox, no /bin/sh, no bash shim: only --init (required, static,
-#                        # e.g. hv2-guest-agentd as PID 1), the agent, the --extra binaries and
+#                        # e.g. ih2-guest-agentd as PID 1), the agent, the --extra binaries and
 #                        # empty directories. Cannot be combined with --rootfs.
 #
 # Every binary must be static: the image has no libc of its own. The agent is
 # built static by default if --agent is not given:
 #
 #   RUSTFLAGS="-C target-feature=+crt-static" cargo build --release \
-#       -p hv2-guest-agent --target x86_64-unknown-linux-gnu
+#       -p ih2-guest-agent --target x86_64-unknown-linux-gnu
 #
 # Needs no root: files are recorded as owned by root in the archive (cpio -R),
 # not chowned on disk. Deterministic up to the inputs: fixed mtimes, sorted
@@ -49,7 +49,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$out" ] || { echo "build.sh: -o OUTPUT is required" >&2; exit 2; }
 if [ "$no_busybox" = 1 ]; then
-    [ -n "$init" ] || { echo "build.sh: --no-busybox needs --init FILE (a static PID 1, e.g. hv2-guest-agentd)" >&2; exit 2; }
+    [ -n "$init" ] || { echo "build.sh: --no-busybox needs --init FILE (a static PID 1, e.g. ih2-guest-agentd)" >&2; exit 2; }
     [ -z "$rootfs" ] || { echo "build.sh: --no-busybox cannot be combined with --rootfs (it brings its own shell)" >&2; exit 2; }
 fi
 : "${init:=$here/init}"
@@ -76,9 +76,9 @@ fi
 
 if [ -z "$agent" ]; then
     (cd "$repo" && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release \
-        -p hv2-guest-agent --target x86_64-unknown-linux-gnu \
+        -p ih2-guest-agent --target x86_64-unknown-linux-gnu \
         --target-dir "$repo/target/guest-image") >&2
-    agent="$repo/target/guest-image/x86_64-unknown-linux-gnu/release/hv2-guest-agentd"
+    agent="$repo/target/guest-image/x86_64-unknown-linux-gnu/release/ih2-guest-agentd"
 fi
 static "$agent"
 
@@ -92,13 +92,13 @@ if [ -n "$rootfs" ]; then
 fi
 if [ "$no_busybox" = 1 ]; then
     mkdir -p "$root"/{bin,dev,proc,sys,tmp,etc,root}
-    install -m 0755 "$agent" "$root/bin/hv2-guest-agentd"
+    install -m 0755 "$agent" "$root/bin/ih2-guest-agentd"
     install -m 0755 "$init" "$root/init"
 else
     mkdir -p "$root"/{bin,sbin,dev,proc,sys,tmp,etc,root}
     install -m 0755 "$busybox" "$root/bin/busybox"
     [ -e "$root/bin/sh" ] || [ -L "$root/bin/sh" ] || ln -s busybox "$root/bin/sh"
-    install -m 0755 "$agent" "$root/bin/hv2-guest-agentd"
+    install -m 0755 "$agent" "$root/bin/ih2-guest-agentd"
     install -m 0755 "$init" "$root/init"
     # The SDK runs everything through /bin/bash; an --extra named bash, or the
     # rootfs's own, replaces this.

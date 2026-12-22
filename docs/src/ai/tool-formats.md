@@ -1,6 +1,6 @@
 # LLM Tool Formats
 
-HyperMachine provides tool definitions in native formats for each major LLM provider.
+IronHypervisor provides tool definitions in native formats for each major LLM provider.
 
 ## OpenAI Format
 
@@ -58,7 +58,7 @@ import openai
 import requests
 import json
 
-# Fetch HyperMachine tools
+# Fetch IronHypervisor tools
 tools = requests.get("http://localhost:8080/agentic/tools/openai").json()
 
 # Create OpenAI client
@@ -140,7 +140,7 @@ import anthropic
 import requests
 import json
 
-# Fetch HyperMachine tools
+# Fetch IronHypervisor tools
 tools = requests.get("http://localhost:8080/agentic/tools/anthropic").json()
 
 # Create Anthropic client
@@ -221,7 +221,7 @@ curl http://localhost:8080/agentic/tools/gemini
 import google.generativeai as genai
 import requests
 
-# Fetch HyperMachine tools
+# Fetch IronHypervisor tools
 tools_response = requests.get("http://localhost:8080/agentic/tools/gemini").json()
 
 # Convert to Gemini format
@@ -253,7 +253,7 @@ for part in response.parts:
 
 ## Tool Name Mapping
 
-HyperMachine uses dot notation internally, but LLMs often prefer underscores:
+IronHypervisor uses dot notation internally, but LLMs often prefer underscores:
 
 | Internal Name        | LLM Name             |
 | -------------------- | -------------------- |
@@ -289,7 +289,7 @@ The MCP server automatically handles this translation.
 You can extend the tool set with custom operations:
 
 ```rust
-// In your HyperMachine extension
+// In your IronHypervisor extension
 #[mcp_tool]
 pub fn my_custom_tool(
     #[description("Input parameter")]

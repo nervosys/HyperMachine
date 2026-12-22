@@ -47,8 +47,8 @@ python_package() {
   mkdir "$work/src"
   cp -r "$here/sdk/python/." "$work/src/"
   "$build" -m build --outdir "$dist" "$work/src"
-  wheel=$(ls "$dist"/hypermachine-*.whl)
-  sdist=$(ls "$dist"/hypermachine-*.tar.gz)
+  wheel=$(ls "$dist"/ironhypervisor-*.whl)
+  sdist=$(ls "$dist"/ironhypervisor-*.tar.gz)
   "$build" -m twine check --strict "$wheel" "$sdist"
 
   "$build" - "$wheel" "$sdist" <<'PY'
@@ -70,9 +70,9 @@ PY
   (
     cd "$work"
     "$run" -I -c '
-import hypermachine
-assert "site-packages" in hypermachine.__file__, hypermachine.__file__
-print("hypermachine", hypermachine.__version__, "from", hypermachine.__file__)'
+import ironhypervisor
+assert "site-packages" in ironhypervisor.__file__, ironhypervisor.__file__
+print("ironhypervisor", ironhypervisor.__version__, "from", ironhypervisor.__file__)'
     "$run" -I -m unittest discover -s "$work/tests"
   )
   echo "python package: $(basename "$wheel"), $(basename "$sdist")"
@@ -87,7 +87,7 @@ node_package() {
   licences_match sdk/typescript
 
   (cd "$here/sdk/typescript" && npm pack --pack-destination "$dist" --silent >/dev/null)
-  tarball=$(ls "$dist"/nervosys-hypermachine-*.tgz)
+  tarball=$(ls "$dist"/nervosys-ironhypervisor-*.tgz)
 
   expected=$(printf '%s\n' LICENSE LICENSE-COMMERCIAL README.md index.d.ts index.js package.json | LC_ALL=C sort)
   actual=$(tar -tzf "$tarball" | sed 's|^package/||' | LC_ALL=C sort)
@@ -102,12 +102,12 @@ node_package() {
     npm init -y >/dev/null
     npm install --silent --no-audit --no-fund "$tarball"
     node --input-type=module -e '
-import * as sdk from "@nervosys/hypermachine";
+import * as sdk from "@nervosys/ironhypervisor";
 for (const name of ["ApiError", "Client", "Machine", "Run", "Prompt", "Conversation", "Snapshot"]) {
   if (typeof sdk[name] !== "function") throw new Error("the package does not export " + name);
 }
-console.log("@nervosys/hypermachine imports, exporting", Object.keys(sdk).length, "names");'
-    test -f node_modules/@nervosys/hypermachine/index.d.ts
+console.log("@nervosys/ironhypervisor imports, exporting", Object.keys(sdk).length, "names");'
+    test -f node_modules/@nervosys/ironhypervisor/index.d.ts
   )
   echo "node package: $(basename "$tarball")"
 }
@@ -115,7 +115,7 @@ console.log("@nervosys/hypermachine imports, exporting", Object.keys(sdk).length
 versions_are() {
   local want=$1 py ts init
   py=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/sdk/python/pyproject.toml")
-  init=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$here/sdk/python/hypermachine/__init__.py")
+  init=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$here/sdk/python/ironhypervisor/__init__.py")
   ts=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$here/sdk/typescript/package.json")
   echo "pyproject $py, __version__ $init, package.json $ts; wanted $want"
   [ "$py" = "$want" ] && [ "$init" = "$want" ] && [ "$ts" = "$want" ]

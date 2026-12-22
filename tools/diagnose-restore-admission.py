@@ -67,7 +67,7 @@ def main():
     code=1
     try:
         warm.subprocess.Popen=popen;warm.batch=batch
-        sys.argv=['bench-prepared-engines.py','--readiness-diagnostics','--pairs','2','--concurrency','32','--hypermachine',str(args.candidate),'--output',str(prepared)]
+        sys.argv=['bench-prepared-engines.py','--readiness-diagnostics','--pairs','2','--concurrency','32','--ironhypervisor',str(args.candidate),'--output',str(prepared)]
         for name in ['firecracker','kernel','initrd']:sys.argv+=['--'+name,str(getattr(args,name))]
         code=warm.main()
     except Exception as error:report['error']=str(error)

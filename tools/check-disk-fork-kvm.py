@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fork a real KVM sandbox together with the block disk it holds.
 
-Runs an owned hv2-sandboxd with a template and a --disk-dir, and checks,
+Runs an owned ih2-sandboxd with a template and a --disk-dir, and checks,
 through its API:
 
 1. A sandbox holding a disk forks into two. Each fork holds a new disk of its
@@ -45,8 +45,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-disk-fork-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-disk-fork-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

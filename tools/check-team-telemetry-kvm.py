@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A team's own telemetry, pushed by the control plane, on one real KVM cluster.
 
-Runs an owned Redis, one hv2-sandboxd node and the hv2-control-plane over
+Runs an owned Redis, one ih2-sandboxd node and the ih2-control-plane over
 verified TLS and node mTLS, with two teams' API keys and two collectors on
 loopback. The control plane is given both collectors with
 `--team-otlp-endpoint` and no others. Then, through the control plane's API:
@@ -242,7 +242,7 @@ def main():
     def create(key):
         return api("POST", "/v2/sandboxes", {"templateID": "base", "timeout": 1800}, key=key, status=201)["sandboxID"]
 
-    with tempfile.TemporaryDirectory(prefix="hm-team-telemetry-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-team-telemetry-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
         collector_a = RealCollector(args.otelcol, directory, "red-token") if args.otelcol else Collector()
         report["real_collector"] = collector_a.version if args.otelcol else None
@@ -304,7 +304,7 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
@@ -312,7 +312,7 @@ def main():
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test",
                               "--team-otlp-endpoint", collector_a.base, "--team-otlp-endpoint", collector_b.base],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -366,17 +366,17 @@ def main():
             def own_numbers():
                 headers_a, body_a = collector_a.last()
                 headers_b, body_b = collector_b.last()
-                assert resource(body_a, "hypermachine.team") == "red", body_a
-                assert resource(body_b, "hypermachine.team") == "blue", body_b
+                assert resource(body_a, "ironhypervisor.team") == "red", body_a
+                assert resource(body_b, "ironhypervisor.team") == "blue", body_b
                 if not args.otelcol:  # the real collector refuses a push without the token
                     assert headers_a.get("authorization", headers_a.get("Authorization")) == "Bearer red-token", headers_a
                 assert headers_b.get("X-Team-Key", headers_b.get("x-team-key")) == "blue-token", headers_b
                 counts = {}
                 for label, body, running, paused in [("red", body_a, 1, 1), ("blue", body_b, 1, 0)]:
-                    assert gauge(body, "hm_team_sandboxes_running") == running, (label, body)
-                    assert gauge(body, "hm_team_sandboxes_paused") == paused, (label, body)
-                    assert gauge(body, "hm_team_vcpus_running") == running, (label, body)
-                    assert gauge(body, "hm_team_memory_mib_running") == 256 * running, (label, body)
+                    assert gauge(body, "ih_team_sandboxes_running") == running, (label, body)
+                    assert gauge(body, "ih_team_sandboxes_paused") == paused, (label, body)
+                    assert gauge(body, "ih_team_vcpus_running") == running, (label, body)
+                    assert gauge(body, "ih_team_memory_mib_running") == 256 * running, (label, body)
                     counts[label] = {"running": running, "paused": paused}
                 # Neither collector was ever sent the other team, or its key.
                 assert all("blue" not in json.dumps(b) for _, b in collector_a.pushes)
@@ -397,17 +397,17 @@ def main():
                 def moved():
                     assert len(collector_a.pushes) > before, "no new push"
                     _, body = collector_a.last()
-                    assert gauge(body, "hm_team_sandboxes_running") == 2.0, body
-                    assert gauge(body, "hm_team_sandboxes_paused") == 0.0, body
+                    assert gauge(body, "ih_team_sandboxes_running") == 2.0, body
+                    assert gauge(body, "ih_team_sandboxes_paused") == 0.0, body
                     return body
                 try:
                     body = eventually(moved, 90)
                 except AssertionError as error:
                     raise AssertionError(f"{str(error)[:160]} ... the store holds: {store_dump()}") from None
-                seconds = gauge(body, "hm_team_running_seconds_24h")
+                seconds = gauge(body, "ih_team_running_seconds_24h")
                 assert seconds > 0, body
                 return {"running": 2, "running_seconds_24h": round(seconds, 1),
-                        "vcpu_seconds_24h": round(gauge(body, "hm_team_vcpu_seconds_24h"), 1)}
+                        "vcpu_seconds_24h": round(gauge(body, "ih_team_vcpu_seconds_24h"), 1)}
             case("the numbers follow the sandboxes: a resumed one is counted, and usage is more than zero", follows)
 
             def read_back():

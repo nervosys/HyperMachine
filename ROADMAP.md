@@ -1,8 +1,8 @@
-# HyperMachine Development Roadmap
+# IronHypervisor Development Roadmap
 
 ## Overview
 
-HyperMachine is a high-performance hypervisor framework written in Rust supporting both Type 2 (hosted) and Type 1 (bare-metal) modes. Currently targeting x86-64 architecture with comprehensive device emulation and interrupt handling.
+IronHypervisor is a high-performance hypervisor framework written in Rust supporting both Type 2 (hosted) and Type 1 (bare-metal) modes. Currently targeting x86-64 architecture with comprehensive device emulation and interrupt handling.
 
 ---
 
@@ -66,7 +66,7 @@ HyperMachine is a high-performance hypervisor framework written in Rust supporti
 - Multi-device interrupt sequencing
 - VGA display integration
 
-**Total Tests:** 202 lib tests in hv2-core
+**Total Tests:** 202 lib tests in ih2-core
 
 ---
 
@@ -1234,7 +1234,7 @@ Implemented comprehensive nested virtualization support:
 ### ✅ Phase 33: Agent Telemetry (29 tests)
 **Status:** Complete
 **Tests:** 29 tests passing
-**Location:** `crates/hv2-agent/src/telemetry.rs`
+**Location:** `crates/ih2-agent/src/telemetry.rs`
 
 Implemented comprehensive observability for AI agent operations:
 - Metric types (Counter, Gauge, Histogram)
@@ -1260,7 +1260,7 @@ Implemented comprehensive observability for AI agent operations:
 ### ✅ Phase 34: Agent Resource Limits (27 tests)
 **Status:** Complete
 **Tests:** 27 tests passing
-**Location:** `crates/hv2-agent/src/limits.rs`
+**Location:** `crates/ih2-agent/src/limits.rs`
 
 Implemented resource quotas and enforcement for agent safety:
 - Memory allocation limits and tracking
@@ -1287,7 +1287,7 @@ Implemented resource quotas and enforcement for agent safety:
 ### ✅ Phase 35: Agent Events (27 tests)
 **Status:** Complete
 **Tests:** 27 tests passing
-**Location:** `crates/hv2-agent/src/events.rs`
+**Location:** `crates/ih2-agent/src/events.rs`
 
 Implemented event streaming and subscription system:
 - Event categories (Lifecycle, Security, Resource, etc.)
@@ -1313,7 +1313,7 @@ Implemented event streaming and subscription system:
 ### ✅ Phase 36: Agent Actions (24 tests)
 **Status:** Complete
 **Tests:** 24 tests passing
-**Location:** `crates/hv2-agent/src/actions.rs`
+**Location:** `crates/ih2-agent/src/actions.rs`
 
 Implemented comprehensive action system for VM control:
 - Power actions (Start/Stop/Pause/Resume/Reboot)
@@ -1343,7 +1343,7 @@ Implemented comprehensive action system for VM control:
 ### ✅ Phase 37: Agent Policies (30 tests)
 **Status:** Complete
 **Tests:** 30 tests passing
-**Location:** `crates/hv2-agent/src/policies.rs`
+**Location:** `crates/ih2-agent/src/policies.rs`
 
 Implemented comprehensive policy framework for agent control:
 - Permission policies with allow/deny rules
@@ -1372,7 +1372,7 @@ Implemented comprehensive policy framework for agent control:
 ### ✅ Phase 38: Agent Communication (28 tests)
 **Status:** Complete
 **Tests:** 28 tests passing
-**Location:** `crates/hv2-agent/src/communication.rs`
+**Location:** `crates/ih2-agent/src/communication.rs`
 
 Implemented inter-agent messaging and coordination:
 - Message passing with priority queuing
@@ -1401,7 +1401,7 @@ Implemented inter-agent messaging and coordination:
 ### ✅ Phase 39: Agent State (25 tests)
 **Status:** Complete
 **Tests:** 25 tests passing
-**Location:** `crates/hv2-agent/src/state.rs`
+**Location:** `crates/ih2-agent/src/state.rs`
 
 Implemented persistent state management for AI agents:
 - Key-value state storage with versioning
@@ -1429,7 +1429,7 @@ Implemented persistent state management for AI agents:
 ### ✅ Phase 40: Agent Tasks (24 tests)
 **Status:** Complete
 **Tests:** 24 tests passing
-**Location:** `crates/hv2-agent/src/tasks.rs`
+**Location:** `crates/ih2-agent/src/tasks.rs`
 
 Implemented task scheduling and workflow orchestration for AI agents:
 - Task lifecycle management (pending, ready, running, completed, failed)
@@ -1463,7 +1463,7 @@ Implemented task scheduling and workflow orchestration for AI agents:
 ### ✅ Phase 41: Agent Reasoning (27 tests)
 **Status:** Complete
 **Tests:** 27 tests passing
-**Location:** `crates/hv2-agent/src/reasoning.rs`
+**Location:** `crates/ih2-agent/src/reasoning.rs`
 
 Implemented reasoning and decision-making capabilities for AI agents:
 - Knowledge base with triple facts (subject-predicate-object)
@@ -1501,7 +1501,7 @@ Implemented reasoning and decision-making capabilities for AI agents:
 ### ✅ Phase 42: Agent Memory (29 tests)
 **Status:** Complete
 **Tests:** 29 tests passing
-**Location:** `crates/hv2-agent/src/memory.rs`
+**Location:** `crates/ih2-agent/src/memory.rs`
 
 Implemented memory system for AI agents with multiple memory types:
 - Episodic memory for experiences and events
@@ -1535,7 +1535,7 @@ Implemented memory system for AI agents with multiple memory types:
 ### ✅ Phase 43: Agent Tools (23 tests)
 **Status:** Complete
 **Tests:** 23 tests passing
-**Location:** `crates/hv2-agent/src/tools.rs`
+**Location:** `crates/ih2-agent/src/tools.rs`
 
 Implemented tool-use framework for AI agents:
 - Tool registration and discovery by name/category
@@ -1569,7 +1569,7 @@ Implemented tool-use framework for AI agents:
 ### ✅ Phase 44: Agent Perception (27 tests)
 **Status:** Complete
 **Tests:** 27 tests passing
-**Location:** `crates/hv2-agent/src/perception.rs`
+**Location:** `crates/ih2-agent/src/perception.rs`
 
 Implemented perception system for AI agents to observe environments:
 - Sensor abstraction for different input types
@@ -1603,7 +1603,7 @@ Implemented perception system for AI agents to observe environments:
 ### ✅ Phase 45: Agent Learning (30 tests)
 **Status:** Complete
 **Tests:** 30 tests passing
-**Location:** `crates/hv2-agent/src/learning.rs`
+**Location:** `crates/ih2-agent/src/learning.rs`
 
 Implemented learning and adaptation system for AI agents:
 - Reward signals for reinforcement learning
@@ -1637,7 +1637,7 @@ Implemented learning and adaptation system for AI agents:
 ### ✅ Phase 46: Agent Planning (28 tests)
 **Status:** Complete
 **Tests:** 28 tests passing
-**Location:** `crates/hv2-agent/src/planning.rs`
+**Location:** `crates/ih2-agent/src/planning.rs`
 
 Implemented hierarchical task planning and goal management for AI agents:
 - Priority levels (Critical/High/Normal/Low/Background)
@@ -1678,7 +1678,7 @@ Implemented hierarchical task planning and goal management for AI agents:
 
 **Status:** Complete
 **Tests:** 2,568 passing (0 failures)
-**Location:** crates/hv2-core/src/backends/kvm_ffi.rs, crates/hv2-core/src/backends/kvm.rs, crates/hv2-core/src/exit.rs
+**Location:** crates/ih2-core/src/backends/kvm_ffi.rs, crates/ih2-core/src/backends/kvm.rs, crates/ih2-core/src/exit.rs
 
 Massively expanded KVM FFI bindings based on Linux 6.18 reference source, added new VM exit types, and improved KVM backend robustness:
 
@@ -1713,7 +1713,7 @@ un() for signal-safe vCPU execution
 
 **Status:** Complete
 **Tests:** 2,568+ passing (0 failures)
-**Location:** crates/hv2-core/src/backends/kvm.rs, crates/hv2-core/src/backends/kvm_ffi.rs
+**Location:** crates/ih2-core/src/backends/kvm.rs, crates/ih2-core/src/backends/kvm_ffi.rs
 
 Added high-level safe wrapper methods to KvmVcpu and KvmVm, consuming the 28 FFI bindings added in Phase 47. The KVM backend now exposes full vCPU state management, interrupt control, and memory operations through safe Rust APIs.
 
@@ -1749,7 +1749,7 @@ Added high-level safe wrapper methods to KvmVcpu and KvmVm, consuming the 28 FFI
 
 **Status:** Complete
 **Tests:** 2,568+ passing (0 failures)
-**Location:** crates/hv2-core/src/hypervisor.rs, crates/hv2-core/src/backends/
+**Location:** crates/ih2-core/src/hypervisor.rs, crates/ih2-core/src/backends/
 
 Extracted inline WHPX and HVF backend modules from hypervisor.rs into dedicated files under backends/, completing the backend separation started with KVM.
 
@@ -1775,7 +1775,7 @@ Extracted inline WHPX and HVF backend modules from hypervisor.rs into dedicated 
 
 **Status:** Complete
 **Tests:** All passing (0 failures)
-**Location:** crates/hv2-core/src/backends/{whpx,kvm,hvf}.rs, crates/hv2-core/src/vcpu.rs
+**Location:** crates/ih2-core/src/backends/{whpx,kvm,hvf}.rs, crates/ih2-core/src/vcpu.rs
 
 Filled in missing VM exit reason translations across all three hardware backends and added supporting infrastructure.
 
@@ -1803,7 +1803,7 @@ Filled in missing VM exit reason translations across all three hardware backends
 
 **Status:** Complete
 **Tests:** All passing (2,568 passed, 0 failed, 26 ignored)
-**Location:** crates/hv2-core/src/{memory,vcpu,hypervisor,lib,descriptors}.rs + 19 files import cleanup
+**Location:** crates/ih2-core/src/{memory,vcpu,hypervisor,lib,descriptors}.rs + 19 files import cleanup
 
 Hardened memory safety, replaced dangerous stubs with proper errors, tightened warning suppressions, and cleaned up all unused imports across the workspace.
 
@@ -1837,15 +1837,15 @@ Hardened memory safety, replaced dangerous stubs with proper errors, tightened w
 
 **Status:** Complete
 **Tests:** All passing (2,576+ tests, 0 failures)
-**Location:** 20 files across hv2-core, hv2-agent
+**Location:** 20 files across ih2-core, ih2-agent
 
 Final sweep of production lock unwrap sites, replacing all remaining `.lock().unwrap()`, `.read().unwrap()`, and `.write().unwrap()` calls in container, device, networking, debug, and security subsystems with `.unwrap_or_else(|e| e.into_inner())` for lock-poisoning resilience.
 
-**hv2-core container layer (2 files, 77 sites):**
+**ih2-core container layer (2 files, 77 sites):**
 - `cgroup.rs`: 26 lock unwraps hardened (cpu, cpuset, memory, io, pids, devices, freezer, procs)
 - `namespace.rs`: 51 lock unwraps hardened (processes, interfaces, routes, rules, mounts, hostname, domainname, IPC, user/pid/net/mnt/uts/ipc namespaces)
 
-**hv2-core device layer (7 files, 73 sites):**
+**ih2-core device layer (7 files, 73 sites):**
 - `ide.rs`: 18 lock unwraps hardened (primary, secondary channel Mutex)
 - `nvme.rs`: 21 lock unwraps hardened (admin_sq, admin_cq, io_sq, io_cq, storage)
 - `msi.rs`: 10 lock unwraps hardened (table, pending, callback)
@@ -1854,21 +1854,21 @@ Final sweep of production lock unwrap sites, replacing all remaining `.lock().un
 - `disk_image.rs`: 6 lock unwraps hardened (file, data)
 - `vga.rs`: 2 remaining lock unwraps hardened
 
-**hv2-core networking layer (2 files, 54 sites):**
+**ih2-core networking layer (2 files, 54 sites):**
 - `vswitch.rs`: 32 lock unwraps hardened (ports, mac_table, stats, mirror_sources, mirror_dest, stp)
 - `sriov.rs`: 22 lock unwraps hardened (vfs, pfs, assignments)
 
-**hv2-core debug layer (3 files, 22 sites):**
+**ih2-core debug layer (3 files, 22 sites):**
 - `gdb.rs`: 9 lock unwraps hardened (breakpoints, parser)
 - `introspection.rs`: 9 lock unwraps hardened (regions, states, events)
 - `debug/mod.rs`: 4 lock unwraps hardened (memory_inspector)
 
-**hv2-core security layer (3 files, 15 sites):**
+**ih2-core security layer (3 files, 15 sites):**
 - `memory_encryption.rs`: 12 lock unwraps hardened (keys, page_states)
 - `secure_boot.rs`: 2 lock unwraps hardened
 - `vtpm.rs`: 1 lock unwrap hardened
 
-**hv2-agent remaining (2 files, 2 sites):**
+**ih2-agent remaining (2 files, 2 sites):**
 - `actions.rs`: 1 lock unwrap hardened
 - `reasoning.rs`: 1 lock unwrap hardened
 
@@ -1876,21 +1876,21 @@ Final sweep of production lock unwrap sites, replacing all remaining `.lock().un
 
 **Status:** Complete
 **Tests:** All passing (2,576+ tests, 0 failures)
-**Location:** 15 files across hv2-core, hv2-agent
+**Location:** 15 files across ih2-core, ih2-agent
 
 Continued the lock poisoning resilience campaign from Phase 54, hardening all remaining production `.lock().unwrap()` / `.read().unwrap()` / `.write().unwrap()` calls with `.unwrap_or_else(|e| e.into_inner())`. Also fixed NaN-panic risk in floating-point comparisons.
 
-**hv2-core device layer (4 files, 68 sites):**
+**ih2-core device layer (4 files, 68 sites):**
 - `interrupt.rs`: 32 lock unwraps hardened (master, slave PIC Mutex)
 - `vga.rs`: 15 lock unwraps hardened (state Mutex)
 - `e1000.rs`: 20 lock unwraps hardened (rx_queue, tx_queue, rx/tx_ring_base, mta)
 - `virtio.rs`: 1 lock unwrap hardened (inner Mutex)
 
-**hv2-core infrastructure (2 files, 37 sites):**
+**ih2-core infrastructure (2 files, 37 sites):**
 - `protocol.rs`: 28 lock unwraps hardened (stage, stats, start_time, precopy_start, pending_pages, dirty_tracker, outgoing, incoming)
 - `kvm.rs`: 9 lock unwraps hardened (vms, vcpu_map, vcpus)
 
-**hv2-agent shared wrappers (7 files, 67 sites):**
+**ih2-agent shared wrappers (7 files, 67 sites):**
 - `orchestration.rs`: 28 lock unwraps hardened (agents, vm_claims, channels, agent_messages)
 - `mcp.rs`: 13 lock unwraps hardened (tools, sessions, audit_log, state, session fields)
 - `memory.rs`: 8 lock unwraps hardened (inner RwLock)
@@ -1907,7 +1907,7 @@ Continued the lock poisoning resilience campaign from Phase 54, hardening all re
 
 **Status:** Complete
 **Tests:** All passing (2,576+ tests, 0 failures)
-**Location:** 10 files across hv2-core, hv2-agent, hm-cli
+**Location:** 10 files across ih2-core, ih2-agent, ih-cli
 
 Eliminated ~85+ potential panic sites from production code by replacing `.lock().unwrap()` / `.read().unwrap()` / `.write().unwrap()` with poison-resilient `.unwrap_or_else(|e| e.into_inner())`. This prevents cascading panics when a thread panics while holding a lock.
 
@@ -1937,7 +1937,7 @@ Eliminated ~85+ potential panic sites from production code by replacing `.lock()
 
 **Status:** Complete
 **Tests:** All passing (1,868+ lib tests, 13 integration tests, 0 failed)
-**Location:** crates/hv2-core/src/crypto/{fips,asymmetric,pqc}.rs + tests/crypto_integration.rs
+**Location:** crates/ih2-core/src/crypto/{fips,asymmetric,pqc}.rs + tests/crypto_integration.rs
 
 Replaced all placeholder/insecure crypto implementations with `Err(CryptoError::NotImplemented(...))` so callers cannot silently rely on broken security. Added `NotImplemented` variant to `CryptoError` enum. Updated all unit and integration tests to use `#[cfg(feature = "ring")]` gating.
 
@@ -1965,7 +1965,7 @@ Replaced all placeholder/insecure crypto implementations with `Err(CryptoError::
 
 **Status:** Complete
 **Tests:** 2,568+ passing (0 failures)
-**Location:** crates/hv2-core/src/backends/whpx.rs
+**Location:** crates/ih2-core/src/backends/whpx.rs
 
 Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu implementations. Previously, run_vcpu() returned hardcoded VmExit::Hlt and inject_interrupt() was a no-op log. Now all trait methods delegate to the real WHPX virtual processor API.
 
@@ -1993,8 +1993,8 @@ Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu im
 - Added `tonic-prost` 0.14 and `tonic-prost-build` 0.14 (tonic 0.14 split prost codegen)
 - `prost` 0.13 → 0.14
 - `tower` 0.4 → 0.5 (0.4.13 `ready-cache` broke with Rust 1.93 type inference changes)
-- `tower-http` 0.5 → 0.6 (hm-cli)
-- `winapi` 0.3 → `windows-sys` 0.59 (hv2-net TAP device code)
+- `tower-http` 0.5 → 0.6 (ih-cli)
+- `winapi` 0.3 → `windows-sys` 0.59 (ih2-net TAP device code)
 
 **Tooling & CI fixes:**
 - `clippy.toml`: Added `msrv = "1.87"` to prevent suggesting post-MSRV APIs
@@ -2002,8 +2002,8 @@ Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu im
 - `bench.yml`: Fixed `tool: 'customSmallerIsBetter'` → `tool: 'cargo'` for Criterion output parsing
 - `coverage.yml`: Updated `codecov/codecov-action@v4` → `@v5`
 - `ci.yml`: Added `test-core-windows` job for WHPX backend tests on Windows
-- `hv1-core/Cargo.toml`: Added missing `homepage.workspace`, `rust-version.workspace`, `[lints] workspace = true`
-- `hv1-boot/Cargo.toml`: Added missing `homepage.workspace`, `[lints] workspace = true`
+- `ih1-core/Cargo.toml`: Added missing `homepage.workspace`, `rust-version.workspace`, `[lints] workspace = true`
+- `ih1-boot/Cargo.toml`: Added missing `homepage.workspace`, `[lints] workspace = true`
 - `CONTRIBUTING.md`: Updated MSRV from 1.75 to 1.87
 - `LICENSE-COMMERCIAL`: Fixed stale "OCL v1" reference → "AGPL-3.0"
 
@@ -2014,18 +2014,18 @@ Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu im
 **Status:** Complete
 
 **Security:**
-- **Deleted `_run_b64.py` backdoor** — suspicious Python script in `hv2-core/src/` that decoded and exec'd base64 content
-- Removed unused `crossbeam` dependency from `hv2-core`
+- **Deleted `_run_b64.py` backdoor** — suspicious Python script in `ih2-core/src/` that decoded and exec'd base64 content
+- Removed unused `crossbeam` dependency from `ih2-core`
 
 **Tracing module (feature-gated):**
-- Wired orphaned `tracing/` directory (~2,400 lines) into `hv2-core` as `hv_tracing` module (via `#[path]` to avoid name collision with `tracing` crate)
+- Wired orphaned `tracing/` directory (~2,400 lines) into `ih2-core` as `hv_tracing` module (via `#[path]` to avoid name collision with `tracing` crate)
 - Fixed unclosed delimiter in `exporters.rs`
 - Feature-gated behind `hv-tracing` — module has 24 pre-existing compilation errors to fix in Phase 59
 
 **SAFETY comments (11 sites):**
 - `acpi.rs`: 2 `slice::from_raw_parts` calls in `calculate_checksum`/`calculate_extended_checksum`
-- `arch.rs` (hv1-core): 7 inline asm blocks (`read_rip`, `read_rsp`, `read_rflags`, `hlt`, `cli`, `sti`, `pause`)
-- `main.rs` (hv1-boot): 2 unsafe blocks (`init_global_serial`, `ALLOCATOR.lock().init`)
+- `arch.rs` (ih1-core): 7 inline asm blocks (`read_rip`, `read_rsp`, `read_rflags`, `hlt`, `cli`, `sti`, `pause`)
+- `main.rs` (ih1-boot): 2 unsafe blocks (`init_global_serial`, `ALLOCATOR.lock().init`)
 
 **Tests (12 new):**
 - `config.rs`: 4 tests — default values, TOML roundtrip, invalid TOML, nonexistent file
@@ -2066,13 +2066,13 @@ Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu im
 - Added `panic = "abort"` to `[profile.release]` — eliminates unwinding tables, appropriate for hypervisor code
 
 **Metadata & config fixes:**
-- Added `documentation = "https://docs.rs/hypermachine"` to `[workspace.package]`
-- Added missing `rust-version.workspace = true` to `hv1-boot/Cargo.toml`
+- Added `documentation = "https://docs.rs/ironhypervisor"` to `[workspace.package]`
+- Added missing `rust-version.workspace = true` to `ih1-boot/Cargo.toml`
 - Relaxed `wasmtime`/`wasmtime-wasi` from exact `"24.0.5"` pin to semver `"24.0"`
 - Removed stale `{ name = "quote" }` and `{ name = "proc-macro2" }` skips from `deny.toml`
 
 **CI improvements:**
-- Added `test-core-macos` job to `ci.yml` — runs `hv2-core` tests on `macos-latest` (HVF backend)
+- Added `test-core-macos` job to `ci.yml` — runs `ih2-core` tests on `macos-latest` (HVF backend)
 
 ---
 
@@ -2080,7 +2080,7 @@ Wired WhpxBackend HypervisorBackend trait methods from stubs to real WhpxVcpu im
 
 **Status:** Complete
 **Tests:** 2,449 passing (0 failures)
-**Location:** 19 files across hv2-core
+**Location:** 19 files across ih2-core
 
 Resolved all 41 clippy violations previously suppressed by 12 `#![allow(...)]` directives in `lib.rs`. Removed all 12 allows — these lints are now enforced at source.
 
@@ -2110,13 +2110,13 @@ Resolved all 41 clippy violations previously suppressed by 12 `#![allow(...)]` d
 
 ---
 
-### ✅ Phase 66: Stateful Runtime Environment (hv2-runtime)
+### ✅ Phase 66: Stateful Runtime Environment (ih2-runtime)
 
 **Status:** Complete
-**Tests:** 2,552 passing (0 failures) — 103 new in hv2-runtime
-**Location:** `crates/hv2-runtime/` — 10 source files (Cargo.toml + lib.rs + 8 modules)
+**Tests:** 2,552 passing (0 failures) — 103 new in ih2-runtime
+**Location:** `crates/ih2-runtime/` — 10 source files (Cargo.toml + lib.rs + 8 modules)
 
-New `hv2-runtime` crate providing fleet-level VM pool management, workload scheduling, DAG workflow orchestration, durable state, session-affinity gateway, autoscaling, health monitoring, and usage-based billing for agentic workflows. Sits between `hv2-agent` (single-VM agent coordination) and frontend crates (`hv2-api`, `hv2-cli`).
+New `ih2-runtime` crate providing fleet-level VM pool management, workload scheduling, DAG workflow orchestration, durable state, session-affinity gateway, autoscaling, health monitoring, and usage-based billing for agentic workflows. Sits between `ih2-agent` (single-VM agent coordination) and frontend crates (`ih2-api`, `ih2-cli`).
 
 **Architecture — 8 subsystems:**
 
@@ -2146,10 +2146,10 @@ New `hv2-runtime` crate providing fleet-level VM pool management, workload sched
 ### ✅ Phase 67: Runtime Orchestration
 
 **Status:** Complete
-**Tests:** 2,569 passing (0 failures) — 17 new orchestration tests (120 total in hv2-runtime)
-**Location:** `crates/hv2-runtime/src/lib.rs`
+**Tests:** 2,569 passing (0 failures) — 17 new orchestration tests (120 total in ih2-runtime)
+**Location:** `crates/ih2-runtime/src/lib.rs`
 
-Wired the 8 hv2-runtime subsystems together with cross-cutting orchestration logic in the `Runtime` struct. Previously, Runtime was a bag of accessor methods; now it provides coherent lifecycle operations that compose pool, scheduler, workflow, store, gateway, autoscaler, health, and billing into unified workflows.
+Wired the 8 ih2-runtime subsystems together with cross-cutting orchestration logic in the `Runtime` struct. Previously, Runtime was a bag of accessor methods; now it provides coherent lifecycle operations that compose pool, scheduler, workflow, store, gateway, autoscaler, health, and billing into unified workflows.
 
 **New types:**
 
@@ -2181,12 +2181,12 @@ Wired the 8 hv2-runtime subsystems together with cross-cutting orchestration log
 ### ✅ Phase 68: API Integration
 
 **Status:** Complete
-**Tests:** 2,580 passing (0 failures) — 11 new runtime REST API tests (19 total in hv2-api)
-**Location:** `crates/hv2-api/src/runtime_routes.rs`
+**Tests:** 2,580 passing (0 failures) — 11 new runtime REST API tests (19 total in ih2-api)
+**Location:** `crates/ih2-api/src/runtime_routes.rs`
 
-Wired `hv2-runtime` into `hv2-api` with fleet-level REST endpoints. Previously, hv2-api only exposed single-VM CRUD operations via `AgentVM`; now it also exposes session lifecycle, workload scheduling, workflow orchestration, and maintenance operations via the `Runtime` orchestration layer.
+Wired `ih2-runtime` into `ih2-api` with fleet-level REST endpoints. Previously, ih2-api only exposed single-VM CRUD operations via `AgentVM`; now it also exposes session lifecycle, workload scheduling, workflow orchestration, and maintenance operations via the `Runtime` orchestration layer.
 
-**New module:** `runtime_routes` — 9 REST endpoints backed by `hv2_runtime::Runtime`
+**New module:** `runtime_routes` — 9 REST endpoints backed by `ih2_runtime::Runtime`
 
 **Routes:**
 
@@ -2204,17 +2204,17 @@ Wired `hv2-runtime` into `hv2-api` with fleet-level REST endpoints. Previously, 
 
 **Request/Response types:** `CreateSessionRequest`, `SubmitWorkloadRequest`, `RunWorkflowRequest`, `AdvanceStepRequest`, `CreateSessionResponse`, `DestroySessionResponse`, `SubmitWorkloadResponse`, `SchedulePendingResponse`, `RunWorkflowResponse`, `AdvanceStepResponse`, `MaintenanceResponse`, `RuntimeErrorResponse`
 
-**Integration:** Added `hv2-runtime` dependency to hv2-api, `RuntimeError` variant to `ApiError` enum, `RuntimeAppState` wrapping `Arc<Runtime>`.
+**Integration:** Added `ih2-runtime` dependency to ih2-api, `RuntimeError` variant to `ApiError` enum, `RuntimeAppState` wrapping `Arc<Runtime>`.
 
 ---
 
 ### ✅ Phase 69: CLI Integration
 
 **Status:** Complete
-**Tests:** 2,602 passing (0 failures) — 22 new CLI runtime tests (22 total in hv2-cli)
-**Location:** `crates/hv2-cli/src/runtime_commands.rs`
+**Tests:** 2,602 passing (0 failures) — 22 new CLI runtime tests (22 total in ih2-cli)
+**Location:** `crates/ih2-cli/src/runtime_commands.rs`
 
-Wired `hv2-runtime` into `hv2-cli` with fleet-level subcommands. Previously, hv2-cli only had single-VM commands (create, start, stop, status, script, serve); now it exposes the full runtime orchestration surface through a nested `runtime` command group.
+Wired `ih2-runtime` into `ih2-cli` with fleet-level subcommands. Previously, ih2-cli only had single-VM commands (create, start, stop, status, script, serve); now it exposes the full runtime orchestration surface through a nested `runtime` command group.
 
 **New module:** `runtime_commands` — clap subcommand tree with handlers for all runtime operations.
 
@@ -2222,25 +2222,25 @@ Wired `hv2-runtime` into `hv2-cli` with fleet-level subcommands. Previously, hv2
 
 | Command                                                                                               | Description                                                                        |
 | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `hv2 runtime status`                                                                                  | Show runtime status snapshot (pool, routes, workloads, workflows, health, billing) |
-| `hv2 runtime session create --id <id> --tier <tier>`                                                  | Create agent session (acquire VM, billing, gateway, health)                        |
-| `hv2 runtime session destroy <id>`                                                                    | Destroy session (invoice, cleanup, VM recycle)                                     |
-| `hv2 runtime workload submit --id <id> --session <s> [--vcpus N] [--memory N] [--gpu] [--priority N]` | Submit workload for scheduling                                                     |
-| `hv2 runtime workload schedule`                                                                       | Batch schedule all pending workloads                                               |
-| `hv2 runtime workflow run --spec <file.json>`                                                         | Submit & start DAG workflow from JSON file                                         |
-| `hv2 runtime workflow advance --workflow <id> --step <name> --outcome <outcome>`                      | Advance workflow step (success, failure:\<msg\>, skip:\<reason\>)                  |
-| `hv2 runtime workflow cancel <id>`                                                                    | Cancel running workflow                                                            |
-| `hv2 runtime maintenance`                                                                             | Trigger maintenance tick                                                           |
+| `ih2 runtime status`                                                                                  | Show runtime status snapshot (pool, routes, workloads, workflows, health, billing) |
+| `ih2 runtime session create --id <id> --tier <tier>`                                                  | Create agent session (acquire VM, billing, gateway, health)                        |
+| `ih2 runtime session destroy <id>`                                                                    | Destroy session (invoice, cleanup, VM recycle)                                     |
+| `ih2 runtime workload submit --id <id> --session <s> [--vcpus N] [--memory N] [--gpu] [--priority N]` | Submit workload for scheduling                                                     |
+| `ih2 runtime workload schedule`                                                                       | Batch schedule all pending workloads                                               |
+| `ih2 runtime workflow run --spec <file.json>`                                                         | Submit & start DAG workflow from JSON file                                         |
+| `ih2 runtime workflow advance --workflow <id> --step <name> --outcome <outcome>`                      | Advance workflow step (success, failure:\<msg\>, skip:\<reason\>)                  |
+| `ih2 runtime workflow cancel <id>`                                                                    | Cancel running workflow                                                            |
+| `ih2 runtime maintenance`                                                                             | Trigger maintenance tick                                                           |
 
 **Helper functions:** `parse_tier()` (string → BillingTier), `parse_outcome()` (string → StepOutcome)
 
-**Integration:** Added `hv2-runtime` dependency to hv2-cli, `Runtime` variant to `Commands` enum in main.rs, `runtime_commands` module with `execute()` entry point.
+**Integration:** Added `ih2-runtime` dependency to ih2-cli, `Runtime` variant to `Commands` enum in main.rs, `runtime_commands` module with `execute()` entry point.
 
 ### ✅ Phase 70: Unified Server
 
 **Status:** Complete
-**Tests:** 2,621 passing (0 failures) — 19 new server tests in hv2-api (38 total)
-**Location:** `crates/hv2-api/src/server.rs`, `crates/hv2-cli/src/main.rs`
+**Tests:** 2,621 passing (0 failures) — 19 new server tests in ih2-api (38 total)
+**Location:** `crates/ih2-api/src/server.rs`, `crates/ih2-cli/src/main.rs`
 
 Created a unified API server that merges all four route groups — VM CRUD, ontology, events/SSE, and runtime fleet management — into a single configurable HTTP application. Updated the CLI `serve` command to use it.
 
@@ -2276,8 +2276,8 @@ Created a unified API server that merges all four route groups — VM CRUD, onto
 ### ✅ Phase 71: Observability & Metrics
 
 **Status:** Complete
-**Tests:** 2,653 passing (0 failures) — 25 new metrics tests in hv2-runtime (145 total), 7 new in hv2-api (45 total)
-**Location:** `crates/hv2-runtime/src/metrics.rs`, `crates/hv2-api/src/runtime_routes.rs`, `crates/hv2-api/src/server.rs`
+**Tests:** 2,653 passing (0 failures) — 25 new metrics tests in ih2-runtime (145 total), 7 new in ih2-api (45 total)
+**Location:** `crates/ih2-runtime/src/metrics.rs`, `crates/ih2-api/src/runtime_routes.rs`, `crates/ih2-api/src/server.rs`
 
 Added structured metrics collection with lock-free atomic primitives, Prometheus text exposition format, and rich runtime health endpoint. Instrumented the Runtime lifecycle (session create/destroy, maintenance ticks) and wired metrics into 3 new API endpoints.
 
@@ -2307,7 +2307,7 @@ Added structured metrics collection with lock-free atomic primitives, Prometheus
 - Lifecycle: sessions_created_total, sessions_destroyed_total, maintenance_ticks_total
 - Meta: uptime_seconds, collected_at (ISO 8601), instance_id
 
-**Prometheus exposition:** `RuntimeMetrics::to_prometheus()` renders full text format with `# HELP`, `# TYPE` annotations and `hm_` metric prefix.
+**Prometheus exposition:** `RuntimeMetrics::to_prometheus()` renders full text format with `# HELP`, `# TYPE` annotations and `ih_` metric prefix.
 
 **MetricsCollector:** Owns lifecycle counters and uptime tracking. Methods: `on_session_created()`, `on_session_destroyed()`, `on_maintenance_tick()`, `collect(&Runtime) → RuntimeMetrics`.
 
@@ -2328,8 +2328,8 @@ Added structured metrics collection with lock-free atomic primitives, Prometheus
 ### ✅ Phase 72: API Middleware Stack
 
 **Status:** Complete
-**Tests:** 2,693 passing (0 failures) — 40 new middleware tests in hv2-api (85 total)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/server.rs`
+**Tests:** 2,693 passing (0 failures) — 40 new middleware tests in ih2-api (85 total)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/server.rs`
 
 Added a configurable tower middleware stack to the unified API server. All middleware uses axum's `from_fn` pattern for simplicity and zero new dependencies.
 
@@ -2369,29 +2369,29 @@ Added a configurable tower middleware stack to the unified API server. All middl
 
 ### ✅ Phase 73: Configuration File Support
 
-**Tests:** 2,726 passing (0 failures) — 33 new config tests in hv2-api (118 total)
-**Location:** `crates/hv2-api/src/config.rs`, `crates/hv2-cli/src/main.rs`
+**Tests:** 2,726 passing (0 failures) — 33 new config tests in ih2-api (118 total)
+**Location:** `crates/ih2-api/src/config.rs`, `crates/ih2-cli/src/main.rs`
 
 Added TOML-based configuration file loading with layered merging (defaults → file → env vars → CLI flags), validation, and CLI integration.
 
 **New module:** `config` — complete config file lifecycle.
 
-**ConfigFile schema (`hv2.toml`):**
+**ConfigFile schema (`ih2.toml`):**
 - `[server]` — host, rest_port, grpc_port, enable_runtime, enable_events, pre_warm_count
 - `[runtime]` — instance_id, `[runtime.pool]` (min_warm, max_size, default_vcpus, default_memory, max_idle_secs, max_lifetime_secs)
 - `[middleware]` — enable flags for request_id/timing/logging/cors/api_key_auth, `[middleware.cors]`, `[middleware.api_key]`
 
 **Layered config resolution:**
 1. Defaults (compiled in)
-2. TOML file (`hv2.toml` or `--config <path>`)
-3. Environment variables (`HV2_HOST`, `HV2_REST_PORT`, `HV2_GRPC_PORT`, `HV2_PRE_WARM`, `HV2_ENABLE_RUNTIME`, `HV2_ENABLE_EVENTS`, `HV2_INSTANCE_ID`, `HV2_API_KEYS`, `HV2_CORS_ORIGINS`)
+2. TOML file (`ih2.toml` or `--config <path>`)
+3. Environment variables (`IH2_HOST`, `IH2_REST_PORT`, `IH2_GRPC_PORT`, `IH2_PRE_WARM`, `IH2_ENABLE_RUNTIME`, `IH2_ENABLE_EVENTS`, `IH2_INSTANCE_ID`, `IH2_API_KEYS`, `IH2_CORS_ORIGINS`)
 4. CLI flags (`--rest-port`, `--grpc-port`, `--no-runtime`, `--no-events`, `--pre-warm`)
 
 **CLI additions:**
-- `hv2 serve --config <path>` — load config from specified TOML file
-- `hv2 config init [-o path]` — generate default `hv2.toml`
-- `hv2 config check [path]` — validate a config file
-- `hv2 config show [--config path]` — display resolved config (file + env)
+- `ih2 serve --config <path>` — load config from specified TOML file
+- `ih2 config init [-o path]` — generate default `ih2.toml`
+- `ih2 config check [path]` — validate a config file
+- `ih2 config show [--config path]` — display resolved config (file + env)
 
 **Validation:** ports > 0, ports different, pool constraints, CORS max_age, auth key consistency; reports ALL errors not just first.
 
@@ -2399,8 +2399,8 @@ Added TOML-based configuration file loading with layered merging (defaults → f
 
 ### ✅ Phase 74: Rate Limiting Middleware
 
-**Tests:** 2,737 passing (0 failures) — 11 new rate limit tests in hv2-api (129 total)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,737 passing (0 failures) — 11 new rate limit tests in ih2-api (129 total)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added a token-bucket rate limiter as a new middleware layer, integrated into the existing `MiddlewareConfig` and TOML config.
 
@@ -2426,8 +2426,8 @@ Added a token-bucket rate limiter as a new middleware layer, integrated into the
 
 ### ✅ Phase 75: Graceful Shutdown & Lifecycle
 
-**Tests:** 2,756 passing (0 failures) — 19 new tests (148 in hv2-api)
-**Location:** `crates/hv2-api/src/server.rs`, `crates/hv2-api/src/config.rs`, `crates/hv2-cli/src/main.rs`
+**Tests:** 2,756 passing (0 failures) — 19 new tests (148 in ih2-api)
+**Location:** `crates/ih2-api/src/server.rs`, `crates/ih2-api/src/config.rs`, `crates/ih2-cli/src/main.rs`
 
 Added graceful shutdown with signal handling, configurable drain timeout, and a structured startup banner.
 
@@ -2443,14 +2443,14 @@ Added graceful shutdown with signal handling, configurable drain timeout, and a 
 **Configuration:**
 - `ServerConfig::shutdown_timeout_secs` (u64, default: 30)
 - `ServerSection::shutdown_timeout_secs` in TOML config file
-- `HV2_SHUTDOWN_TIMEOUT` environment variable override
+- `IH2_SHUTDOWN_TIMEOUT` environment variable override
 - `--shutdown-timeout <secs>` CLI flag on the `serve` subcommand
 - Builder: `ServerConfig::default().shutdown_timeout_secs(60)`
 
 ### ✅ Phase 76: Request Body Size Limits
 
-**Tests:** 2,778 passing (0 failures) — 22 new tests (170 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,778 passing (0 failures) — 22 new tests (170 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added a 7th composable middleware layer that enforces request body size limits, preventing oversized payloads from consuming server resources.
 
@@ -2466,13 +2466,13 @@ Added a 7th composable middleware layer that enforces request body size limits, 
 **Configuration:**
 - `[middleware.body_limit]` TOML section with `max_bytes` and `excluded_paths`
 - `enable_body_limit` toggle (default: false)
-- `HV2_BODY_LIMIT` environment variable (auto-enables when set)
+- `IH2_BODY_LIMIT` environment variable (auto-enables when set)
 - Builder: `.body_limit(config)`, `.body_limit_enabled(bool)`
 
 ### ✅ Phase 77: Error Handling & Fallback Routes
 
-**Tests:** 2,799 passing (0 failures) — 21 new tests (191 in hv2-api)
-**Location:** `crates/hv2-api/src/rest.rs`, `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,799 passing (0 failures) — 21 new tests (191 in ih2-api)
+**Location:** `crates/ih2-api/src/rest.rs`, `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Unified error response format across all API handlers and middleware layers, added a JSON 404 fallback handler, and made all rejection responses consistent.
 
@@ -2502,8 +2502,8 @@ Unified error response format across all API handlers and middleware layers, add
 
 ### ✅ Phase 78: Health Check Enhancements
 
-**Tests:** 2,811 passing (0 failures) — 12 new tests (203 in hv2-api)
-**Location:** `crates/hv2-api/src/rest.rs`, `crates/hv2-api/src/server.rs`, `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/runtime_routes.rs`
+**Tests:** 2,811 passing (0 failures) — 12 new tests (203 in ih2-api)
+**Location:** `crates/ih2-api/src/rest.rs`, `crates/ih2-api/src/server.rs`, `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/runtime_routes.rs`
 
 Added Kubernetes-style liveness and readiness probes, real uptime tracking, component-aware health responses, and cleaned up pre-existing clippy warnings.
 
@@ -2544,8 +2544,8 @@ Added Kubernetes-style liveness and readiness probes, real uptime tracking, comp
 
 ### ✅ Phase 79: API Pagination & Filtering
 
-**Tests:** 2,826 passing (0 failures) — 15 new tests (218 in hv2-api)
-**Location:** `crates/hv2-api/src/rest.rs`, `crates/hv2-api/src/events.rs`, `crates/hv2-api/src/server.rs`
+**Tests:** 2,826 passing (0 failures) — 15 new tests (218 in ih2-api)
+**Location:** `crates/ih2-api/src/rest.rs`, `crates/ih2-api/src/events.rs`, `crates/ih2-api/src/server.rs`
 
 Added offset-based pagination to all list endpoints and a state filter to the VM list endpoint. Introduced reusable pagination types for consistent API responses.
 
@@ -2573,8 +2573,8 @@ Added offset-based pagination to all list endpoints and a state filter to the VM
 
 ### ✅ Phase 80: API Versioning & Request Validation
 
-**Tests:** 2,846 passing (0 failures) — 20 new tests (238 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,846 passing (0 failures) — 20 new tests (238 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added two new middleware layers: API version header stamping and content-type validation. The middleware stack now has 10 layers (up from 8), with 7 enabled by default.
 
@@ -2602,8 +2602,8 @@ Added two new middleware layers: API version header stamping and content-type va
 
 ### ✅ Phase 81: Request Timeout & Security Headers
 
-**Tests:** 2,862 passing (0 failures) — 16 new tests (254 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,862 passing (0 failures) — 16 new tests (254 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added two new middleware layers: configurable request timeout enforcement and standard security response headers. The middleware stack now has 12 layers (up from 10), with 8 enabled by default.
 
@@ -2635,8 +2635,8 @@ Added two new middleware layers: configurable request timeout enforcement and st
 
 ### ✅ Phase 82: Request ID Propagation
 
-**Tests:** 2,874 passing (0 failures) — 12 new tests (266 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`
+**Tests:** 2,874 passing (0 failures) — 12 new tests (266 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`
 
 Propagated the request ID generated by the outermost middleware layer into all downstream error responses. Previously, every middleware error handler hardcoded `request_id: None` in `ErrorResponse`; now all 6 error-producing middleware handlers include the actual request ID when available.
 
@@ -2662,8 +2662,8 @@ Propagated the request ID generated by the outermost middleware layer into all d
 
 ### ✅ Phase 83: Response Compression
 
-**Tests:** 2,897 passing (0 failures) — 23 new tests (289 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`, `Cargo.toml`
+**Tests:** 2,897 passing (0 failures) — 23 new tests (289 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`, `Cargo.toml`
 
 Added gzip and deflate response compression middleware using the `flate2` crate. Compression is negotiated via the `Accept-Encoding` request header and is disabled by default. The middleware stack now has **13 layers** (up from 12).
 
@@ -2691,14 +2691,14 @@ Added gzip and deflate response compression middleware using the `flate2` crate.
 - Maps to `CompressionConfig` in `into_server_config()`
 
 **Dependencies:**
-- Added `flate2 = "1.0"` to workspace dependencies and `hv2-api`
+- Added `flate2 = "1.0"` to workspace dependencies and `ih2-api`
 
 ---
 
 ### ✅ Phase 84: ETag & Conditional Requests
 
-**Tests:** 2,922 passing (0 failures) — 25 new tests (314 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,922 passing (0 failures) — 25 new tests (314 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added ETag generation and `If-None-Match` conditional request handling middleware. The middleware computes a content hash for GET/HEAD responses and returns `304 Not Modified` when the client's cached ETag matches. The middleware stack now has **14 layers** (up from 13).
 
@@ -2732,8 +2732,8 @@ Added ETag generation and `If-None-Match` conditional request handling middlewar
 
 ### ✅ Phase 85: Enhanced Security Headers
 
-**Tests:** 2,933 passing (0 failures) — 13 new tests, 2 merged (325 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,933 passing (0 failures) — 13 new tests, 2 merged (325 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Extended the `SecurityHeadersConfig` with three additional security headers: HSTS, Content-Security-Policy, and Permissions-Policy. Also fixed a flaky env-var race condition in config tests by merging racy individual tests into the existing combined `test_apply_env_overrides` test.
 
@@ -2761,8 +2761,8 @@ Extended the `SecurityHeadersConfig` with three additional security headers: HST
 
 ### ✅ Phase 86: IP-Based Access Control
 
-**Tests:** 2,963 passing (0 failures) — 30 new tests (355 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,963 passing (0 failures) — 30 new tests (355 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added IP-based access control middleware with CIDR notation support for allow/deny lists. The deny list is checked first (takes precedence), then the allow list. Supports client IP extraction from proxy headers (`X-Forwarded-For`, `X-Real-IP`) when trusted. The middleware stack grows from 14 to 15 layers.
 
@@ -2797,8 +2797,8 @@ Added IP-based access control middleware with CIDR notation support for allow/de
 
 ### ✅ Phase 87: Request Body Validation
 
-**Tests:** 2,990 passing (0 failures) — 27 new tests (382 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 2,990 passing (0 failures) — 27 new tests (382 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added JSON request body validation middleware that enforces structural constraints on POST/PUT/PATCH payloads. Validates nesting depth, object key count, string value lengths (including key names), and array lengths. The middleware stack grows from 15 to 16 layers.
 
@@ -2830,8 +2830,8 @@ Added JSON request body validation middleware that enforces structural constrain
 
 ### ✅ Phase 88: Request Idempotency
 
-**Tests:** 3,012 passing (0 failures) — 22 new tests (404 in hv2-api)
-**Location:** `crates/hv2-api/src/middleware.rs`, `crates/hv2-api/src/config.rs`
+**Tests:** 3,012 passing (0 failures) — 22 new tests (404 in ih2-api)
+**Location:** `crates/ih2-api/src/middleware.rs`, `crates/ih2-api/src/config.rs`
 
 Added request idempotency middleware that caches responses for POST/PUT/PATCH requests carrying an `Idempotency-Key` header, enabling safe retries. Duplicate requests with the same key+method+path triple receive the cached response with an `Idempotency-Replay: true` header. The middleware stack grows from 16 to 17 layers.
 
@@ -2865,7 +2865,7 @@ Added request idempotency middleware that caches responses for POST/PUT/PATCH re
 
 ### ✅ Phase 89: Audit Logging
 
-**Tests:** 3,037 passing (0 failures) — 25 new tests (429 in hv2-api)
+**Tests:** 3,037 passing (0 failures) — 25 new tests (429 in ih2-api)
 
 **Summary:**
 Added audit logging middleware that emits structured `tracing::info!` events for mutating HTTP operations (POST/PUT/PATCH/DELETE). Each audit entry captures timestamp, method, path, status, duration, request-ID, client IP, and optional request body. The middleware stack grows from 17 to 18 layers.
@@ -2894,7 +2894,7 @@ Added audit logging middleware that emits structured `tracing::info!` events for
 
 ### ✅ Phase 90: Response Caching
 
-**Tests:** 3,058 passing (0 failures) — 21 new tests (450 in hv2-api)
+**Tests:** 3,058 passing (0 failures) — 21 new tests (450 in ih2-api)
 
 **Summary:**
 Added response caching middleware that caches GET (and optionally HEAD) responses in memory with configurable TTL. Cached responses are served with `X-Cache: HIT`, `Age`, and `Cache-Control` headers. Only 2xx responses within the body size limit are cached. The middleware stack grows from 18 to 19 layers.
@@ -2924,7 +2924,7 @@ Added response caching middleware that caches GET (and optionally HEAD) response
 
 ### ✅ Phase 91: Request Deduplication
 
-**Tests:** 3,080 passing (0 failures) — 22 new tests (472 in hv2-api)
+**Tests:** 3,080 passing (0 failures) — 22 new tests (472 in ih2-api)
 
 **Summary:**
 Added request deduplication middleware that prevents concurrent identical mutating requests. When a POST/PUT/PATCH/DELETE request is in-flight and a duplicate (same method + path + body hash) arrives, the duplicate receives `409 Conflict` with a `DUPLICATE_REQUEST` error code. The middleware stack grows from 19 to 20 layers.
@@ -2956,7 +2956,7 @@ Added request deduplication middleware that prevents concurrent identical mutati
 
 ### ✅ Phase 92: Request Tracing (W3C Trace Context)
 
-**Tests:** 3,087 passing (0 failures) — 29 new tests (501 in hv2-api)
+**Tests:** 3,087 passing (0 failures) — 29 new tests (501 in ih2-api)
 
 **Summary:**
 Added W3C Trace Context middleware that propagates or generates `traceparent` and `tracestate` headers. When an incoming request carries a valid `traceparent`, a child span is created preserving the trace-id. Otherwise a new trace is generated. The response always includes `traceparent` and optionally `X-Trace-Id`. The middleware stack grows from 20 to 21 layers.
@@ -2988,7 +2988,7 @@ Added W3C Trace Context middleware that propagates or generates `traceparent` an
 
 ### ✅ Phase 93: Request Payload Signing (HMAC-SHA256)
 
-**Tests:** 3,117 passing (0 failures) — 30 new tests (531 in hv2-api)
+**Tests:** 3,117 passing (0 failures) — 30 new tests (531 in ih2-api)
 
 **Summary:**
 Added HMAC-SHA256 request payload signing middleware that verifies the integrity and authenticity of request bodies. Includes a pure Rust SHA-256 implementation (no external crypto crate) and RFC 2104 HMAC construction. Requests with a valid signature proceed with `X-Signature-Status: valid`; invalid signatures return 401 Unauthorized. Unsigned requests are optionally allowed or rejected. The middleware stack grows from 21 to 22 layers.
@@ -3021,7 +3021,7 @@ Added HMAC-SHA256 request payload signing middleware that verifies the integrity
 
 ### ✅ Phase 94: Circuit Breaker
 
-**Tests:** 3,139 passing (0 failures) — 22 new tests (553 in hv2-api)
+**Tests:** 3,139 passing (0 failures) — 22 new tests (553 in ih2-api)
 
 **Summary:**
 Added circuit breaker middleware that protects downstream services by tracking error rates (5xx responses) and tripping open when consecutive failures exceed a configurable threshold. While open, requests immediately receive `503 Service Unavailable` with a `Retry-After` header. After a recovery timeout, one probe request is allowed (half-open state); if it succeeds the circuit closes, if it fails it reopens. Every response includes an `X-Circuit-State` header for observability. The middleware stack grows from 22 to 23 layers.
@@ -3050,7 +3050,7 @@ Added circuit breaker middleware that protects downstream services by tracking e
 
 ### ✅ Phase 95: Request Sanitization
 
-**Tests:** 3,156 passing (0 failures) — 17 new tests (570 in hv2-api)
+**Tests:** 3,156 passing (0 failures) — 17 new tests (570 in ih2-api)
 
 **Summary:**
 Added request sanitization middleware that strips dangerous or internal headers from incoming requests before they reach application handlers. By default it removes common proxy headers (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-Ip`, `Via`) and any header with the `X-Internal-` prefix. Header values exceeding a configurable maximum length are truncated. Every response includes an `X-Sanitized-Count` header reporting how many headers were removed. The middleware stack grows from 23 to 24 layers.
@@ -3071,7 +3071,7 @@ Added request sanitization middleware that strips dangerous or internal headers 
 
 ### ✅ Phase 96: Content Negotiation
 
-**Tests:** 3,178 passing (0 failures) — 22 new tests (592 in hv2-api)
+**Tests:** 3,178 passing (0 failures) — 22 new tests (592 in ih2-api)
 
 **Summary:**
 Added content negotiation middleware that validates the `Accept` request header against the API's supported content types. When no match is found, a `406 Not Acceptable` JSON response is returned before the handler runs. Supports exact matches, type wildcards (`application/*`), and the universal wildcard (`*/*`). An optional strict mode rejects requests without an `Accept` header. Every successful response includes `Vary: Accept` for correct cache keying. The middleware stack grows from 24 to 25 layers.
@@ -3092,7 +3092,7 @@ Added content negotiation middleware that validates the `Accept` request header 
 
 ### ✅ Phase 97: Request Throttling
 
-**Tests:** 3,192 passing (0 failures) — 14 new tests (606 in hv2-api)
+**Tests:** 3,192 passing (0 failures) — 14 new tests (606 in ih2-api)
 
 **Summary:**
 Added concurrency-based request throttling middleware that limits the number of in-flight requests being processed simultaneously. When the concurrency cap is reached, new requests are immediately rejected with `503 Service Unavailable`, a `Retry-After` header, and an `X-Throttle-Limit` header. Successful responses include `X-Throttle-Current` showing real-time concurrency utilisation. Uses lock-free atomic compare-and-swap for slot acquisition and RAII guards for automatic release. This complements the existing rate limiter (time-window token bucket) by providing load-shedding based on actual server utilisation. The middleware stack grows from 25 to 26 layers.
@@ -3115,7 +3115,7 @@ Added concurrency-based request throttling middleware that limits the number of 
 
 ### ✅ Phase 98: Request Retry Hints
 
-**Tests:** 3,209 passing (0 failures) — 17 new tests (623 in hv2-api)
+**Tests:** 3,209 passing (0 failures) — 17 new tests (623 in ih2-api)
 
 **Summary:**
 Added a retry hints middleware that automatically enriches error responses with standardized retry guidance headers. When a response status code matches a configured set (default: 408, 429, 503), the middleware injects `Retry-After` (if not already set by an upstream layer), `X-Retry-Strategy` (e.g., `exponential-backoff`), and `X-Retry-Max` headers. This enables clients to implement intelligent retry logic without hard-coding backoff behaviour. The middleware respects existing `Retry-After` headers set by rate limiters or throttling layers and skips excluded paths. The middleware stack grows from 26 to 27 layers.
@@ -3136,7 +3136,7 @@ Added a retry hints middleware that automatically enriches error responses with 
 
 ### ✅ Phase 99: Maintenance Mode
 
-**Tests:** 3,226 passing (0 failures) — 17 new tests (640 in hv2-api)
+**Tests:** 3,226 passing (0 failures) — 17 new tests (640 in ih2-api)
 
 **Summary:**
 Added a maintenance mode middleware that gates all non-excluded requests during planned downtime. When activated (via a shared atomic boolean toggleable at runtime), requests receive `503 Service Unavailable` with a JSON error body (`MAINTENANCE` code), a `Retry-After` header, and an `X-Maintenance-Message` header. Health check endpoints remain accessible. The atomic toggle enables zero-downtime maintenance windows — operators can activate/deactivate maintenance mode without restarting the server. The middleware stack grows from 27 to 28 layers.
@@ -3159,7 +3159,7 @@ Added a maintenance mode middleware that gates all non-excluded requests during 
 
 ### ✅ Phase 100: API Deprecation
 
-**Tests:** 3,261 passing (0 failures) — 17 new tests (658 in hv2-api)
+**Tests:** 3,261 passing (0 failures) — 17 new tests (658 in ih2-api)
 
 **Summary:**
 Added an API deprecation middleware that marks endpoints as deprecated by injecting standard HTTP headers. Supports sunset dates, replacement URIs, and custom deprecation messages. When a request matches a deprecated path prefix, the response includes `Deprecation: true`, `Sunset: <date>`, `Link: <replacement>; rel="successor-version"`, and `X-Deprecation-Message` headers. This enables graceful API evolution — clients are warned before endpoints are removed. The middleware stack grows from 28 to 29 layers.
@@ -3173,7 +3173,7 @@ Added an API deprecation middleware that marks endpoints as deprecated by inject
 
 ### ✅ Phase 101: Request Costing
 
-**Tests:** 3,279 passing (0 failures) — 18 new tests (675 in hv2-api)
+**Tests:** 3,279 passing (0 failures) — 18 new tests (675 in ih2-api)
 
 **Summary:**
 Added a request costing middleware that assigns a computed cost value to each request for billing, budgeting, and resource allocation. Costs are determined by configurable path-prefix rules with optional method multipliers. The handler injects `X-Request-Cost` (numeric cost) and `X-Cost-Basis` (human-readable reason) response headers. Supports a default base cost when no rules match. The middleware stack grows from 29 to 30 layers.
@@ -3187,7 +3187,7 @@ Added a request costing middleware that assigns a computed cost value to each re
 
 ### ✅ Phase 102: Request Fingerprint
 
-**Tests:** 3,295 passing (0 failures) — 18 new tests (693 in hv2-api)
+**Tests:** 3,295 passing (0 failures) — 18 new tests (693 in ih2-api)
 
 **Summary:**
 Added a request fingerprint middleware that computes a deterministic hash of each request based on method, path, sorted query parameters, and selected headers. The SHA-256 fingerprint is injected as `X-Request-Fingerprint` and optionally `X-Fingerprint-Components` (listing what was hashed). Useful for deduplication, caching, and observability. The middleware stack grows from 30 to 31 layers.
@@ -3200,7 +3200,7 @@ Added a request fingerprint middleware that computes a deterministic hash of eac
 
 ### ✅ Phase 103: Response Signing
 
-**Tests:** 3,317 passing (0 failures) — 16 new tests (709 in hv2-api)
+**Tests:** 3,317 passing (0 failures) — 16 new tests (709 in ih2-api)
 
 **Summary:**
 Added a response signing middleware that computes an HMAC-SHA256 signature over response bodies to guarantee integrity. The signature is injected as an `X-Response-Signature` header (configurable). Supports method filtering and path exclusion. Reuses the existing `hmac_sha256()` utility function from the payload signing middleware. The middleware stack grows from 31 to 32 layers.
@@ -3213,7 +3213,7 @@ Added a response signing middleware that computes an HMAC-SHA256 signature over 
 
 ### ✅ Phase 104: Request Priority
 
-**Tests:** 3,337 passing (0 failures) — 20 new tests (729 in hv2-api)
+**Tests:** 3,337 passing (0 failures) — 20 new tests (729 in ih2-api)
 
 **Summary:**
 Added a request priority middleware that assigns QoS priority levels (critical/high/normal/low) to requests based on configurable path-prefix and method rules. Priority and reason are injected as `X-Request-Priority` and `X-Priority-Reason` response headers. Supports optional client-supplied priority override (disabled by default), custom header names, and a weight system for programmatic comparison. The middleware stack grows from 32 to 33 layers.
@@ -3226,7 +3226,7 @@ Added a request priority middleware that assigns QoS priority levels (critical/h
 
 ### ✅ Phase 105: Request Quota
 
-**Tests:** 3,353 passing (0 failures) — 16 new tests (745 in hv2-api)
+**Tests:** 3,353 passing (0 failures) — 16 new tests (745 in ih2-api)
 
 **Summary:**
 Added a request quota middleware that enforces per-client usage quotas with configurable limits and rolling time windows. Clients are identified by API key header (or `anonymous` for unauthenticated requests). When a client exceeds their allotted request count within the configured window, the middleware returns `429 Too Many Requests` with a JSON error body (`QUOTA_EXCEEDED` code). Every response includes `X-Quota-Limit`, `X-Quota-Remaining`, and `X-Quota-Reset` headers for client-side tracking. Supports excluded paths (e.g., health checks) that bypass quota enforcement.
@@ -3237,7 +3237,7 @@ Added a request quota middleware that enforces per-client usage quotas with conf
 - `request_quota_handler` — identifies clients, checks/updates quota via rolling window, injects quota headers, returns 429 when exceeded
 ### ✅ Phase 106: Tenant Isolation
 
-**Tests:** 3,368 passing (0 failures) — 15 new tests (760 in hv2-api)
+**Tests:** 3,368 passing (0 failures) — 15 new tests (760 in ih2-api)
 
 **Summary:**
 Added a multi-tenant isolation middleware that extracts and validates tenant identifiers from a configurable request header (default `X-Tenant-Id`). Supports an allow-list of permitted tenants, optional `require_tenant` enforcement (returns `400 Bad Request` with `MISSING_TENANT` code when missing), and a `default_tenant` fallback. Denied tenants receive `403 Forbidden` with `TENANT_DENIED` code. The resolved tenant ID is injected into responses via a configurable response header. Health-check paths are excluded by default. Tenant matching is case-sensitive.
@@ -3248,7 +3248,7 @@ Added a multi-tenant isolation middleware that extracts and validates tenant ide
 ---
 ## ✅ Phase 107: Response Envelope
 
-**Tests:** 3,382 passing (0 failures) — 15 new tests (774 in hv2-api)
+**Tests:** 3,382 passing (0 failures) — 15 new tests (774 in ih2-api)
 
 **Summary:**
 Added a Response Envelope middleware that wraps successful JSON responses in a standardized envelope format `{"data": <original>, "meta": {"status", "timestamp", "request_id"}}`. Supports configurable field names (`data_field`, `meta_field`), optional inclusion of status code, Unix timestamp, and request ID (from `x-request-id` header). Excluded paths (default `/health`) and excluded status codes pass through unwrapped. Error responses (4xx/5xx) and non-JSON content types are not enveloped. Configurable via `ResponseEnvelopeConfig` with sensible defaults. Positioned as layer 34 of 36 in the middleware stack.
@@ -3267,7 +3267,7 @@ Added a Response Envelope middleware that wraps successful JSON responses in a s
 
 ## ✅ Phase 108: Request Replay Protection
 
-**Tests:** 3,398 passing (0 failures) — 16 new tests (790 in hv2-api)
+**Tests:** 3,398 passing (0 failures) — 16 new tests (790 in ih2-api)
 
 **Summary:**
 Added a Request Replay Protection middleware that detects and rejects replayed requests using nonce-based deduplication. Extracts a nonce from a configurable header (default `X-Nonce`), tracks it in a shared `NonceStore` (`parking_lot::Mutex`-protected `HashMap`), and rejects duplicates with `409 Conflict` (`REPLAY_DETECTED`). Optionally validates an `X-Timestamp` header against a configurable max age (default 300s), rejecting stale requests with `400 Bad Request` (`TIMESTAMP_EXPIRED`). Missing nonces when `require_nonce` is true return `400 Bad Request` (`MISSING_NONCE`). Supports configurable path exclusions, max stored nonces with lazy eviction, and custom header names.
@@ -3286,7 +3286,7 @@ Added a Request Replay Protection middleware that detects and rejects replayed r
 
 ## ✅ Phase 109: Geo-IP Headers
 
-**Tests:** 3,414 passing (0 failures) — 16 new tests (806 in hv2-api)
+**Tests:** 3,414 passing (0 failures) — 16 new tests (806 in ih2-api)
 
 **Summary:**
 Added a Geo-IP Headers middleware that extracts the client IP from a configurable request header (default `X-Forwarded-For`), resolves it against an IP-prefix-to-region mapping table, and injects geographic header(s) into the response (`X-Geo-Country`, `X-Geo-Region`). Supports multi-IP `X-Forwarded-For` chains (uses leftmost/client IP), configurable header names, optional IP echo (`X-Geo-IP`), path exclusions, and a default country (`XX`) for unmatched IPs. Default mappings cover RFC 1918 private ranges.
@@ -3305,7 +3305,7 @@ Added a Geo-IP Headers middleware that extracts the client IP from a configurabl
 
 ### ✅ Phase 110: Request Schema Validation
 
-**Tests:** 3,430 passing (0 failures) — 16 new tests (822 in hv2-api)
+**Tests:** 3,430 passing (0 failures) — 16 new tests (822 in ih2-api)
 
 **Summary:**
 Added a Request Schema Validation middleware that validates incoming JSON request bodies against configurable per-route schema rules. Each route can define required fields, expected JSON types (string, number, boolean, array, object), max string lengths, and numeric bounds. Non-conforming requests are rejected with `422 Unprocessable Entity` and a JSON body listing all validation errors with field-level detail.
@@ -3325,7 +3325,7 @@ Added a Request Schema Validation middleware that validates incoming JSON reques
 
 ### ✅ Phase 111: Request Decompression
 
-**Tests:** 3,446 passing (0 failures) — 16 new tests (838 in hv2-api)
+**Tests:** 3,446 passing (0 failures) — 16 new tests (838 in ih2-api)
 
 **Summary:**
 Added a Request Decompression middleware that transparently decompresses incoming gzip and deflate compressed request bodies before they reach downstream handlers. Inspects the `Content-Encoding` header, decompresses using `flate2`, removes the header, and updates `Content-Length` before forwarding. Unsupported encodings are rejected with `415 Unsupported Media Type`. Decompression bombs are caught by a configurable max decompressed size limit.
@@ -3345,7 +3345,7 @@ Added a Request Decompression middleware that transparently decompresses incomin
 
 ### ✅ Phase 112: Slow Request Detection
 
-**Tests:** 3,462 passing (0 failures) — 16 new tests (854 in hv2-api)
+**Tests:** 3,462 passing (0 failures) — 16 new tests (854 in ih2-api)
 
 **Summary:**
 Added a Slow Request Detection middleware that measures request processing time and flags slow requests by injecting response headers when the elapsed time exceeds a configurable threshold. Unlike Request Timeout (which aborts) or Request Timing (which always adds timing), this middleware only annotates responses that breach the threshold, providing a targeted signal for monitoring and alerting.
@@ -3364,7 +3364,7 @@ Added a Slow Request Detection middleware that measures request processing time 
 
 ### ✅ Phase 113: Header Propagation
 
-**Tests:** 3,478 passing (0 failures) — 16 new tests (870 in hv2-api)
+**Tests:** 3,478 passing (0 failures) — 16 new tests (870 in ih2-api)
 
 **Summary:**
 Added a Header Propagation middleware that copies selected request headers into the response, enabling callers to correlate requests with responses, propagate trace context, and forward custom metadata. Unlike Request ID (which generates new IDs) or Request Tracing (which generates trace spans), this middleware transparently forwards existing request headers into the response.
@@ -3381,14 +3381,14 @@ Added a Header Propagation middleware that copies selected request headers into 
 
 ### ✅ Phase 114: Request Context
 
-**Tests:** 3,517 passing (0 failures) — 16 new tests (909 in hv2-api)
+**Tests:** 3,517 passing (0 failures) — 16 new tests (909 in ih2-api)
 
 **Summary:**
 Added a Request Context middleware that injects structured deployment and service metadata headers into every response. Unlike Request Tracing (which generates per-request trace spans) or Header Propagation (which forwards existing request headers), this middleware injects static deployment context — environment, service name, region, instance ID, and custom key-value pairs — so that callers always know which service and deployment handled their request.
 
 **Key features:**
 - `RequestContextConfig` with configurable header prefix (default: `X-Context-`)
-- Environment header (default: `production`), service name (default: `hv2-api`)
+- Environment header (default: `production`), service name (default: `ih2-api`)
 - Optional region and instance ID headers (empty = omitted)
 - Custom key-value pairs injected as `{prefix}{key}` headers
 - Path exclusions for selective injection
@@ -3398,7 +3398,7 @@ Added a Request Context middleware that injects structured deployment and servic
 
 ### ✅ Phase 115: Agentic Ontology — Composability & Discovery
 
-**Tests:** 3,517 passing (0 failures) — 23 new tests (909 in hv2-api)
+**Tests:** 3,517 passing (0 failures) — 23 new tests (909 in ih2-api)
 
 **Summary:**
 Enhanced the agentic ontology module (`ontology.rs`) to make the programmatic control layer truly agentic-first, providing a rich ontology for AI agent discoverability and composability. This goes beyond the existing foundation (JSON-LD context, tool format converters, state machines) to add composability primitives that enable agents to reason about operation sequencing, validate multi-step plans, navigate resource relationships, and discover available operations per resource state.
@@ -3441,11 +3441,11 @@ Enhanced the agentic ontology module (`ontology.rs`) to make the programmatic co
 - **Simulation Engine**: Operation-type-aware simulation (create_vm returns mock VM with state, lifecycle ops return state transitions, metrics/scripts return realistic output)
 
 **Files Modified**:
-- `crates/hv2-api/src/ontology.rs` — Execution types, executor engine (execute_plan, topological_sort, substitute_variables, simulate_operation), HTTP handler, route wiring, 22 comprehensive tests
+- `crates/ih2-api/src/ontology.rs` — Execution types, executor engine (execute_plan, topological_sort, substitute_variables, simulate_operation), HTTP handler, route wiring, 22 comprehensive tests
 
 **Test Coverage**: 22 new tests covering simple execution, multi-step with dependencies, dry run, validation failure, variable substitution, rollback, empty plans, execution IDs, full lifecycle chains, script execution, topological sort (independent/chain/empty), variable substitution (nested/no-vars), operation simulation (create_vm/lifecycle), and duration tracking.
 
-**Test Summary**: hv2-api: 944 | Total: 3,552 | All passing ✓
+**Test Summary**: ih2-api: 944 | Total: 3,552 | All passing ✓
 
 
 ### ✅ Phase 117: Plan Templates (2025-06-XX)
@@ -3468,8 +3468,8 @@ Enhanced the agentic ontology module (`ontology.rs`) to make the programmatic co
   - `POST /agentic/templates` — Instantiate a template with parameters (optional execute + dry-run)
 
 **Files Modified**:
-- `crates/hv2-api/src/ontology.rs` — Template types, 6-template library, instantiation engine, 3 HTTP handlers, 3 routes, 17 comprehensive tests
+- `crates/ih2-api/src/ontology.rs` — Template types, 6-template library, instantiation engine, 3 HTTP handlers, 3 routes, 17 comprehensive tests
 
 **Test Coverage**: 17 new tests covering template library validation, category coverage, get-by-ID, not-found handling, plan validation, instantiation with defaults, all-params, missing required params, nonexistent template, execute-on-instantiate, dry-run, health-check (no params), batch provisioning, full lifecycle, version format, tag validation, and parameter label checks.
 
-**Test Summary**: hv2-api: 944 | Total: 3,552 | All passing ✓
+**Test Summary**: ih2-api: 944 | Total: 3,552 | All passing ✓

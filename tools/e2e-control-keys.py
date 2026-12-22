@@ -27,10 +27,10 @@ def main():
     args = parser.parse_args()
     binary = str(Path(args.control_plane).resolve(strict=True))
     environment = dict(os.environ)
-    environment.pop("HV2_API_KEY", None)
-    environment.pop("HV2_CLUSTER_TOKEN", None)
-    environment["RUST_LOG"] = "warn,hv2_cluster::access=info"
-    with tempfile.TemporaryDirectory(prefix="hm-control-keys-") as directory:
+    environment.pop("IH2_API_KEY", None)
+    environment.pop("IH2_CLUSTER_TOKEN", None)
+    environment["RUST_LOG"] = "warn,ih2_cluster::access=info"
+    with tempfile.TemporaryDirectory(prefix="ih-control-keys-") as directory:
         policy_file = Path(directory) / "keys.json"
         policy_file.write_text("[]")
         invalid = subprocess.run([binary, "--api-keys-file", str(policy_file)],
@@ -47,7 +47,7 @@ def main():
             for key, expires, scopes in [(inventory, expiry, ["inventory"]),
                                         (admin, expiry + 60, ["admin"]),
                                         (sandboxes, expiry + 60, ["sandboxes"])]]))
-        collision_environment = dict(environment, HV2_API_KEY=inventory)
+        collision_environment = dict(environment, IH2_API_KEY=inventory)
         collision = subprocess.run([binary, "--api-keys-file", str(policy_file)],
                                    env=collision_environment, capture_output=True, timeout=10)
         assert collision.returncode != 0, "admin/scoped credential collision must fail startup"

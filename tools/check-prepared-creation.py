@@ -29,8 +29,8 @@ def check(raw,directory):
     case('creation_unknown_unit',lambda v:rewrite(v,lambda s:re.sub(r'network and envd '+module.DURATION,'network and envd 1sec',s)))
     case('creation_exceeds_client',lambda v:rewrite(v,lambda s:re.sub(r'launch '+module.DURATION,'launch 100000s',s)))
     case('agent_phase_excludes_readiness',lambda v:rewrite(v,lambda s:re.sub(r'agent answering '+module.DURATION,'agent answering 0ns',s)))
-    case('creation_wrong_target',lambda v:rewrite(v,lambda s:s.replace('hv2_sandboxd:','unexpected:')))
-    case('creation_unmatched_identity',lambda v:rewrite(v,lambda s:re.sub(r'hv2_sandboxd: sbx-[0-9a-f]{20}','hv2_sandboxd: sbx-'+'0'*20,s)))
+    case('creation_wrong_target',lambda v:rewrite(v,lambda s:s.replace('ih2_sandboxd:','unexpected:')))
+    case('creation_unmatched_identity',lambda v:rewrite(v,lambda s:re.sub(r'ih2_sandboxd: sbx-[0-9a-f]{20}','ih2_sandboxd: sbx-'+'0'*20,s)))
     rejected=[]
     for name,value in cases.items():
         try:module.analyze(value,directory)

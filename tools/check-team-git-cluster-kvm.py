@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A team's Git credential reaches only that team's sandboxes, through a real control plane, on KVM.
 
-Runs an owned Redis, one hv2-sandboxd node and the hv2-control-plane over
+Runs an owned Redis, one ih2-sandboxd node and the ih2-control-plane over
 verified TLS and node mTLS, with an API key policy of a red key, a blue key
 and the legacy administrator, and an owned HTTPS Git server that records the
 Authorization of every request. The node holds one credential per team for
@@ -66,7 +66,7 @@ def build_initrd(base, out):
         listing = subprocess.run(["ldd", binary], capture_output=True, text=True, check=True).stdout
         require("not found" not in listing, f"{binary} has a missing dependency")
         libs |= set(re.findall(r"(?:=>\s+|^\s*)(/\S+)", listing, re.MULTILINE))
-    with tempfile.TemporaryDirectory(prefix="hm-git-initrd-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-git-initrd-") as directory:
         root = Path(directory)
         subprocess.run(["cpio", "-id", "--no-absolute-filenames", "--quiet"],
                        input=gzip.decompress(Path(base).read_bytes()), cwd=root, check=True, capture_output=True)
@@ -145,7 +145,7 @@ def main():
                     raise
                 time.sleep(0.2)
 
-    work = Path(tempfile.mkdtemp(prefix="hm-team-git-cluster-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-team-git-cluster-", dir="/var/tmp"))
     try:
         initrd = work / "initrd.cpio.gz"
         build_initrd(args.initrd, initrd)
@@ -276,19 +276,19 @@ def main():
                        "--cluster-store", store, "--cluster-namespace", namespace, "--node-id", "teamgit-node",
                        "--advertise-api", f"https://127.0.0.1:{node_port}",
                        "--advertise-proxy", f"127.0.0.1:{node_proxy}",
-                       "--team-git-credential", f"red={base_url}/team/=HM_GIT_RED",
-                       "--team-git-credential", f"blue={base_url}/team/=HM_GIT_BLUE",
+                       "--team-git-credential", f"red={base_url}/team/=IH_GIT_RED",
+                       "--team-git-credential", f"blue={base_url}/team/=IH_GIT_BLUE",
                        "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "node.pem"),
                        "--mtls-key", str(work / "node.key")],
-              {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(initrd), "HV2_CLUSTER_TOKEN": keys["token"],
-               "HM_GIT_RED": f"bot:{RED}", "HM_GIT_BLUE": f"bot:{BLUE}"})
+              {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(initrd), "IH2_CLUSTER_TOKEN": keys["token"],
+               "IH_GIT_RED": f"bot:{RED}", "IH_GIT_BLUE": f"bot:{BLUE}"})
         start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                           "--proxy-port", str(proxy_port), "--api-keys-file", str(work / "keys.json"),
                           "--api-tls-cert", str(work / "api.pem"), "--api-tls-key", str(work / "api.key"),
                           "--tls-cert", str(work / "api.pem"), "--tls-key", str(work / "api.key"),
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test"],
-              {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
         def prepared():
             require(all(child.poll() is None for child in processes), "an owned service exited")

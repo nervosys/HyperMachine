@@ -18,7 +18,7 @@ def main():
   protocol_version='HTTP/1.1'
   def log_message(self,*args):pass
   def do_GET(self):
-   observations.append({'cluster_authenticated':self.headers.get('x-hv2-cluster-token')==cluster,'client_key_absent':'x-api-key' not in self.headers})
+   observations.append({'cluster_authenticated':self.headers.get('x-ih2-cluster-token')==cluster,'client_key_absent':'x-api-key' not in self.headers})
    mode=response[2] if len(response)>2 else 'normal'
    self.send_response(response[0]);self.send_header('Content-Type','application/json');self.send_header('Connection','close')
    if mode in ('chunked','bad-chunk'):self.send_header('Transfer-Encoding','chunked')
@@ -40,7 +40,7 @@ def main():
   try:
    with opener.open(urllib.request.Request(f'http://127.0.0.1:{cp}'+path,headers={'X-Api-Key':key}),timeout=5) as result:return result.status,result.read()
   except urllib.error.HTTPError as error:return error.code,error.read()
- with tempfile.TemporaryDirectory(prefix='hm-discovery-http-') as temporary:
+ with tempfile.TemporaryDirectory(prefix='ih-discovery-http-') as temporary:
   with (Path(temporary)/'process.log').open('wb') as log:
    try:
     redis=subprocess.Popen(['redis-server','--bind','127.0.0.1','--port',str(rp),'--save','','--appendonly','no'],stdout=log,stderr=log)
@@ -52,7 +52,7 @@ def main():
       assert redis.poll() is None and time.monotonic()<deadline;time.sleep(.02)
     node={'id':'fixture-node','api':f'http://127.0.0.1:{server.server_port}','proxy':'127.0.0.1:1','capacity':1,'running':0,'heartbeat_ms':int(time.time()*1000),'version':'fixture'}
     subprocess.run(['redis-cli','-p',str(rp),'SET',f'hv2:{namespace}:node:fixture-node',json.dumps(node)],check=True,capture_output=True)
-    control=subprocess.Popen([str(args.control),'--store',f'redis://127.0.0.1:{rp}','--namespace',namespace,'--port',str(cp),'--proxy-port',str(port())],env=dict(os.environ,HV2_API_KEY=admin,HV2_CLUSTER_TOKEN=cluster),stdout=log,stderr=log)
+    control=subprocess.Popen([str(args.control),'--store',f'redis://127.0.0.1:{rp}','--namespace',namespace,'--port',str(cp),'--proxy-port',str(port())],env=dict(os.environ,IH2_API_KEY=admin,IH2_CLUSTER_TOKEN=cluster),stdout=log,stderr=log)
     deadline=time.monotonic()+10
     while True:
      try:

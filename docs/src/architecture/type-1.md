@@ -12,7 +12,7 @@ The Type-1 (bare-metal) hypervisor runs directly on hardware without a host oper
 │  │  (Linux)  │  │ (Windows) │  │  (Guest)  │           │
 │  └───────────┘  └───────────┘  └───────────┘           │
 ├─────────────────────────────────────────────────────────┤
-│              HyperMachine Type-1 Hypervisor             │
+│              IronHypervisor Type-1 Hypervisor             │
 │         (Direct VMX/SVM control, no host OS)            │
 ├─────────────────────────────────────────────────────────┤
 │                      Hardware                            │
@@ -24,7 +24,7 @@ The Type-1 (bare-metal) hypervisor runs directly on hardware without a host oper
 
 ### UEFI Boot
 
-1. **Firmware Initialization** - UEFI firmware loads HyperMachine bootloader
+1. **Firmware Initialization** - UEFI firmware loads IronHypervisor bootloader
 2. **Memory Detection** - Detect and map physical memory via UEFI memory map
 3. **CPU Initialization** - Enable VMX/SVM on all cores
 4. **Hypervisor Setup** - Initialize VMCS/VMCB structures

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Move one block disk between real KVM sandboxes, and check it holds.
 
-Runs an owned hv2-sandboxd with a template, whose sandboxes restore from it
+Runs an owned ih2-sandboxd with a template, whose sandboxes restore from it
 unless they ask for a disk, and checks:
 
 1. A disk is created formatted, and a sandbox mounts it at the asked path.
@@ -52,11 +52,11 @@ def main():
     require(os.access("/dev/kvm", os.R_OK | os.W_OK), "this check needs /dev/kvm")
     require(shutil.which("mkfs.ext4"), "this check needs mkfs.ext4 (e2fsprogs)")
 
-    work = Path(tempfile.mkdtemp(prefix="hm-disk-check-"))
+    work = Path(tempfile.mkdtemp(prefix="ih-disk-check-"))
     disks = work / "disks"
     report = {"daemon": str(args.daemon), "kernel": str(args.kernel),
               "initrd": str(args.initrd), "checks": []}
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd))
     processes = []
 
     def check(name, **detail):

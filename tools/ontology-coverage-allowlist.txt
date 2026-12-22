@@ -2,5 +2,5 @@
 # tools/check-ontology-coverage.py fails if a route in code is in neither
 # this file nor docs/ontology-operations.json, and fails if an entry here
 # is now declared or no longer exists: the list can only shrink. To remove
-# an entry, describe the route in crates/hv2-api/src/ontology.rs.
+# an entry, describe the route in crates/ih2-api/src/ontology.rs.
 # Regenerate with `--write-allowlist` only when adding a component.

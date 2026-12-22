@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Daytona's API on one node, on real KVM.
 
-Runs an owned hv2-sandboxd and drives it with raw HTTP, making the calls the
+Runs an owned ih2-sandboxd and drives it with raw HTTP, making the calls the
 official `daytona` Python SDK makes (0.x: /api and the toolbox at
 <toolboxProxyUrl>/<id>/...; 2.x: /api/v2 and /api/v2/toolbox/<id>/...), so
 it needs no SDK installed. Checks:
@@ -134,8 +134,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-daytona-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-daytona-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api, proxy = port(), port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -209,7 +209,7 @@ def main():
             # toolbox reads another team's sandbox as absent.
             for method, path in [("GET", "/api/sandbox"), ("GET", "/api/v2/sandboxes")]:
                 req = urllib.request.Request(base + path, method=method,
-                                             headers={"x-hv2-sandbox-team": "red"})
+                                             headers={"x-ih2-sandbox-team": "red"})
                 try:
                     urllib.request.urlopen(req, timeout=30)
                     raise AssertionError(f"{path} answered a team's request")
@@ -217,7 +217,7 @@ def main():
                     assert error.code == 403, (path, error.code)
             req = urllib.request.Request(f"{s['tb']}/process/execute", method="POST",
                                          data=b'{"command":"true"}',
-                                         headers={"x-hv2-sandbox-team": "red",
+                                         headers={"x-ih2-sandbox-team": "red",
                                                   "content-type": "application/json"})
             try:
                 urllib.request.urlopen(req, timeout=30)
@@ -358,13 +358,13 @@ def main():
         case("2.x files, and errors in 2.x's envelope", files_v2)
 
         def dockerfile_builds():
-            dockerfile = "FROM base\nENV HM_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
+            dockerfile = "FROM base\nENV IH_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
             started = time.monotonic()
             one = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}}, timeout=900)
             first = time.monotonic() - started
             assert one["state"] == "started", one
             tb = f"{one['toolboxProxyUrl']}/{one['id']}"
-            r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$HM_DT"; pwd'})
+            r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$IH_DT"; pwd'})
             assert r["exitCode"] == 0 and r["result"].split() == ["made", "built", "/srv"], r
             # 2.x: the same Dockerfile, registered as an image, is the same template.
             image = ok("POST", "/api/v2/images", {"dockerfile": dockerfile})

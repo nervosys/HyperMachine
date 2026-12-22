@@ -48,13 +48,13 @@ def main():
               for name in ('daemon', 'kernel', 'initrd')}
     checks = []
     processes = []
-    with tempfile.TemporaryDirectory(prefix='hm-secret-daemon-') as directory:
+    with tempfile.TemporaryDirectory(prefix='ih-secret-daemon-') as directory:
         root = Path(directory)
         policy = root / 'policy.json'
         empty = {'version': 1, 'sandboxes': []}
         policy.write_text(json.dumps(empty)); policy.chmod(0o600)
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                   HV2_CLUSTER_TOKEN=secrets.token_hex(32), RUST_LOG='info')
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                   IH2_CLUSTER_TOKEN=secrets.token_hex(32), RUST_LOG='info')
         def command(selected, network=True, ca=None):
             return [str(args.daemon), '--no-template', '--port', str(port()), '--proxy-port', str(port()),
                     '--snapshot-store', str(root / 'snapshots'), '--egress-secrets-file', str(selected)] + (['--network'] if network else []) + (['--egress-upstream-ca', str(ca)] if ca else [])
@@ -95,7 +95,7 @@ def main():
         endpoint = 'http://127.0.0.1:' + argv[argv.index('--port') + 1] + '/sandboxes'
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def inventory():
-            request = urllib.request.Request(endpoint, headers={'X-Hv2-Cluster-Token': env['HV2_CLUSTER_TOKEN']})
+            request = urllib.request.Request(endpoint, headers={'X-Ih2-Cluster-Token': env['IH2_CLUSTER_TOKEN']})
             with opener.open(request, timeout=1) as response:
                 return json.load(response)
         log = root / 'daemon.log'

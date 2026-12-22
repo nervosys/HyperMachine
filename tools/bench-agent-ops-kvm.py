@@ -23,7 +23,7 @@ generated, so a fast but wrong result cannot pass. A failure at some size (a 504
 deadline, a 413, a build error) is recorded as the finding, with its message, and the run goes on.
 
 Before each batch the Windows host's CPU load is read through powershell.exe (when this runs in WSL;
-set HM_POWERSHELL to its path if it is not on PATH) and
+set IH_POWERSHELL to its path if it is not on PATH) and
 the loadavg; the batch waits while the Windows load is over --max-load percent.
 
 Writes report.json, summary.md and each daemon's log (trimmed) into --output.
@@ -140,7 +140,7 @@ def check_archive(data, spec):
 
 
 def windows_load():
-    ps = os.environ.get("HM_POWERSHELL") or shutil.which("powershell.exe")
+    ps = os.environ.get("IH_POWERSHELL") or shutil.which("powershell.exe")
     if not ps:
         return None
     try:
@@ -174,14 +174,14 @@ class Node:
         (work / f"home-{label}").mkdir()
         (work / f"kit-{label}").mkdir()
         initrd = args.initrd_agent if label == "agent" else args.initrd_shell
-        rust_log = "info,hv2_sandboxd::env_vars=debug,hv2_sandboxd::builds=debug,hv2_sandboxd::checkpoint_files=debug"
+        rust_log = "info,ih2_sandboxd::env_vars=debug,ih2_sandboxd::builds=debug,ih2_sandboxd::checkpoint_files=debug"
         argv = [str(args.daemon), "--port", str(self.api), "--proxy-port", str(port()),
                 "--guest-kit", str(work / f"kit-{label}"), "--snapshot-store", str(work / f"snap-{label}"),
                 "--memory-mb", str(args.memory_mb), "--cpu-cores", "1", "--capacity", "4"]
         for r in remotes:
             argv += ["--git-remote", r]
         self.proc = subprocess.Popen(
-            argv, env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(initrd), RUST_LOG=rust_log,
+            argv, env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(initrd), RUST_LOG=rust_log,
                            HOME=str(work / f"home-{label}")),
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -300,7 +300,7 @@ def main():
                                ["daemon", "kernel", "initrd-agent", "initrd-shell"]},
               "host_load": [], "measurements": [], "host_clone_seconds": {}}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-bench-agent-ops-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-bench-agent-ops-", dir="/var/tmp"))
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
     identity = ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid"]
 
@@ -415,7 +415,7 @@ def main():
                     else:
                         ok, detail = check_archive(data, specs[n])
                         arow.update(complete=ok, detail=detail, archive_bytes=len(data),
-                                    skipped_header=headers.get("x-hv2-archive-skipped"))
+                                    skipped_header=headers.get("x-ih2-archive-skipped"))
                         if not ok:
                             arow["error"] = "archive does not match the generated tree"
                         row["complete"] = ok  # the unpack is complete iff the tree read back is

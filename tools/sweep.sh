@@ -24,8 +24,8 @@ cd "$REPO" || exit 1
 # A target directory of its own. Sharing `target/` with the Windows build makes
 # each invalidate the other's artifacts, which turns a two-minute check into a
 # twenty-minute one.
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/hm-target}"
-# hv2-api's build script needs this and WSL has no system protoc.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/ih-target}"
+# ih2-api's build script needs this and WSL has no system protoc.
 export PROTOC="${PROTOC:-$(command -v protoc || echo /var/tmp/protoc/bin/protoc)}"
 
 # How many test-result lines a healthy run produces, derived rather than
@@ -33,7 +33,7 @@ export PROTOC="${PROTOC:-$(command -v protoc || echo /var/tmp/protoc/bin/protoc)
 #
 #   18 lib unittests + 50 integration + 4 bin unittests + 18 doc-suites = 90
 #
-# Four binaries and not five because hv1-core's `hv1-kernel` carries
+# Four binaries and not five because ih1-core's `ih1-kernel` carries
 # `required-features = ["bootloader_api"]`, so a default build never makes it.
 # `cargo metadata` is the source for all of these. If this number is wrong the
 # run says so: a count that drifts silently is how 3,331 tests once got
@@ -57,13 +57,13 @@ else
 fi
 # The three crates in the root manifest's `exclude` list. `--all` means "every
 # workspace member", so none of them is reached by the command above, and until
-# this loop existed only hv1-multiboot was checked by anything: hv2-unikernel
-# was silently unformatted, and hv1-boot's manifest could not be parsed at all.
+# this loop existed only ih1-multiboot was checked by anything: ih2-unikernel
+# was silently unformatted, and ih1-boot's manifest could not be parsed at all.
 #
 # rustfmt is the one check that works on all three. They target bare metal, so
 # there is no host build to run clippy against, and CI builds them by name with
 # their own targets and toolchains.
-for excluded in hv1-multiboot hv2-unikernel hv1-boot; do
+for excluded in ih1-multiboot ih2-unikernel ih1-boot; do
     if cargo fmt --manifest-path "crates/$excluded/Cargo.toml" -- --check >/dev/null 2>&1; then
         echo "  $excluded clean"
     else
@@ -91,12 +91,12 @@ n=$(echo "$out" | grep -cE '^(warning|error)')
 echo "  workspace: $n (cargo exit $code)"
 [ "$code" -eq 0 ] || bad "clippy exited $code"
 [ "$n" -eq 0 ] || bad "clippy reported $n"
-out=$(cd crates/hv1-multiboot && cargo clippy --release -- -D warnings 2>&1)
+out=$(cd crates/ih1-multiboot && cargo clippy --release -- -D warnings 2>&1)
 code=$?
 n=$(echo "$out" | grep -cE '^(warning|error)')
-echo "  hv1-multiboot: $n (cargo exit $code)"
-[ "$code" -eq 0 ] || bad "clippy exited $code in hv1-multiboot"
-[ "$n" -eq 0 ] || bad "clippy reported $n in hv1-multiboot"
+echo "  ih1-multiboot: $n (cargo exit $code)"
+[ "$code" -eq 0 ] || bad "clippy exited $code in ih1-multiboot"
+[ "$n" -eq 0 ] || bad "clippy reported $n in ih1-multiboot"
 
 step "doc"
 # --document-private-items because a broken link in a private item is
@@ -106,7 +106,7 @@ step "doc"
 #
 # Exit status as well as the count, for the reason written against the clippy
 # step above: a grep of output that was never produced reads as success.
-out=$(RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=/var/tmp/hm-doc \
+out=$(RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=/var/tmp/ih-doc \
     cargo doc --workspace --no-deps --document-private-items 2>&1)
 code=$?
 n=$(echo "$out" | grep -cE '^error')
@@ -264,7 +264,7 @@ SYNTHETIC_OK=" bandwidth queueing throughput "
 #   pic_timer_interrupts  Windows-gated; tools/sweep.ps1 builds it
 #   linux_boot_probe      wants a bzImage argument
 #   guest_exec_probe      wants a bzImage and an initramfs
-#   envd_process          wants HV2_KERNEL naming a bzImage; it prints that
+#   envd_process          wants IH2_KERNEL naming a bzImage; it prints that
 #                         and exits 1, which is the check working
 #
 # `advanced` and `basic` used to be here, blamed on "pause a VM that has no

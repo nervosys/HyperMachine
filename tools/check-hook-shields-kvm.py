@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """eBPF hook shields in a VM guest, end to end on real KVM.
 
-Runs an owned hv2-sandboxd with --shield-dir and --shield-guests (loopback, no cluster
-token), its keyring written beforehand from a key made by `hm shield keygen`. Every
-signature (shield and directives) is made by the `hm` binary; nothing is signed here.
+Runs an owned ih2-sandboxd with --shield-dir and --shield-guests (loopback, no cluster
+token), its keyring written beforehand from a key made by `ih shield keygen`. Every
+signature (shield and directives) is made by the `ih` binary; nothing is signed here.
 A sandbox is created, and a shield scoped to it with `hooks: [{"hook":"sb_mount","errno":1}]`
-is loaded, enforced and removed through `hm shield`, while the check watches
+is loaded, enforced and removed through `ih shield`, while the check watches
 GET /shields (syscallGuests) and GET /shields/hits and runs `mount` in the guest.
 
 --expect applied: the guest kernel has BPF LSM and BTF.
@@ -21,7 +21,7 @@ c. Enforce (signed directive): the same mount FAILS with EPERM (exit != 0),
 e. The agent dies (`kill -9`): with no agent running, a mount tried by a process the
    kernel starts (a core_pattern helper, so it carries no seccomp filter inherited from
    the agent) is refused with EPERM, and the rule's link is pinned in
-   /sys/fs/bpf/hv2-shield. The helper then starts a new agent, which answers.
+   /sys/fs/bpf/ih2-shield. The helper then starts a new agent, which answers.
 d. Remove (signed directive): the mount succeeds again, through the restarted agent
    (which adopts the pins to lift them), and no link is left pinned.
 
@@ -57,7 +57,7 @@ def digest_of(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ["daemon", "hm", "kernel", "initrd", "output"]:
+    for name in ["daemon", "ih", "kernel", "initrd", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--expect", choices=["applied", "unsupported"], required=True)
     parser.add_argument("--label", default="")
@@ -66,28 +66,28 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     report = {"success": False, "label": args.label, "expect": expect,
               "purpose": "functional verification of eBPF hook shields in a VM guest, on KVM; no timing claim",
-              "input_sha256": {k: digest_of(getattr(args, k)) for k in ["daemon", "hm", "kernel", "initrd"]},
+              "input_sha256": {k: digest_of(getattr(args, k)) for k in ["daemon", "ih", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest_of(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-hook-shield-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-hook-shield-check-", dir="/var/tmp"))
     shield_dir = work / "shields"
     # The node refuses a keyring that anyone but its owner can write.
     shield_dir.mkdir(mode=0o700)
     shield_dir.chmod(0o700)
     api = port()
     base = f"http://127.0.0.1:{api}"
-    hm_env = dict(os.environ, HOME=str(work), HV2_SANDBOX_URL=base)
-    hm_env.pop("HV2_API_KEY", None)
+    ih_env = dict(os.environ, HOME=str(work), IH2_SANDBOX_URL=base)
+    ih_env.pop("IH2_API_KEY", None)
 
-    def hm(*argv):
-        done = subprocess.run([str(args.hm), "shield", "--endpoint", base, *argv], env=hm_env,
+    def ih(*argv):
+        done = subprocess.run([str(args.ih), "shield", "--endpoint", base, *argv], env=ih_env,
                               capture_output=True, text=True, timeout=120)
-        assert done.returncode == 0, ("hm shield", argv, done.returncode, done.stdout, done.stderr)
+        assert done.returncode == 0, ("ih shield", argv, done.returncode, done.stdout, done.stderr)
         return json.loads(done.stdout)
 
     # The operator's key, and the keyring the node reads on start.
     key_file = work / "operator.key"
-    made = hm("keygen", "--out", str(key_file))
+    made = ih("keygen", "--out", str(key_file))
     assert made.get("publicKey"), made
     (shield_dir / "keyring.json").write_text(
         json.dumps({"keys": [{"publicKey": made["publicKey"], "label": "hook-shield-check"}]}))
@@ -95,12 +95,12 @@ def main():
 
     log_path = args.output / "daemon-log.txt"
     log = log_path.open("wb")
-    rust_log = "info,hv2_sandboxd::guest_shields=debug,hv2_sandboxd::shields=debug"
+    rust_log = "info,ih2_sandboxd::guest_shields=debug,ih2_sandboxd::shields=debug"
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()),
          "--shield-dir", str(shield_dir), "--shield-guests",
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "4"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG=rust_log),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG=rust_log),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300):
@@ -203,7 +203,7 @@ def main():
                                 "expiresAt": int(time.time()) + 3600})
         spec_file = work / "shield.json"
         spec_file.write_text(spec_text)
-        checked = hm("check", str(spec_file))
+        checked = ih("check", str(spec_file))
         digest = checked["digest"]
         assert len(digest) == 64, checked
         state["digest"] = digest
@@ -216,7 +216,7 @@ def main():
             def started_and_applied():
                 before = run(sandbox, "echo alive")
                 assert before["exit_code"] == 0 and "alive" in before["stdout"], before
-                loaded = hm("load", "--key", str(key_file), str(spec_file))
+                loaded = ih("load", "--key", str(key_file), str(spec_file))
                 assert loaded.get("event") is not None, loaded
                 got = poll("guest hooks status applied (the node sweeps every 5 s)",
                            lambda: (lambda h: h if h and h.get("status") in ("applied", "unsupported", "unreachable")
@@ -241,7 +241,7 @@ def main():
             case("b. monitor mode: the mount succeeds, and a hit is recorded as not enforced", monitor)
 
             def enforce():
-                hm("enforce", "--key", str(key_file), digest)
+                ih("enforce", "--key", str(key_file), digest)
 
                 def refused():
                     ok, code, output = try_mount(sandbox)
@@ -282,13 +282,13 @@ def main():
                     "mount -t tmpfs none /mnt/after-kill 2> /tmp/after-kill.err",
                     "echo $? > /tmp/after-kill",
                     "umount /mnt/after-kill 2> /dev/null",
-                    "ls /sys/fs/bpf/hv2-shield > /tmp/pins 2>&1",
+                    "ls /sys/fs/bpf/ih2-shield > /tmp/pins 2>&1",
                     "echo core > /proc/sys/kernel/core_pattern",
-                    "setsid /bin/hv2-guest-agentd > /dev/null 2>&1 < /dev/null &",
+                    "setsid /bin/ih2-guest-agentd > /dev/null 2>&1 < /dev/null &",
                     ""])
                 watcher = "\n".join([
                     "sleep 2",
-                    "agent=$(pidof hv2-guest-agentd)",
+                    "agent=$(pidof ih2-guest-agentd)",
                     "echo '|/tmp/after-kill.sh' > /proc/sys/kernel/core_pattern",
                     "kill -9 $agent",
                     "kill -SEGV $$",
@@ -320,11 +320,11 @@ def main():
                  agent_dies)
 
             def remove():
-                hm("remove", "--key", str(key_file), digest)
+                ih("remove", "--key", str(key_file), digest)
                 ok, code, output = poll("the mount to succeed again after removal",
                                         lambda: (lambda r: r if r[0] else None)(try_mount(sandbox)),
                                         seconds=60, step=2)
-                pins = run(sandbox, "ls /sys/fs/bpf/hv2-shield")
+                pins = run(sandbox, "ls /sys/fs/bpf/ih2-shield")
                 assert "link_" not in pins["stdout"], ("a link is still pinned after removal", pins)
                 return {"mount_exit": code, "pins_left": pins["stdout"].split()}
             case("d. remove: the mount succeeds again, and no link is left pinned", remove)
@@ -336,7 +336,7 @@ def main():
             case("a. the sandbox starts and exec works", starts)
 
             def unsupported():
-                loaded = hm("load", "--key", str(key_file), str(spec_file))
+                loaded = ih("load", "--key", str(key_file), str(spec_file))
                 assert loaded.get("event") is not None, loaded
                 got = poll("guest hooks status (the node sweeps every 5 s)",
                            lambda: (lambda h: h if h and h.get("status") != "unreachable" else None)(hooks_status()),
@@ -351,9 +351,9 @@ def main():
                 detail = {}
                 for stage in ["monitor", "enforce", "remove"]:
                     if stage == "enforce":
-                        hm("enforce", "--key", str(key_file), digest)
+                        ih("enforce", "--key", str(key_file), digest)
                     elif stage == "remove":
-                        hm("remove", "--key", str(key_file), digest)
+                        ih("remove", "--key", str(key_file), digest)
                     # Let the node push once more (it sweeps every 5 s), then try several times.
                     time.sleep(6)
                     for _ in range(3):

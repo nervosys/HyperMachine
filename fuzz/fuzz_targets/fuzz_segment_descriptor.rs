@@ -1,5 +1,5 @@
 #![no_main]
-use hv2_core::descriptors::{InterruptDescriptor64, SegmentDescriptor};
+use ih2_core::descriptors::{InterruptDescriptor64, SegmentDescriptor};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

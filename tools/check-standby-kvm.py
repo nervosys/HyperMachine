@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standby on real KVM: a sandbox stopped in memory, woken by the next request.
 
-Runs an owned hv2-sandboxd with a template and `--idle-standby-after`, and
+Runs an owned ih2-sandboxd with a template and `--idle-standby-after`, and
 checks, through its API:
 
 1. `POST /sandboxes/{id}/standby` stops the guest: its vCPUs take no exits for
@@ -56,8 +56,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "host_load_1m_at_start": os.getloadavg()[0], "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-standby-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-standby-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api, proxy = port(), port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

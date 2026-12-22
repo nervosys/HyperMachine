@@ -42,7 +42,7 @@ def main():
         return value["stdout"]
     def web(guest,expected=200,alias=None,password=None):
         conn=http.client.HTTPSConnection("127.0.0.1",proxy_port,context=context,timeout=20)
-        headers={"host":alias or f"18084-{guest}.sandbox.test","x-hypermachine-user":"forged"}
+        headers={"host":alias or f"18084-{guest}.sandbox.test","x-ironhypervisor-user":"forged"}
         if password is not False:headers["authorization"]="Basic "+base64.b64encode(("alice:"+(secret if password is None else password)).encode()).decode()
         try:
             conn.request("GET","/owned-sharing",headers=headers);response=conn.getresponse();body=response.read(65537)
@@ -51,7 +51,7 @@ def main():
             if expected==200:
                 assert response.getheader("cache-control")=="private, no-store","guest cache policy"
                 lines=body.lower().splitlines()
-                assert [v.strip() for v in lines if v.startswith(b"x-hypermachine-user:")]==[b"x-hypermachine-user: alice"],"guest identity mismatch"
+                assert [v.strip() for v in lines if v.startswith(b"x-ironhypervisor-user:")]==[b"x-ironhypervisor-user: alice"],"guest identity mismatch"
                 assert not any(v.startswith(b"authorization:") for v in lines) and secret.encode() not in body and b"forged" not in body,"guest credential/identity leak"
             else:assert (response.getheader("www-authenticate") or "").startswith("Basic "),"challenge absent"
         finally:conn.close()
@@ -63,14 +63,14 @@ def main():
             except (OSError,AssertionError):
                 if time.monotonic()>=deadline:raise
                 time.sleep(.05)
-    with tempfile.TemporaryDirectory(prefix="hm-owner-sharing-kvm-",dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-owner-sharing-kvm-",dir="/var/tmp") as temporary:
         directory=Path(temporary);report["owned_directory"]=temporary
         def start(name,argv,environment=env):
             handle=(args.output/(name+".log")).open("wb");handles.append(handle)
             child=subprocess.Popen(argv,env=environment,stdin=subprocess.DEVNULL,stdout=handle,stderr=subprocess.STDOUT);processes.append((name,child));return child
         def run(argv):subprocess.run(argv,check=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=20)
         def cli(command_args):
-            result=subprocess.run([str(args.cli),"sandbox","vm","--endpoint",f"https://127.0.0.1:{api_port}","--api-ca-cert",str(directory/"ca.pem"),"--request-timeout","30"]+command_args,env={**env,"HV2_API_KEY":owner_key},capture_output=True,timeout=40)
+            result=subprocess.run([str(args.cli),"sandbox","vm","--endpoint",f"https://127.0.0.1:{api_port}","--api-ca-cert",str(directory/"ca.pem"),"--request-timeout","30"]+command_args,env={**env,"IH2_API_KEY":owner_key},capture_output=True,timeout=40)
             assert result.returncode==0,"sharing CLI failed"
             return json.loads(result.stdout)
         try:
@@ -97,9 +97,9 @@ def main():
             def policy_write(delegation=True,expiry_value=expiry):
                 policy.write_text(json.dumps([{"subject":"alice","sha256":hashlib.sha256(secret.encode()).hexdigest(),"expires_at":expiry_value,"sandboxes":[],"allow_owner_grants":delegation}]))
             policy_write()
-            start("node",[str(args.daemon),"--port",str(node_port),"--proxy-port",str(node_proxy),"--memory-mb","1024","--cpu-cores","1","--capacity","4","--volume-dir",str(directory/"volumes"),"--snapshot-store",str(directory/"snapshots"),"--cluster-store",store,"--cluster-namespace",namespace,"--node-id","sharing-kvm-node","--advertise-api",f"https://127.0.0.1:{node_port}","--advertise-proxy",f"127.0.0.1:{node_proxy}","--mtls-ca",str(directory/"ca.pem"),"--mtls-cert",str(directory/"node.pem"),"--mtls-key",str(directory/"node.key")],{**env,"HV2_KERNEL":str(args.kernel),"HV2_INITRD":str(args.initrd),"HV2_CLUSTER_TOKEN":token})
+            start("node",[str(args.daemon),"--port",str(node_port),"--proxy-port",str(node_proxy),"--memory-mb","1024","--cpu-cores","1","--capacity","4","--volume-dir",str(directory/"volumes"),"--snapshot-store",str(directory/"snapshots"),"--cluster-store",store,"--cluster-namespace",namespace,"--node-id","sharing-kvm-node","--advertise-api",f"https://127.0.0.1:{node_port}","--advertise-proxy",f"127.0.0.1:{node_proxy}","--mtls-ca",str(directory/"ca.pem"),"--mtls-cert",str(directory/"node.pem"),"--mtls-key",str(directory/"node.key")],{**env,"IH2_KERNEL":str(args.kernel),"IH2_INITRD":str(args.initrd),"IH2_CLUSTER_TOKEN":token})
             control_args=[str(args.control),"--store",store,"--namespace",namespace,"--port",str(api_port),"--proxy-port",str(proxy_port),"--api-keys-file",str(policies),"--api-tls-cert",str(directory/"api.pem"),"--api-tls-key",str(directory/"api.key"),"--web-access-file",str(policy),"--tls-cert",str(directory/"api.pem"),"--tls-key",str(directory/"api.key"),"--mtls-ca",str(directory/"ca.pem"),"--mtls-cert",str(directory/"control.pem"),"--mtls-key",str(directory/"control.key"),"--mtls-node-name","tcp-node.test"]
-            control_env={**env,"HV2_API_KEY":legacy_key,"HV2_CLUSTER_TOKEN":token}
+            control_env={**env,"IH2_API_KEY":legacy_key,"IH2_CLUSTER_TOKEN":token}
             control=start("control",control_args,control_env)
             def prepared():
                 assert all(child.poll() is None for _,child in processes),"owned service exited"
@@ -164,7 +164,7 @@ def main():
                 def local_state():
                     conn=http.client.HTTPSConnection("127.0.0.1",node_port,context=node_context,timeout=10)
                     try:
-                        conn.request("GET",f"/sandboxes/{guest}",headers={"x-hv2-cluster-token":token})
+                        conn.request("GET",f"/sandboxes/{guest}",headers={"x-ih2-cluster-token":token})
                         response=conn.getresponse();data=response.read(65537)
                         assert response.status==200 and len(data)<=65536,"local node detail refused"
                         return json.loads(data)["state"]

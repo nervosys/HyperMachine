@@ -13,7 +13,7 @@ import yaml
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--helm", default="helm")
 options, remaining = parser.parse_known_args()
-chart = Path(__file__).resolve().parents[1] / "deploy/helm/hypermachine-sandbox"
+chart = Path(__file__).resolve().parents[1] / "deploy/helm/ironhypervisor-sandbox"
 
 
 def render(*arguments):
@@ -65,8 +65,8 @@ class ChartSecurityTests(unittest.TestCase):
                 mounts = {m["name"]: m for m in container["volumeMounts"]}
                 sources = {v["name"]: v for v in pod["volumes"]}
                 for enabled, name, flag, path, claim in (
-                    (snapshots, "snapshot-store", "--snapshot-store", "/var/lib/hv2-store", "snapshots"),
-                    (volumes, "volume-store", "--volume-dir", "/var/lib/hv2-volumes", "volumes")):
+                    (snapshots, "snapshot-store", "--snapshot-store", "/var/lib/ih2-store", "snapshots"),
+                    (volumes, "volume-store", "--volume-dir", "/var/lib/ih2-volumes", "volumes")):
                     self.assertEqual(flag in container["args"], enabled)
                     self.assertEqual(name in mounts, enabled)
                     self.assertEqual(name in sources, enabled)
@@ -122,7 +122,7 @@ class ChartSecurityTests(unittest.TestCase):
     def test_init_script_turns_projected_symlinks_into_private_regular_files(self):
         pod = node(render("--set", "node.egressSecrets.secretName=policies,node.egressUpstreamCa.secretName=roots"))
         script = pod["initContainers"][0]["args"][0]
-        with tempfile.TemporaryDirectory(prefix="hm-chart-private-") as directory:
+        with tempfile.TemporaryDirectory(prefix="ih-chart-private-") as directory:
             root = Path(directory)
             inputs = root / "inputs"; inputs.mkdir()
             private = root / "private"; private.mkdir()
@@ -154,15 +154,15 @@ class ChartSecurityTests(unittest.TestCase):
     def test_default_keeps_admin_authentication(self):
         pod = deployment(render())
         container = pod["containers"][0]
-        self.assertIn("HV2_API_KEY", [entry["name"] for entry in container["env"]])
+        self.assertIn("IH2_API_KEY", [entry["name"] for entry in container["env"]])
         self.assertNotIn("--api-keys-file", container["args"])
 
     def test_policy_only_projects_the_file_and_preserves_cluster_auth(self):
         pod = deployment(render("--set", "auth.apiKeysSecret=policies,auth.apiKeysSecretKey=custom.json,auth.legacyAdminEnabled=false"))
         container = pod["containers"][0]
         environment = {entry["name"] for entry in container["env"]}
-        self.assertNotIn("HV2_API_KEY", environment)
-        self.assertTrue({"HV2_CLUSTER_TOKEN", "HV2_STORE_PASSWORD"} <= environment)
+        self.assertNotIn("IH2_API_KEY", environment)
+        self.assertTrue({"IH2_CLUSTER_TOKEN", "IH2_STORE_PASSWORD"} <= environment)
         path = container["args"][container["args"].index("--api-keys-file") + 1]
         mount = next(item for item in container["volumeMounts"] if item["name"] == "api-keys")
         volume = next(item for item in pod["volumes"] if item["name"] == "api-keys")
@@ -201,14 +201,14 @@ class ChartSecurityTests(unittest.TestCase):
             expected = subprocess.run(
                 [sys.executable, str(chart.parents[2] / "tools/redis-acl.py"), "--namespace", namespace],
                 capture_output=True, text=True, check=True,
-                env={**os.environ, **{"HV2_ACL_%s_PASSWORD" % role: value for role, value in passwords.items()}}).stdout
+                env={**os.environ, **{"IH2_ACL_%s_PASSWORD" % role: value for role, value in passwords.items()}}).stdout
             actual = config["data"]["users.acl"]
             for role, value in passwords.items():
                 actual = actual.replace("#__HASH_%s__" % role, "#" + hashlib.sha256(value.encode()).hexdigest())
             self.assertEqual(actual.strip(), expected.strip())
         self.assertIn("user default off", actual)
         # The node's user keeps MULTI (redis-rs panics without it) and has no key records.
-        node_line = next(line for line in actual.splitlines() if line.startswith("user hv2-node "))
+        node_line = next(line for line in actual.splitlines() if line.startswith("user ih2-node "))
         self.assertIn("+@transaction", node_line)
         self.assertNotIn("managed-key", node_line)
         urls = {}
@@ -216,10 +216,10 @@ class ChartSecurityTests(unittest.TestCase):
             container = spec["containers"][0]
             args = container["args"]
             urls[name] = args[args.index("--store" if name == "control-plane" else "--cluster-store") + 1]
-            variable = next(item for item in container["env"] if item["name"] == "HV2_STORE_PASSWORD")
+            variable = next(item for item in container["env"] if item["name"] == "IH2_STORE_PASSWORD")
             self.assertEqual(variable["valueFrom"]["secretKeyRef"]["key"], "store-password-" + name)
-        self.assertTrue(urls["control-plane"].startswith("redis://hv2-control-plane:$(HV2_STORE_PASSWORD)@"))
-        self.assertTrue(urls["node"].startswith("redis://hv2-node:$(HV2_STORE_PASSWORD)@"))
+        self.assertTrue(urls["control-plane"].startswith("redis://ih2-control-plane:$(IH2_STORE_PASSWORD)@"))
+        self.assertTrue(urls["node"].startswith("redis://ih2-node:$(IH2_STORE_PASSWORD)@"))
         store = next(item for item in resources if item["kind"] == "Deployment"
                      and item["metadata"]["name"].endswith("-store"))["spec"]["template"]["spec"]
         self.assertNotIn("--requirepass", store["containers"][0]["args"])
@@ -236,11 +236,11 @@ class ChartSecurityTests(unittest.TestCase):
         self.assertEqual(render("--set", "auth.storePasswords.node=" + "a" * 30).returncode, 0)
 
     def test_external_store_uses_the_role_urls(self):
-        result = render("--set", "store.deploy=false,store.url=redis://hv2-control-plane:x@h:6379,"
-                                 "store.nodeUrl=redis://hv2-node:y@h:6379,networkPolicy.externalStoreCidrs={10.1.0.0/16}")
+        result = render("--set", "store.deploy=false,store.url=redis://ih2-control-plane:x@h:6379,"
+                                 "store.nodeUrl=redis://ih2-node:y@h:6379,networkPolicy.externalStoreCidrs={10.1.0.0/16}")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("redis://hv2-control-plane:x@h:6379", deployment(result)["containers"][0]["args"])
-        self.assertIn("redis://hv2-node:y@h:6379", node(result)["containers"][0]["args"])
+        self.assertIn("redis://ih2-control-plane:x@h:6379", deployment(result)["containers"][0]["args"])
+        self.assertIn("redis://ih2-node:y@h:6379", node(result)["containers"][0]["args"])
 
     def test_invalid_auth_configuration_cannot_render_an_open_api(self):
         for arguments in [("--set", "auth.legacyAdminEnabled=false"),

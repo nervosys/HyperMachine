@@ -17,7 +17,7 @@ INSERT='''    // Isolated experiment: reclaim free GNU allocator pages once afte
         // allocator chunks. It is thread-safe and runs in normal execution,
         // never a signal handler. Live guest allocations remain allocated.
         let released = unsafe { libc::malloc_trim(0) };
-        eprintln!("HV2_STARTUP_RECLAIM_EXPERIMENT released={released} duration_ns={}", started.elapsed().as_nanos());
+        eprintln!("IH2_STARTUP_RECLAIM_EXPERIMENT released={released} duration_ns={}", started.elapsed().as_nanos());
     }
 
 '''

@@ -21,8 +21,8 @@ def run(args, variant, pair):
         if Path(command[0]).resolve() == args.daemon and "--no-template" in command:
             command.extend(["--cold-start-concurrency", "8"])
             env = dict(kwargs["env"])
-            if "HV2_EXPERIMENT_HEAP_RECLAIM_MS" in env: raise ValueError("inherited experiment setting")
-            if variant == "candidate": env["HV2_EXPERIMENT_HEAP_RECLAIM_MS"] = str(args.interval_ms)
+            if "IH2_EXPERIMENT_HEAP_RECLAIM_MS" in env: raise ValueError("inherited experiment setting")
+            if variant == "candidate": env["IH2_EXPERIMENT_HEAP_RECLAIM_MS"] = str(args.interval_ms)
             kwargs["env"] = env
             argv.extend(command)
         return original(command, *positional, **kwargs)
@@ -33,7 +33,7 @@ def run(args, variant, pair):
         comparison.subprocess.Popen = original
     row["daemon_argv"] = argv
     row["reclaim_interval_ms"] = args.interval_ms if variant == "candidate" else None
-    summaries = re.findall(r"HV2_HEAP_RECLAIM_EXPERIMENT (\{[^\n]*\})", row["node_log_tail"])
+    summaries = re.findall(r"IH2_HEAP_RECLAIM_EXPERIMENT (\{[^\n]*\})", row["node_log_tail"])
     row["reclaim_worker_summary"] = json.loads(summaries[0]) if len(summaries) == 1 else None
     if (variant == "candidate" and (len(summaries) != 1 or row["reclaim_worker_summary"]["calls"] <= 0)) or (variant == "baseline" and summaries):
         row["success"] = False

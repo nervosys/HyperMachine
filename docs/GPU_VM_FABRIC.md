@@ -107,7 +107,7 @@ Unlike generic cloud management tools, this platform is built specifically for t
 │  │ Scheduler│ │ Manager  │ │ Manager  │ │ Registry      │   │
 │  └──────────┘ └──────────┘ └──────────┘ └───────────────┘   │
 ├──────────────────────────────────────────────────────────────┤
-│              HyperMachine Hypervisor (HV2/HV1)               │
+│              IronHypervisor Hypervisor (IH2/IH1)               │
 │      VM lifecycle · Memory · Devices · Networking · GPU      │
 ├──────────────────────────────────────────────────────────────┤
 │              Hardware (GPU · CPU · NIC · NVMe)               │
@@ -118,12 +118,12 @@ Unlike generic cloud management tools, this platform is built specifically for t
 
 | Module              | Crate       | Lines | Tests | Purpose                                                                            |
 | ------------------- | ----------- | ----- | ----- | ---------------------------------------------------------------------------------- |
-| `topology.rs`       | hv2-runtime | 734   | 20+   | GPU interconnect discovery, NVLink/NVSwitch/PCIe scoring, topology-aware placement |
-| `fleet.rs`          | hv2-runtime | 955   | 20+   | Rolling/canary driver and image rollouts, per-host lifecycle, maintenance windows  |
-| `capacity.rs`       | hv2-runtime | 675   | 20+   | SLA tiers, VM classes, reserved capacity blocks, committed-use contracts           |
-| `image_registry.rs` | hv2-core    | 658   | 20+   | Image allowlists/denylists, signature verification, admission control              |
-| `pool.rs`           | hv2-runtime | —     | 13    | Warm-standby VM pool, provision/acquire/recycle lifecycle                          |
-| `scheduler.rs`      | hv2-runtime | —     | —     | Bin-pack/spread/best-fit/random placement with affinity constraints                |
+| `topology.rs`       | ih2-runtime | 734   | 20+   | GPU interconnect discovery, NVLink/NVSwitch/PCIe scoring, topology-aware placement |
+| `fleet.rs`          | ih2-runtime | 955   | 20+   | Rolling/canary driver and image rollouts, per-host lifecycle, maintenance windows  |
+| `capacity.rs`       | ih2-runtime | 675   | 20+   | SLA tiers, VM classes, reserved capacity blocks, committed-use contracts           |
+| `image_registry.rs` | ih2-core    | 658   | 20+   | Image allowlists/denylists, signature verification, admission control              |
+| `pool.rs`           | ih2-runtime | —     | 13    | Warm-standby VM pool, provision/acquire/recycle lifecycle                          |
+| `scheduler.rs`      | ih2-runtime | —     | —     | Bin-pack/spread/best-fit/random placement with affinity constraints                |
 
 ### Topology-Aware Scheduling
 

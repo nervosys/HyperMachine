@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs on real KVM: a command left running in a machine, its output kept.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine from the base
+Runs an owned ih2-sandboxd with a --machine-dir and one machine from the base
 template, then checks, through its API:
 
 1. A run answers at once with an ID, while its command is still going; its
@@ -49,8 +49,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-runs-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-runs-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -207,7 +207,7 @@ def main():
         case("a finished run's output is still there, and the runs are listed in order", kept)
 
         def environment():
-            run_id = start("echo got-$HM_CHECK_SECRET; echo in-$PWD", env={"HM_CHECK_SECRET": "s3cr3t-value"}, cwd="/tmp")
+            run_id = start("echo got-$IH_CHECK_SECRET; echo in-$PWD", env={"IH_CHECK_SECRET": "s3cr3t-value"}, cwd="/tmp")
             run = until_ended(run_id)
             assert run["stdout"]["text"] == "got-s3cr3t-value\nin-/tmp\n", run
             # The value is in the command's own output, which is the point,

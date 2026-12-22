@@ -11,13 +11,13 @@ kind from a sandbox:
 | The daemon restarting | the sandbox is lost | the machine starts again by itself (`autostart`) |
 | Starts in | milliseconds (snapshot restore) | seconds (a cold boot from disk) |
 
-Machines are served by Linux nodes (`hv2-sandboxd`) on `--backend vm` (with
+Machines are served by Linux nodes (`ih2-sandboxd`) on `--backend vm` (with
 KVM) or `--backend wasm` (software-isolated wasm machines, one vCPU, template
 and `linux/arm64` OCI roots on ext4 `/dev/wda`; see
 [WASM_BACKEND.md](WASM_BACKEND.md#machines) — raw disk `image` firmware boot
 requires `--backend vm`). Each machine lives in a directory under
 `--machine-dir`, which must be durable storage on that node. The default is
-`<temp>/hv2-sandboxd-machines`. The directory holds `machine.json` (what the
+`<temp>/ih2-sandboxd-machines`. The directory holds `machine.json` (what the
 machine is and whether it should be running) and `root.img`.
 
 ## Using one
@@ -35,17 +35,17 @@ curl -s localhost:3980/machines/web-01/network/decisions   # what its gateway al
 curl -s -X DELETE localhost:3980/machines/web-01     # stopped machines only
 ```
 
-The same with `hm`, against a node or the control plane (`--endpoint`, or
-`HV2_SANDBOX_URL`; `HV2_API_KEY` or a `login` session):
+The same with `ih`, against a node or the control plane (`--endpoint`, or
+`IH2_SANDBOX_URL`; `IH2_API_KEY` or a `login` session):
 
 ```sh
-hm sandbox vm machine create web-01 --cpus 2 --memory-mb 2048 --disk-gib 20     --allow-out api.example.com --deny-out 10.9.0.0/16
-hm sandbox vm machine list
-hm sandbox vm machine exec web-01 -- df -h /     # exits with the command's code
-hm sandbox vm machine stop web-01                # also: start, restart, inspect
-hm sandbox vm machine console web-01
-hm sandbox vm machine decisions web-01
-hm sandbox vm machine delete web-01
+ih sandbox vm machine create web-01 --cpus 2 --memory-mb 2048 --disk-gib 20     --allow-out api.example.com --deny-out 10.9.0.0/16
+ih sandbox vm machine list
+ih sandbox vm machine exec web-01 -- df -h /     # exits with the command's code
+ih sandbox vm machine stop web-01                # also: start, restart, inspect
+ih sandbox vm machine console web-01
+ih sandbox vm machine decisions web-01
+ih sandbox vm machine delete web-01
 ```
 
 `--network`, `--allow-out`, `--deny-out` or `--no-internet` each give the machine
@@ -58,9 +58,9 @@ talking to a control plane.
 | `templateID` | `base` | Any template this node has, including one built from an OCI image. Its file tree becomes the root disk. |
 | `image` | none | In place of `templateID`: a raw disk image in the node's `--image-dir`, booted by firmware. See [From a disk image](#from-a-disk-image). |
 | `userData` | none | With `image` only: cloud-init user data for the guest, a `#cloud-config` document or a script, up to about 1 MiB. See [firmware boot](FIRMWARE_BOOT.md#a-user-at-creation-the-cloud-init-seed). Refused for a machine from a template. Not returned afterwards; the machine's record carries `cloudInit: true`. |
-| `guestAgent` | false | With `image` only: run HyperMachine's guest agent in the guest, so `exec` works. Refused on a node without `--guest-agent`, and for a machine from a template, which always runs it. |
-| `desktop` | none | With `guestAgent` only: a [desktop](#desktop), and computer use on it. `true` for 1280x800, or `{"width", "height"}`, even numbers from 640x480 to 3840x2160. `hm`: `--desktop`, `--desktop-size 1920x1080`. |
-| `agents` | none | With `guestAgent` only: coding agents to install at first boot, for [prompts](#prompts). `claude` (Claude Code) and `codex` (Codex CLI). Each is installed once, from npm, after the guest agent. `hm`: `--agent claude --agent codex`. |
+| `guestAgent` | false | With `image` only: run IronHypervisor's guest agent in the guest, so `exec` works. Refused on a node without `--guest-agent`, and for a machine from a template, which always runs it. |
+| `desktop` | none | With `guestAgent` only: a [desktop](#desktop), and computer use on it. `true` for 1280x800, or `{"width", "height"}`, even numbers from 640x480 to 3840x2160. `ih`: `--desktop`, `--desktop-size 1920x1080`. |
+| `agents` | none | With `guestAgent` only: coding agents to install at first boot, for [prompts](#prompts). `claude` (Claude Code) and `codex` (Codex CLI). Each is installed once, from npm, after the guest agent. `ih`: `--agent claude --agent codex`. |
 | `cpuCount`, `memoryMB` | the node's defaults | `cpuCount` is 1 to 32, and refused otherwise. From an image it is 1 unless given |
 | `diskGiB` | 8 | 1–2048. The image is sparse, so it costs only what is written. |
 | `autostart` | true | Start it again when the daemon starts, if it was running. |
@@ -77,14 +77,14 @@ image runs.
 
 ```sh
 # On the node: where the firmware and the images are.
-hv2-sandboxd --machine-dir /var/lib/hm/machines \
-    --firmware /usr/share/hm/hypervisor-fw --image-dir /var/lib/hm/images
+ih2-sandboxd --machine-dir /var/lib/ih/machines \
+    --firmware /usr/share/ih/hypervisor-fw --image-dir /var/lib/ih/images
 
 curl -s -X POST localhost:3980/machines -d '{"name":"cloud-01","image":"cirros.raw"}'
-hm sandbox vm machine create cloud-01 --image cirros.raw       # the same
+ih sandbox vm machine create cloud-01 --image cirros.raw       # the same
 
-hm sandbox vm machine console cloud-01 --tail 2000    # what the guest printed last
-hm sandbox vm machine type cloud-01 cirros            # type at its serial console
+ih sandbox vm machine console cloud-01 --tail 2000    # what the guest printed last
+ih sandbox vm machine type cloud-01 cirros            # type at its serial console
 ```
 
 - **`image`** is a file name in the node's `--image-dir`. The file is copied to
@@ -92,9 +92,9 @@ hm sandbox vm machine type cloud-01 cirros            # type at its serial conso
   changed. `diskGiB` may be larger than the image; the file is then grown, and
   an image that resizes its filesystem at first boot uses the space. It may not
   be smaller.
-- **A guest agent, when asked for.** A stock image does not run HyperMachine's
+- **A guest agent, when asked for.** A stock image does not run IronHypervisor's
   agent. Create the machine with `guestAgent: true`
-  (`hm sandbox vm machine create --guest-agent`) on a node started with
+  (`ih sandbox vm machine create --guest-agent`) on a node started with
   `--guest-agent FILE`, and the node installs it through the image's
   cloud-init and gives the machine a channel to it; `exec` then works. The
   machine counts as running once its vCPU is, which is before its agent
@@ -123,7 +123,7 @@ hm sandbox vm machine type cloud-01 cirros            # type at its serial conso
 - **A user, a key, a hostname:** give `userData`, and the image's cloud-init
   applies it at first boot with the machine's name as the hostname.
 - **Limits today:** raw images only, and the firmware is not shipped with
-  HyperMachine. See [firmware boot](FIRMWARE_BOOT.md).
+  IronHypervisor. See [firmware boot](FIRMWARE_BOOT.md).
 
 ## Through the control plane
 
@@ -138,7 +138,7 @@ curl -s https://control.example/machines -H "X-API-Key: $KEY"
 
 - **Placement.** A new machine goes to the live node with the most free
   capacity that offers its template, or to the node `nodeID` names. The reply's
-  `x-hv2-node` header and each listed machine's `nodeID` say where it is. A
+  `x-ih2-node` header and each listed machine's `nodeID` say where it is. A
   machine stays on the node that holds its disk.
 - **Finding it.** No store records where a machine is: the control plane asks
   the nodes on each request. So a control plane restart loses nothing. While a
@@ -258,7 +258,7 @@ curl -sS $NODE/machines/web-01/runs          # every run kept, oldest first
 
 [Checked on real KVM](benchmarks/2026-10-11/machine-runs-kvm/README.md).
 
-`hm sandbox vm machine run web-01 --cwd /srv/app --pass-env CI -- make test`
+`ih sandbox vm machine run web-01 --cwd /srv/app --pass-env CI -- make test`
 starts one, and `... machine runs web-01 [ID]` lists them or shows one.
 
 ## Published ports
@@ -275,9 +275,9 @@ curl -sS http://127.0.0.1:20000/              # the guest's port 8080
 curl -sS $NODE/machines/web-01/ports
 curl -sS -X DELETE $NODE/machines/web-01/ports/20000
 
-hm sandbox vm machine publish web-01 8080 [--host-port 20080]
-hm sandbox vm machine ports web-01
-hm sandbox vm machine unpublish web-01 20000
+ih sandbox vm machine publish web-01 8080 [--host-port 20080]
+ih sandbox vm machine ports web-01
+ih sandbox vm machine unpublish web-01 20000
 ```
 
 - **The operator decides which ports and which address.** A node gives out
@@ -299,7 +299,7 @@ hm sandbox vm machine unpublish web-01 20000
 - **It is TCP, and the bytes are the guest's.** The node adds no TLS, no
   HTTP and no login on the published port itself; whoever can reach the
   node's port reaches the guest's.
-- **By name, through the node's proxy**, with `"proxy": true` (`hm ...
+- **By name, through the node's proxy**, with `"proxy": true` (`ih ...
   publish web-01 8080 --proxy`): the port is also reached at
   `{guestPort}-{machineID}.{domain}` through the node's sandbox proxy, as a
   sandbox's ports are, over TLS when the node has `--tls-cert`; and by E2B's
@@ -307,7 +307,7 @@ hm sandbox vm machine unpublish web-01 20000
   name's first label as `proxyLabel`. Off unless asked, since the proxy is
   commonly on a public address. **A node's own proxy adds no user login, but
   a node with a cluster token guards it with one:** every connection must
-  open with an `HV2-PROXY` HMAC line only a holder of the token (the control
+  open with an `IH2-PROXY` HMAC line only a holder of the token (the control
   plane) can make, and the node closes any other. A node started with
   `--proxy-open`, or without a token, has no such check, and whoever can
   reach its proxy listener reaches every `proxy: true` port on it, by a name
@@ -341,10 +341,10 @@ curl -sS -X POST $NODE/machines/web-01/snapshots/snap-61d5adc592c0469/restore -d
 curl -sS $NODE/machines/web-01/snapshots/snap-61d5adc592c0469/disk -o web-01.img
 curl -sS -X DELETE $NODE/machines/web-01/snapshots/snap-61d5adc592c0469
 
-hm sandbox vm machine snapshot take web-01 --name "before upgrade"
-hm sandbox vm machine snapshot list web-01
-hm sandbox vm machine snapshot restore web-01 snap-61d5adc592c0469
-hm sandbox vm machine snapshot download web-01 snap-61d5adc592c0469 web-01.img
+ih sandbox vm machine snapshot take web-01 --name "before upgrade"
+ih sandbox vm machine snapshot list web-01
+ih sandbox vm machine snapshot restore web-01 snap-61d5adc592c0469
+ih sandbox vm machine snapshot download web-01 snap-61d5adc592c0469 web-01.img
 ```
 
 - **Only while stopped.** Taking or restoring one while the machine runs is
@@ -358,13 +358,13 @@ hm sandbox vm machine snapshot download web-01 snap-61d5adc592c0469 web-01.img
   gives the machine its earlier size again. It goes beside the disk first
   and over it in one rename, so a restore that fails leaves the disk as it
   was. Snapshots are independent of each other and of the disk.
-- **A download is the whole raw disk**, as long as the disk is; `hm`
+- **A download is the whole raw disk**, as long as the disk is; `ih`
   writes its zeros as holes. It is the image the guest boots, so `debugfs`
   or a loop mount reads it without booting anything.
 - **Its files are read without booting it.**
   `GET .../snapshots/{id}/files?path=/etc` lists a directory and
   `GET .../snapshots/{id}/file?path=/etc/hostname` is one file, up to 64 MiB
-  (`hm ... snapshot ls` and `cat`). An ext2, ext3 or ext4 filesystem is
+  (`ih ... snapshot ls` and `cat`). An ext2, ext3 or ext4 filesystem is
   read, with e2fsprogs' `debugfs`, which changes nothing: a template
   machine's disk, or in a disk image the partition named with
   `partition=N`, else the largest ext one, a cloud image's root. Symbolic
@@ -401,7 +401,7 @@ curl -sS -X PATCH $NODE/machines/web-01 -H 'content-type: application/json' \
   -d '{"cpuCount":4,"memoryMB":8192,"diskGiB":40}'
 curl -sS -X POST  $NODE/machines/web-01/start
 
-hm sandbox vm machine resize web-01 --cpus 4 --memory-mb 8192 --disk-gib 40
+ih sandbox vm machine resize web-01 --cpus 4 --memory-mb 8192 --disk-gib 40
 ```
 
 - **Any of the three, alone or together.** What is not given is left.
@@ -428,8 +428,8 @@ curl -sS -X PUT "$NODE/machines/web-01/files?path=/srv/app/config.toml&user=dev"
   --data-binary @config.toml
 curl -sS "$NODE/machines/web-01/files?path=/var/log/app.log" -o app.log
 
-hm sandbox vm machine upload web-01 config.toml /srv/app/config.toml --user dev
-hm sandbox vm machine download web-01 /var/log/app.log app.log    # or `-` to print it
+ih sandbox vm machine upload web-01 config.toml /srv/app/config.toml --user dev
+ih sandbox vm machine download web-01 /var/log/app.log app.log    # or `-` to print it
 ```
 
 - **A write makes the directories above the file.** With `user`, the file
@@ -471,19 +471,19 @@ curl -sS -X POST $NODE/machines/web-01/prompts/3/interrupt   # what Ctrl-C would
 curl -sS $NODE/machines/web-01/prompts                       # every prompt kept, oldest first
 ```
 
-With `hm`, which follows the prompt to its end, prints each event on a line
+With `ih`, which follows the prompt to its end, prints each event on a line
 and exits with the agent's code (`--detach` to start it and not wait):
 
 ```sh
-hm sandbox vm machine prompt web-01 --provider claude --user dev --unattended \
+ih sandbox vm machine prompt web-01 --provider claude --user dev --unattended \
   --cwd /srv/app --pass-env ANTHROPIC_API_KEY "make the tests pass"
 ```
 
 | `provider` | What is run |
 |---|---|
-| `claude` | `claude -p "$HM_PROMPT" --output-format stream-json --verbose` |
-| `codex` | `codex exec --json --skip-git-repo-check "$HM_PROMPT"` |
-| `custom` | Your `command`, a shell line that reads `$HM_PROMPT` (and `$HM_MODEL`). For any other agent |
+| `claude` | `claude -p "$IH_PROMPT" --output-format stream-json --verbose` |
+| `codex` | `codex exec --json --skip-git-repo-check "$IH_PROMPT"` |
+| `custom` | Your `command`, a shell line that reads `$IH_PROMPT` (and `$IH_MODEL`). For any other agent |
 
 - **`model`** is passed as the agent's own flag. **`resume`** carries on a
   session: give an earlier prompt's `session`. For `codex` it is
@@ -527,7 +527,7 @@ curl -sS -X POST $NODE/machines -H 'content-type: application/json' -d '{
   "guestAgent": true, "agents": ["claude", "codex"],
   "network": {"allowInternetAccess": true}}'
 
-hm sandbox vm machine create ai-01 --image noble.raw --guest-agent   --agent claude --agent codex --network --disk-gib 8 --memory-mb 2048
+ih sandbox vm machine create ai-01 --image noble.raw --guest-agent   --agent claude --agent codex --network --disk-gib 8 --memory-mb 2048
 ```
 
 The node adds the install to the cloud-init vendor data that installs its
@@ -540,8 +540,8 @@ guest agent, after it:
 - **It needs the network.** Without one, or with npm's registry not
   allowed, the install fails; the machine still boots and runs its guest
   agent.
-- **`exec` answers before it finishes.** `/var/lib/hv2/agents-ready` is
-  written when it is done, and `/var/log/hv2-agents.log` says what it did or
+- **`exec` answers before it finishes.** `/var/lib/ih2/agents-ready` is
+  written when it is done, and `/var/log/ih2-agents.log` says what it did or
   why it failed. Wait for the file before prompting.
 - **Once in the machine's life.** It is cloud-init's first boot, so a
   restart does not install them again, nor update them.
@@ -549,7 +549,7 @@ guest agent, after it:
   npm package the first time it runs, and until it has, there is no
   `claude`: a turn started then failed with "not found". So it is turned
   off three ways: `DISABLE_AUTOUPDATER` in `/etc/claude-code/managed-settings.json`
-  and `/etc/profile.d/hv2-agents.sh`, and in every turn of Claude Code's
+  and `/etc/profile.d/ih2-agents.sh`, and in every turn of Claude Code's
   the node starts unless the caller sets it. To update an agent, run
   `npm install -g` in the machine.
 - **No key comes with them.** Each prompt brings its own in `env`.
@@ -589,18 +589,18 @@ curl -sS -X POST $NODE/machines/web-01/conversations -H 'content-type: applicati
   "provider": "codex", "from": "fix-tests", "user": "dev"}'
 ```
 
-A conversation is named in a path by its number or by its `name`. With `hm`,
+A conversation is named in a path by its number or by its `name`. With `ih`,
 where `say` follows a turn it starts to its end, and returns at once from
 one it steers:
 
 ```sh
-hm sandbox vm machine conversation create web-01 --provider claude --name fix-tests \
+ih sandbox vm machine conversation create web-01 --provider claude --name fix-tests \
   --user dev --unattended --cwd /srv/app
-hm sandbox vm machine conversation say web-01 fix-tests --pass-env ANTHROPIC_API_KEY \
+ih sandbox vm machine conversation say web-01 fix-tests --pass-env ANTHROPIC_API_KEY \
   "make the tests pass"
-hm sandbox vm machine conversation say web-01 fix-tests "leave the docs alone"  # from another terminal
-hm sandbox vm machine conversation transcript web-01 fix-tests
-hm sandbox vm machine conversation create web-01 --provider codex --from fix-tests --user dev
+ih sandbox vm machine conversation say web-01 fix-tests "leave the docs alone"  # from another terminal
+ih sandbox vm machine conversation transcript web-01 fix-tests
+ih sandbox vm machine conversation create web-01 --provider codex --from fix-tests --user dev
 ```
 
 - **A turn is a [prompt](#prompts).** Its ID is a prompt's and a run's,
@@ -670,8 +670,8 @@ curl -sS -X POST $NODE/machines/desk-01/desktop/actions -H 'content-type: applic
 curl -sS -X POST $NODE/machines/desk-01/ports -H 'content-type: application/json' \
   -d '{"guestPort": 6080, "proxy": true}'
 
-hm sandbox vm machine desktop screenshot desk-01 -o screen.png
-hm sandbox vm machine desktop act desk-01 '{"action":"key","keys":"ctrl+c"}'
+ih sandbox vm machine desktop screenshot desk-01 -o screen.png
+ih sandbox vm machine desktop act desk-01 '{"action":"key","keys":"ctrl+c"}'
 ```
 
 | `action` | Fields | |
@@ -697,14 +697,14 @@ key that is not a name and an action that is not one are refused with 400.
   but noVNC, which has no password of its own, and a published port gives it
   to whoever can reach that port. Through a node's own proxy (`proxy`) there is
   no user login: a node with a cluster token requires the control plane's
-  `HV2-PROXY` line, but on a node without a token or with `--proxy-open`
+  `IH2-PROXY` line, but on a node without a token or with `--proxy-open`
   anyone who can reach the proxy listener sees and drives the desktop. A login exists only through a control plane, where the
   [operator-provisioned login](PRIVATE_GUEST_URLS.md) can be put in front.
 - **It is the guest's, not a VM's display device.** Nothing on the node
   draws it, and the machine's console is still its serial port.
 - **What is installed** is Xvfb, openbox, xterm, x11vnc, noVNC, xdotool,
-  scrot and `hv2-computer`, from the distribution's packages. That needs a
-  network. It has no browser yet. `/var/log/hv2-desktop.log` says what the
+  scrot and `ih2-computer`, from the distribution's packages. That needs a
+  network. It has no browser yet. `/var/log/ih2-desktop.log` says what the
   install did, and `ready` in `GET .../desktop` says when it is done.
 
 **No agent has used it here**, for want of a key.

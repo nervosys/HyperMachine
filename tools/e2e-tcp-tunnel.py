@@ -192,7 +192,7 @@ def main():
             row["error"] = str(error)
             raise
 
-    with tempfile.TemporaryDirectory(prefix="hm-tcp-e2e-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-tcp-e2e-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def run(command):
@@ -233,8 +233,8 @@ def main():
         def tunnel(port, id, target_context=context, target_port=None, credential=key, cluster=False, expected=101):
             connection = http.client.HTTPSConnection("127.0.0.1", target_port or api_port,
                                                       timeout=10, context=target_context or context)
-            headers = {"connection": "upgrade", "upgrade": "hv2-tcp/1",
-                       ("x-hv2-cluster-token" if cluster else "x-api-key"): credential}
+            headers = {"connection": "upgrade", "upgrade": "ih2-tcp/1",
+                       ("x-ih2-cluster-token" if cluster else "x-api-key"): credential}
             connection.request("GET", f"/sandboxes/{id}/ports/{port}/tcp", headers=headers)
             response = connection.getresponse()
             if response.status != expected:
@@ -243,7 +243,7 @@ def main():
                 response.read()
                 connection.close()
                 return {"status": expected}
-            if response.getheader("upgrade") != "hv2-tcp/1":
+            if response.getheader("upgrade") != "ih2-tcp/1":
                 raise RuntimeError("wrong upgraded protocol")
             # The fixture waits for input on tested raw TLS ports; there is
             # no response payload buffered in http.client's header reader.
@@ -261,7 +261,7 @@ def main():
             error_log = (directory / f"cli-{len(processes)}.log").open("wb")
             name = f"cli-{len(processes)}"
             logs[name] = error_log
-            process = subprocess.Popen(command_line, env=dict(env, HV2_API_KEY=supplied_key),
+            process = subprocess.Popen(command_line, env=dict(env, IH2_API_KEY=supplied_key),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=error_log)
             processes.append((name, process))
             with selectors.DefaultSelector() as selector:
@@ -296,7 +296,7 @@ def main():
                     raise RuntimeError(f"CLI interrupt exit {process.returncode}")
 
         try:
-            run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=HM TCP fixture CA",
+            run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=IH TCP fixture CA",
                  "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
                  "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.pem")])
             for name, usage, san in [("node", "serverAuth", "DNS:tcp-node.test,IP:127.0.0.1"),
@@ -342,14 +342,14 @@ def main():
                 "--node-id", "tcp-kvm-node", "--advertise-api", f"https://127.0.0.1:{node_port}",
                 "--advertise-proxy", f"127.0.0.1:{node_proxy}", "--mtls-ca", str(directory / "ca.pem"),
                 "--mtls-cert", str(directory / "node.pem"), "--mtls-key", str(directory / "node.key")],
-                dict(env, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), HV2_CLUSTER_TOKEN=token))
-            control_environment = dict(env, HV2_API_KEY=key, HV2_CLUSTER_TOKEN=token)
+                dict(env, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), IH2_CLUSTER_TOKEN=token))
+            control_environment = dict(env, IH2_API_KEY=key, IH2_CLUSTER_TOKEN=token)
             if args.access_audit:
                 (directory / "audit.key").write_text("42" * 32 + "\n")
-                control_environment.update(HV2_ACCESS_AUDIT=str(directory / "access.jsonl"),
-                    HV2_ACCESS_AUDIT_KEY_FILE=str(directory / "audit.key"))
+                control_environment.update(IH2_ACCESS_AUDIT=str(directory / "access.jsonl"),
+                    IH2_ACCESS_AUDIT_KEY_FILE=str(directory / "audit.key"))
             if args.audit_resources:
-                control_environment["HV2_ACCESS_AUDIT_RESOURCES"] = "true"
+                control_environment["IH2_ACCESS_AUDIT_RESOURCES"] = "true"
             web_policy = directory / "web-access.json"
             def web_policy_json(secret, expiry, sandboxes=None):
                 users = [{"subject":"fixture-user@example.test", "sha256":hashlib.sha256(secret.encode()).hexdigest(), "expires_at":expiry}]
@@ -385,7 +385,7 @@ def main():
             if args.private_web: create_body["autoResume"] = {"enabled": True}
             ssh_name = "ssh-e2e-" + uuid.uuid4().hex
             if args.ssh_by_name and not args.reserved_alias:
-                create_body["metadata"] = {"hm.name": ssh_name, "fixture.marker":"preserve-through-fork"}
+                create_body["metadata"] = {"ih.name": ssh_name, "fixture.marker":"preserve-through-fork"}
             created = api("POST", "/v2/sandboxes", create_body, expected=201)
             id = created["sandboxID"]
             guests.add(id)
@@ -394,7 +394,7 @@ def main():
             if args.private_web:
                 web_port = 18084
                 handler = """#!/bin/sh
-file=/tmp/hm-web-request-$$
+file=/tmp/ih-web-request-$$
 : > "$file"
 while IFS= read -r line; do
     [ "$line" = "$(printf '\\r')" ] && break
@@ -406,10 +406,10 @@ cat "$file"
 rm -f "$file"
 """
                 encoded = base64.b64encode(handler.encode()).decode()
-                command(id, f"printf %s {shlex.quote(encoded)} | busybox base64 -d > /tmp/hm-private-web-handler; chmod 700 /tmp/hm-private-web-handler; (while :; do busybox nc -l -p {web_port} -e /tmp/hm-private-web-handler; done) >/tmp/hm-private-web-server.log 2>&1 &")
+                command(id, f"printf %s {shlex.quote(encoded)} | busybox base64 -d > /tmp/ih-private-web-handler; chmod 700 /tmp/ih-private-web-handler; (while :; do busybox nc -l -p {web_port} -e /tmp/ih-private-web-handler; done) >/tmp/ih-private-web-server.log 2>&1 &")
                 def web(secret=None, expected=200, alias=None, sandbox=None):
                     connection = http.client.HTTPSConnection("127.0.0.1", api_proxy, context=context, timeout=10)
-                    headers = {"host":alias or f"{web_port}-{sandbox or id}.sandbox.test", "x-hypermachine-user":"spoofed-user"}
+                    headers = {"host":alias or f"{web_port}-{sandbox or id}.sandbox.test", "x-ironhypervisor-user":"spoofed-user"}
                     if secret is not None:
                         headers["authorization"] = "Basic " + base64.b64encode(("fixture-user@example.test:"+secret).encode()).decode()
                     try:
@@ -421,8 +421,8 @@ rm -f "$file"
                         else:
                             if response.getheader("cache-control") != "private, no-store": raise RuntimeError("private guest response is cacheable")
                             lines=body.lower().splitlines()
-                            identities=[line.strip() for line in lines if line.startswith(b"x-hypermachine-user:")]
-                            if identities != [b"x-hypermachine-user: fixture-user@example.test"] or any(line.startswith(b"authorization:") for line in lines) or web_secret.encode() in body or b"spoofed-user" in body:
+                            identities=[line.strip() for line in lines if line.startswith(b"x-ironhypervisor-user:")]
+                            if identities != [b"x-ironhypervisor-user: fixture-user@example.test"] or any(line.startswith(b"authorization:") for line in lines) or web_secret.encode() in body or b"spoofed-user" in body:
                                 raise RuntimeError("guest identity substitution or credential stripping failed")
                         return {"status":response.status,"identity_from_policy":expected==200,"login_credential_absent":expected==200}
                     finally: connection.close()
@@ -532,12 +532,12 @@ rm -f "$file"
                 def alias_cli(*arguments, succeeds=True):
                     result = subprocess.run([str(args.cli), "sandbox", "vm", "--endpoint", api_url,
                         "--api-ca-cert", str(directory / "ca.pem"), "alias", *arguments],
-                        env=dict(env, HV2_API_KEY=key), stdin=subprocess.DEVNULL,
+                        env=dict(env, IH2_API_KEY=key), stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
                     assert (result.returncode == 0) == succeeds, result.stderr[:1000]
                     return json.loads(result.stdout) if succeeds else None
             if args.reserved_alias:
-                assert "hm.name" not in info["metadata"]
+                assert "ih.name" not in info["metadata"]
                 def reserved_alias():
                     expected = {"name":ssh_name,"sandboxID":id}
                     assert alias_cli("bind",id,ssh_name) == expected
@@ -549,7 +549,7 @@ rm -f "$file"
                 case("reserved-alias-CLI-TLS-assignment-and-lookup",reserved_alias)
             elif args.reserved_create:
                 def reserved_creation():
-                    assert info["metadata"]["hm.name"] == ssh_name
+                    assert info["metadata"]["ih.name"] == ssh_name
                     expected = {"name":ssh_name,"sandboxID":id}
                     assert alias_cli("inspect",ssh_name) == expected
                     assert api("GET",f"/sandbox-names/{ssh_name}") == expected
@@ -561,8 +561,8 @@ rm -f "$file"
                 if args.node_name_operation:
                     def node_request(body, operation=None, expected=201, discard_descriptor=False, cluster_credential=token):
                         connection = http.client.HTTPSConnection("127.0.0.1",node_port,context=node_context,timeout=90)
-                        headers = {"content-type":"application/json","x-hv2-cluster-token":cluster_credential}
-                        if operation is not None: headers["x-hv2-name-operation"] = operation
+                        headers = {"content-type":"application/json","x-ih2-cluster-token":cluster_credential}
+                        if operation is not None: headers["x-ih2-name-operation"] = operation
                         try:
                             connection.request("POST","/v2/sandboxes",body=json.dumps(body).encode(),headers=headers)
                             response=connection.getresponse()
@@ -575,7 +575,7 @@ rm -f "$file"
                         finally: connection.close()
                     def node_operation_refusal():
                         before=api("GET","/v2/sandboxes")
-                        body={"templateID":"base","metadata":{"hm.name":"refused-"+uuid.uuid4().hex}}
+                        body={"templateID":"base","metadata":{"ih.name":"refused-"+uuid.uuid4().hex}}
                         node_request(body,expected=409)
                         node_request(body,"invalid-private-operation",expected=400)
                         node_request(body,str(uuid.uuid4()),expected=409)
@@ -586,7 +586,7 @@ rm -f "$file"
                                 "inventory_unchanged":True}
                     case("node-name-operation-refused-before-boot",node_operation_refusal)
             elif args.ssh_by_name:
-                assert info["metadata"]["hm.name"] == ssh_name
+                assert info["metadata"]["ih.name"] == ssh_name
             command(id, "/bin/tcp-fixture </dev/null >/tmp/tcp-fixture.log 2>&1 &")
             deadline = time.monotonic() + 5
             while command(id, "test -f /tmp/tcp-fixture-ready && printf ready || true") != "ready":
@@ -598,11 +598,11 @@ rm -f "$file"
                     job_store = directory / "scheduled-jobs"
                     profiles = directory / "job-profiles.json"
                     profiles.write_text(json.dumps({"profiles": {"local": {
-                        "endpoint": api_url, "api_key_env": "HV2_API_KEY",
+                        "endpoint": api_url, "api_key_env": "IH2_API_KEY",
                         "ca": "ca.pem", "request_timeout_secs": 60}}}))
                     spec = directory / "vm-schedule.json"
                     marker = "literal'$(printf must-not-expand)"
-                    script = "printf '%s\\n' \"$SCHEDULE_MARKER\" \"$HM_JOB_ID\"; printf x >> /tmp/scheduled-dispatch-count; exit 7"
+                    script = "printf '%s\\n' \"$SCHEDULE_MARKER\" \"$IH_JOB_ID\"; printf x >> /tmp/scheduled-dispatch-count; exit 7"
                     times = (100, 110, 120)
                     recurrence = {"first_ms": 100, "every_ms": 10}
                     if args.scheduled_calendar:
@@ -618,7 +618,7 @@ rm -f "$file"
 
                     def jobs(*arguments, succeeds=True):
                         result = subprocess.run([str(args.cli), "jobs", "--store", str(job_store), "schedule", *arguments],
-                            env=dict(env, HV2_API_KEY=key), stdin=subprocess.DEVNULL,
+                            env=dict(env, IH2_API_KEY=key), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
                         if (result.returncode == 0) != succeeds:
                             raise RuntimeError(f"schedule CLI status {result.returncode}: {result.stderr[:1000]!r}")
@@ -683,7 +683,7 @@ rm -f "$file"
                 assert command(id, "cat /etc/dropbear/fixture-key.pub").strip() == trusted_public
                 command(id, "/usr/sbin/dropbear -F -E -s -j -k -r /etc/dropbear/fixture-key -p 127.0.0.1:22 -P /var/run/ssh-fixture.pid </dev/null >/tmp/ssh-fixture.log 2>&1 &")
                 known_hosts = directory / "ssh-known-hosts"
-                known_hosts.write_text("hm-ssh-fixture " + trusted_public + "\n")
+                known_hosts.write_text("ih-ssh-fixture " + trusted_public + "\n")
                 target = ["--name", ssh_name] if args.ssh_by_name else [id]
                 proxy = shlex.join([str(args.cli), "sandbox", "vm", "--endpoint", api_url,
                     "--api-ca-cert", str(directory / "ca.pem"), "tcp-stdio", *target, "--port", "22"])
@@ -692,13 +692,13 @@ rm -f "$file"
                         "--api-ca-cert",str(directory/"ca.pem"),"tcp-stdio","--name",sandbox_name,"--port","22"])
                     return ["ssh", "-F", "/dev/null", "-tt" if pty else "-T", "-o", "BatchMode=yes",
                         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes",
-                        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlias=hm-ssh-fixture",
+                        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlias=ih-ssh-fixture",
                         "-o", "UserKnownHostsFile=" + str(known or known_hosts),
                         "-o", "ProxyCommand=" + selected_proxy, "-o", "ConnectTimeout=10",
                         "-i", str(identity or fixture / "client-key"), "root@" + (sandbox_name or id), remote_command]
                 def ssh(remote_command, input_bytes=b"", identity=None, known=None, pty=False, sandbox_name=None):
                     return subprocess.run(ssh_argv(remote_command, identity, known, pty, sandbox_name),
-                        input=input_bytes, env=dict(env, HV2_API_KEY=key), stdout=subprocess.PIPE,
+                        input=input_bytes, env=dict(env, IH2_API_KEY=key), stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, timeout=30)
                 deadline = time.monotonic() + 10
                 while True:
@@ -709,7 +709,7 @@ rm -f "$file"
                         raise RuntimeError("guest SSH did not start: " + probe.stderr.decode(errors="replace"))
                     time.sleep(.05)
                 report["ssh_fixture"] = {"build_sha256": digest(fixture / "build.json"),
-                    "resolution": "reserved alias" if args.reserved_alias else "reserved creation" if args.reserved_create else "hm.name metadata" if args.ssh_by_name else "sandbox ID",
+                    "resolution": "reserved alias" if args.reserved_alias else "reserved creation" if args.reserved_create else "ih.name metadata" if args.ssh_by_name else "sandbox ID",
                     "server_version": build["server_version"], "host_public_key_sha256": build["host_public_key_sha256"],
                     "client_public_key_sha256": build["client_public_key_sha256"],
                     "openssh_version": subprocess.check_output(["ssh", "-V"], stderr=subprocess.STDOUT, text=True).strip()}
@@ -719,7 +719,7 @@ rm -f "$file"
                         operation=str(uuid.uuid4())
                         pending={"name":recovered_name,"token":operation,"sandbox_id":None}
                         subprocess.run(["redis-cli","-p",str(redis_port),"HSET",f"hv2:{namespace}:name-reservations",recovered_name,json.dumps(pending)],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-                        body={"templateID":"base","timeout":300,"metadata":{"hm.name":recovered_name}}
+                        body={"templateID":"base","timeout":300,"metadata":{"ih.name":recovered_name}}
                         node_request(body,operation,discard_descriptor=True)
                         resolved=alias_cli("inspect",recovered_name)
                         recovered_id=resolved["sandboxID"]
@@ -761,13 +761,13 @@ rm -f "$file"
                                     size=int(self.headers["content-length"])
                                     assert 0 < size <= 65536
                                     payload=self.rfile.read(size)
-                                    assert json.loads(payload)["metadata"]["hm.name"] == fault_name
+                                    assert json.loads(payload)["metadata"]["ih.name"] == fault_name
                                     outcomes["backend_requests"]+=1
                                     backend=http.client.HTTPSConnection("127.0.0.1",node_port,context=node_context,timeout=90)
                                     backend.request("POST",self.path,body=payload,headers={
                                         "content-type":"application/json",
-                                        "x-hv2-cluster-token":self.headers["x-hv2-cluster-token"],
-                                        "x-hv2-name-operation":self.headers["x-hv2-name-operation"]})
+                                        "x-ih2-cluster-token":self.headers["x-ih2-cluster-token"],
+                                        "x-ih2-name-operation":self.headers["x-ih2-name-operation"]})
                                     response=backend.getresponse()
                                     assert response.status == 201, response.status
                                     response.read()  # Discard the committed node's descriptor.
@@ -804,7 +804,7 @@ rm -f "$file"
                             # the request, so a heartbeat cannot undo scheduling.
                             node_process.send_signal(signal.SIGSTOP)
                             advertise(f"https://127.0.0.1:{server.server_address[1]}")
-                            body={"templateID":"base","timeout":300,"metadata":{"hm.name":fault_name}}
+                            body={"templateID":"base","timeout":300,"metadata":{"ih.name":fault_name}}
                             started=time.monotonic()
                             error=api("POST","/v2/sandboxes",body,expected=502)
                             elapsed=time.monotonic()-started
@@ -852,7 +852,7 @@ rm -f "$file"
                 if args.node_publication_fault:
                     def publication_fault():
                         fault_name="publication-"+uuid.uuid4().hex
-                        body={"templateID":"base","timeout":300,"metadata":{"hm.name":fault_name}}
+                        body={"templateID":"base","timeout":300,"metadata":{"ih.name":fault_name}}
                         def publication_permission(rule):
                             result=subprocess.check_output(["redis-cli","-p",str(redis_port),"ACL","SETUSER","default",rule])
                             assert result.strip()==b"OK",result
@@ -892,13 +892,13 @@ rm -f "$file"
                 if args.node_registration_fault:
                     def registration_fault():
                         fault_name="registration-"+uuid.uuid4().hex
-                        body={"templateID":"base","timeout":300,"metadata":{"hm.name":fault_name}}
+                        body={"templateID":"base","timeout":300,"metadata":{"ih.name":fault_name}}
                         if args.node_registration_reconcile:body["idleTimeout"]=30
                         def direct(method,path,body=None,expected=200,cluster_credential=token):
                             connection=http.client.HTTPSConnection("127.0.0.1",node_port,context=node_context,timeout=90)
                             try:
                                 connection.request(method,path,body=None if body is None else json.dumps(body).encode(),
-                                    headers={"content-type":"application/json","x-hv2-cluster-token":cluster_credential})
+                                    headers={"content-type":"application/json","x-ih2-cluster-token":cluster_credential})
                                 response=connection.getresponse()
                                 raw=response.read()
                                 assert response.status==expected,(response.status,raw)
@@ -914,7 +914,7 @@ rm -f "$file"
                             assert error["code"]==503
                             permission("+sadd")
                             local=direct("GET","/v2/sandboxes")
-                            matching=[row for row in local if row.get("metadata",{}).get("hm.name")==fault_name]
+                            matching=[row for row in local if row.get("metadata",{}).get("ih.name")==fault_name]
                             assert len(matching)==1,local
                             local_id=matching[0]["sandboxID"]
                             assert {row["sandboxID"] for row in local}=={id,local_id}
@@ -977,7 +977,7 @@ rm -f "$file"
                                 guests.add(child_id)
                                 try:
                                     child=api("GET",f"/sandboxes/{child_id}")
-                                    assert "hm.name" not in child.get("metadata",{})
+                                    assert "ih.name" not in child.get("metadata",{})
                                     assert alias_cli("inspect",fault_name)=={"name":fault_name,"sandboxID":local_id}
                                 finally:
                                     direct("DELETE",f"/sandboxes/{child_id}",expected=204)
@@ -993,7 +993,7 @@ rm -f "$file"
                         finally:
                             permission("+sadd")
                             if local_id is None:
-                                matching=[row for row in direct("GET","/v2/sandboxes") if row.get("metadata",{}).get("hm.name")==fault_name]
+                                matching=[row for row in direct("GET","/v2/sandboxes") if row.get("metadata",{}).get("ih.name")==fault_name]
                                 if matching:local_id=matching[0]["sandboxID"]
                             if local_id is not None:direct("DELETE",f"/sandboxes/{local_id}",expected=204)
                         assert {row["sandboxID"] for row in direct("GET","/v2/sandboxes")}=={id}
@@ -1038,7 +1038,7 @@ rm -f "$file"
                         # -tt forces allocation despite piped local stdin.
                         # Disable guest echo before reading so only the marker
                         # is expected; initial line echo can race stty setup.
-                        marker = "hm-pty-" + uuid.uuid4().hex
+                        marker = "ih-pty-" + uuid.uuid4().hex
                         result = ssh("test -t 0 && test -t 1 && stty -echo && "
                             "IFS= read -r line && test \"$line\" = " + shlex.quote(marker) +
                             " && printf 'pty-input-ok\\n'", (marker + "\n").encode(), pty=True)
@@ -1056,7 +1056,7 @@ rm -f "$file"
                             "trap 'printf \"terminal-interrupt-ok\\n\"; exit 0' INT; " \
                             "printf 'terminal-initial:%s\\n' \"$(stty size)\"; " \
                             "while :; do IFS= read -r line || :; done"
-                        return terminal_check(ssh_argv(remote, pty=True), dict(env, HV2_API_KEY=key),
+                        return terminal_check(ssh_argv(remote, pty=True), dict(env, IH2_API_KEY=key),
                             lambda process: processes.append(("ssh-terminal", process)))
                     case("OpenSSH-terminal-size-SIGWINCH-and-Ctrl-C", ssh_terminal)
                 run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(directory / "wrong-ssh-key")])
@@ -1067,7 +1067,7 @@ rm -f "$file"
                     return {"exit_code": result.returncode, "authentication_rejected": True}
                 case("OpenSSH-rejects-unregistered-client-key", ssh_bad_identity)
                 wrong_known = directory / "ssh-wrong-known-hosts"
-                wrong_known.write_text("hm-ssh-fixture " + (directory / "wrong-ssh-key.pub").read_text())
+                wrong_known.write_text("ih-ssh-fixture " + (directory / "wrong-ssh-key.pub").read_text())
                 def ssh_bad_host():
                     result = ssh("printf should-not-run", known=wrong_known)
                     assert result.returncode == 255 and not result.stdout
@@ -1132,7 +1132,7 @@ rm -f "$file"
 
             def cli_missing_ca():
                 output = subprocess.run([str(args.cli), "sandbox", "vm", "--endpoint", api_url, "tcp", id, "--port", "18080"],
-                    env=dict(env, HV2_API_KEY=key), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                    env=dict(env, IH2_API_KEY=key), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
                 assert output.returncode == 1 and not output.stdout
                 return {"exit_code": output.returncode, "TLS_trust_enforced": True}
             case("CLI-rejects-untrusted-API-certificate", cli_missing_ca)
@@ -1196,7 +1196,7 @@ rm -f "$file"
                     kept = ssh("printf reserved-parent")
                     assert kept.returncode == 0 and kept.stdout == b"reserved-parent"
                     assert alias_cli("inspect",ssh_name) == {"name":ssh_name,"sandboxID":id}
-                    assert "hm.name" not in api("GET",f"/sandboxes/{child}")["metadata"]
+                    assert "ih.name" not in api("GET",f"/sandboxes/{child}")["metadata"]
                     result["alias_transfer_refused"] = True
                     result["reserved_name_keeps_parent_after_fork"] = True
                     result["child_name_not_inherited"] = True
@@ -1205,14 +1205,14 @@ rm -f "$file"
                     else:
                         parent_metadata = api("GET",f"/sandboxes/{id}")["metadata"]
                         child_metadata = api("GET",f"/sandboxes/{child}")["metadata"]
-                        assert parent_metadata["hm.name"] == ssh_name
+                        assert parent_metadata["ih.name"] == ssh_name
                         assert parent_metadata["fixture.marker"] == child_metadata["fixture.marker"] == "preserve-through-fork"
                         result["parent_metadata_name_unchanged"] = True
                         result["other_metadata_preserved"] = True
                 elif args.ssh_by_name:
                     kept = ssh("printf named-parent")
                     assert kept.returncode == 0 and kept.stdout == b"named-parent"
-                    assert "hm.name" not in api("GET",f"/sandboxes/{child}")["metadata"]
+                    assert "ih.name" not in api("GET",f"/sandboxes/{child}")["metadata"]
                     result["child_name_not_inherited"] = True
                 api("DELETE", f"/sandboxes/{child}", expected=204)
                 guests.remove(child)
@@ -1250,7 +1250,7 @@ rm -f "$file"
                         guests.add(replacement)
                         assert replacement != id
                         assert alias_cli("inspect",ssh_name) == {"name":ssh_name,"sandboxID":replacement}
-                        assert api("GET",f"/sandboxes/{replacement}")["metadata"]["hm.name"] == ssh_name
+                        assert api("GET",f"/sandboxes/{replacement}")["metadata"]["ih.name"] == ssh_name
                         api("DELETE",f"/sandboxes/{replacement}",expected=204)
                         guests.remove(replacement)
                         api("GET",f"/sandbox-names/{ssh_name}",expected=404)
@@ -1312,7 +1312,7 @@ rm -f "$file"
                         events = [json.loads(line)["event"] for line in raw.splitlines()]
                         refs = [e for e in events if "sandbox_ref" in e]
                         assert refs, "no sandbox references recorded"
-                        target = hmac.new(bytes.fromhex("42" * 32), b"HyperMachine access resource v1\0sandbox\0" + id.encode(), hashlib.sha256).hexdigest()
+                        target = hmac.new(bytes.fromhex("42" * 32), b"IronHypervisor access resource v1\0sandbox\0" + id.encode(), hashlib.sha256).hexdigest()
                         target_events = [e for e in refs if e["sandbox_ref"] == target]
                         assert len(target_events) >= 4, "guest target not correlated across operations"
                         assert id.encode() not in raw, "raw sandbox ID recorded"

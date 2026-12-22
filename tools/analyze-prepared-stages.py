@@ -9,7 +9,7 @@ import re
 import statistics
 
 
-FILTER='warn,hv2_agent::agent_vm=debug'
+FILTER='warn,ih2_agent::agent_vm=debug'
 MESSAGE='restored guest readiness stages'
 ANSI=re.compile(r'\x1b\[[0-9;]*m')
 FIELDS=re.compile(r'vm=(sbx-[0-9a-f]{20}) blocking_queue_ms=(\S+) connect_ms=(\S+)(?: restored_ms=(\S+))? succeeded=(true|false) phase="(connect|restored)"')
@@ -24,7 +24,7 @@ def traces(text):
     for raw in text.splitlines():
         line=ANSI.sub('',raw)
         if MESSAGE not in line:continue
-        require('hv2_agent::agent_vm:' in line,'unexpected readiness trace target')
+        require('ih2_agent::agent_vm:' in line,'unexpected readiness trace target')
         match=FIELDS.fullmatch(line.split(MESSAGE+' ',1)[1])
         require(match is not None,'malformed readiness trace')
         vm,queue,connect,restored,succeeded,phase=match.groups()
@@ -45,7 +45,7 @@ def analyze(report,directory):
     checked=base.analyze(report)
     require(report.get('diagnostic_only') is True,'logging cohort must be diagnostic')
     diagnostic=report['readiness_diagnostics']
-    expected_filter=FILTER+',hv2_sandboxd=debug' if diagnostic.get('creation_stages') is True else FILTER
+    expected_filter=FILTER+',ih2_sandboxd=debug' if diagnostic.get('creation_stages') is True else FILTER
     require(diagnostic['rust_log']==expected_filter and diagnostic['logging_may_affect_timing'] is True,'diagnostic filter or timing limitation differs')
     require(diagnostic['max_log_bytes']==16*1024*1024 and diagnostic['log_truncated'] is False,'log retention incomplete')
     text=diagnostic['node_log']
@@ -75,7 +75,7 @@ def analyze(report,directory):
     def fractions(rows):
         total=math.fsum(r['ready_ms'] for r in rows)
         return {key:math.fsum(r['server_stages_ms'][key] if key in r['server_stages_ms'] else r[key+'_ms'] for r in rows)/total if total else None for key in ['blocking_queue','connect','restored','other_create','exec']}
-    return {'diagnostic_only':True,'runtime_change_adopted':False,'performance_win_established':False,'cleanup_verified':checked['cleanup_verified'],'cohort_success':checked['cohort_success'],'matched_successful_hypermachine_attempts':len(matched),'unmatched_failed_attempts':unmatched_attempts,'uncorrelated_trace_ids':sorted(set(captured)-seen),'slow_threshold_ms':1000,'slow_attempts':len(slow),'all_stages':summary(matched),'slow_stages':summary(slow),'all_time_fractions':fractions(matched),'slow_time_fractions':fractions(slow),'ten_slowest':sorted(matched,key=lambda r:r['ready_ms'],reverse=True)[:10],'limitations':['Selective logging can perturb timings; this is not a ranking cohort','Server queue, connection and Restored RPC durations are existing accepted-daemon observations','Other create time includes HTTP, provisioning, restore and response work; its internal cause is not identified','Successful creates are correlated by source-bound VM name equal to sandbox ID; failed creates may return no ID','Individual stage percentiles are not additive; slow samples remain in overall summaries']}
+    return {'diagnostic_only':True,'runtime_change_adopted':False,'performance_win_established':False,'cleanup_verified':checked['cleanup_verified'],'cohort_success':checked['cohort_success'],'matched_successful_ironhypervisor_attempts':len(matched),'unmatched_failed_attempts':unmatched_attempts,'uncorrelated_trace_ids':sorted(set(captured)-seen),'slow_threshold_ms':1000,'slow_attempts':len(slow),'all_stages':summary(matched),'slow_stages':summary(slow),'all_time_fractions':fractions(matched),'slow_time_fractions':fractions(slow),'ten_slowest':sorted(matched,key=lambda r:r['ready_ms'],reverse=True)[:10],'limitations':['Selective logging can perturb timings; this is not a ranking cohort','Server queue, connection and Restored RPC durations are existing accepted-daemon observations','Other create time includes HTTP, provisioning, restore and response work; its internal cause is not identified','Successful creates are correlated by source-bound VM name equal to sandbox ID; failed creates may return no ID','Individual stage percentiles are not additive; slow samples remain in overall summaries']}
 
 
 if __name__=='__main__':

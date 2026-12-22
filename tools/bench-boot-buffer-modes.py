@@ -47,10 +47,10 @@ def main():
     report = {'experiment_only': True, 'intervention': context['intervention'], 'runtime_change_adopted': False,
               'diagnostic_only': args.creation_diagnostics,
               'managed_competitor_win_established': False, 'artifact_sha256': hashes,
-              'mode_source_sha256': context['mode_source_sha256'], 'mode_environment': 'HM_BOOT_IMAGE_MODE',
+              'mode_source_sha256': context['mode_source_sha256'], 'mode_environment': 'IH_BOOT_IMAGE_MODE',
               'pairs': args.pairs, 'inner_pairs': args.inner_pairs, 'concurrency': args.concurrency,
               'cpu_affinity': affinity, 'runs': [], 'success': False,
-              'order': 'fresh owned/borrowed AB/BA; internal HM/FC AB/BA',
+              'order': 'fresh owned/borrowed AB/BA; internal IH/FC AB/BA',
               'limitations': ['Shared WSL nested KVM with uncontrolled background load',
                               'Owned mode is a counterfactual within the refactor, not the original accepted executable',
                               'Preparation and one-time activation logging excluded from restore timing',
@@ -64,7 +64,7 @@ def main():
 
                 def popen(argv, **kwargs):
                     if Path(argv[0]).resolve() == args.binary:
-                        kwargs['env'] = {**kwargs['env'], 'HM_BOOT_IMAGE_MODE': mode}
+                        kwargs['env'] = {**kwargs['env'], 'IH_BOOT_IMAGE_MODE': mode}
                         process = original_popen(argv, **kwargs)
                         owned_nodes.append((process, Path(kwargs['stdout'].name)))
                         return process
@@ -76,8 +76,8 @@ def main():
                         with owned_nodes[0][1].open('rb') as stream:
                             raw = stream.read(65537)
                         require(len(raw) <= 65536, 'startup mode capture exceeds bound')
-                        lines = [line for line in raw.decode(errors='replace').splitlines() if line.startswith('HM_BOOT_IMAGE_MODE=')]
-                        require(lines == ['HM_BOOT_IMAGE_MODE=' + mode], 'runtime activation differs')
+                        lines = [line for line in raw.decode(errors='replace').splitlines() if line.startswith('IH_BOOT_IMAGE_MODE=')]
+                        require(lines == ['IH_BOOT_IMAGE_MODE=' + mode], 'runtime activation differs')
                         activation.append({'requested': mode, 'observed': mode, 'captured_before_scoring': True})
                     return original_batch(*positional, **keywords)
 
@@ -85,7 +85,7 @@ def main():
                 try:
                     warm.subprocess.Popen, warm.batch = popen, batch
                     sys.argv = ['bench-prepared-engines.py', '--pairs', str(args.inner_pairs),
-                                '--concurrency', str(args.concurrency), '--hypermachine', str(args.binary), '--output', str(path)]
+                                '--concurrency', str(args.concurrency), '--ironhypervisor', str(args.binary), '--output', str(path)]
                     for name in ('firecracker', 'kernel', 'initrd'):
                         sys.argv += ['--' + name, str(getattr(args, name))]
                     if args.creation_diagnostics:

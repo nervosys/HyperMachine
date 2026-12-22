@@ -1,7 +1,7 @@
 # Implementation Plan to Completion
 
 Status as of **2026-09-26**. This is the working checklist for finishing
-HyperMachine. It draws on the project's own statements of what is unfinished
+IronHypervisor. It draws on the project's own statements of what is unfinished
 — [`CUBESANDBOX_PARITY_ROADMAP.md`](CUBESANDBOX_PARITY_ROADMAP.md),
 [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md),
 [`security/EXPORT_CONTROL_AUDIT.md`](security/EXPORT_CONTROL_AUDIT.md) and
@@ -42,7 +42,7 @@ The project is complete when all of these hold:
 | Stubs in shipping code | **none** | all 7 `unimplemented!()` are a test double in `vm_host.rs` |
 | Crypto | IronCrypto 0.1.1, from crates.io | published vectors pass; no private-repo credentials |
 | Parity roadmap | Phases 0–5 built; 6 in progress | 3–6 are commits on a local `master`, not yet pushed (2026-09-26) |
-| Hardware | hv1, hv1-arm, WHPX never run on target | see Phase E |
+| Hardware | ih1, ih1-arm, WHPX never run on target | see Phase E |
 | Confidential computing | controls refuse honestly | no SEV/TDX backend exists |
 
 ---
@@ -59,7 +59,7 @@ Critical path. Everything else assumes a green, trustworthy CI.
   2026-09-27; no rebase was needed.
   It fails MSRV only because it branches from a `master` without #99's fix.
   Done when: all checks on the rebased PR pass.
-- [x] **Fix *HV1 Multiboot Image*.** *S.* Merged in #102. The fix that
+- [x] **Fix *IH1 Multiboot Image*.** *S.* Merged in #102. The fix that
   worked was `env -u RUSTFLAGS` on the build step: `RUSTFLAGS: ""` still
   counts as set, and still replaces the target flags.
   Cause, reproduced locally: `ci.yml` sets a workflow-wide
@@ -74,9 +74,9 @@ Critical path. Everything else assumes a green, trustworthy CI.
   checks pass.
 - [x] **Fix *Unikernel Guest Build*.** *S.* Merged in #102. Two causes,
   reproduced locally:
-  - [x] `hv2-unikernel` defines `memset`/`memcpy`/`memmove`/`memcmp` in
+  - [x] `ih2-unikernel` defines `memset`/`memcpy`/`memmove`/`memcmp` in
     `*mut u8`; the compiler calls them as `*mut c_void`. Same fix as
-    `fce2264` applied to `hv1-multiboot`.
+    `fce2264` applied to `ih1-multiboot`.
   - [x] The same `RUSTFLAGS` override as above.
 
   Done when: the job builds with `-D warnings` in effect.
@@ -139,9 +139,9 @@ less — than the code does. These are the known instances still outstanding.
   advisory") — done in 814d0c0; marked 2026-09-28. The accepted-advisory
   table was also out of step with `deny.toml` (three entries for crates no
   longer in the build, two missing) and now mirrors it.
-- [x] **Parity roadmap, Phase 4**: "`hv2-runtime`'s 8 tests are the thinnest
+- [x] **Parity roadmap, Phase 4**: "`ih2-runtime`'s 8 tests are the thinnest
   coverage" — it has 279. Gone in the Phase 4 rewrite, which also records
-  why the cluster was not built on `hv2-runtime`.
+  why the cluster was not built on `ih2-runtime`.
 - [ ] **Upstream: correct the `ic-mldsa` and `ic-mlkem` crates.io
   descriptions.** 🔒 *IronCrypto repository.* *S.*
   They read "incomplete, no signature scheme yet" and "experimental, not
@@ -221,9 +221,9 @@ self-test in this repository is hand-written.
 
 ## Phase D — Parity roadmap Phase 3: network security 🔓
 
-Largely built by the parity roadmap's Phase 3 (ddad478). `hv2-sandboxd
+Largely built by the parity roadmap's Phase 3 (ddad478). `ih2-sandboxd
 --network` gives each sandbox a virtio-net NIC whose far end is
-`hv2_net::gateway`, a userspace TCP/IP stack that decides every connection and
+`ih2_net::gateway`, a userspace TCP/IP stack that decides every connection and
 DNS query against E2B's `network` policy. The enforcement point is the gateway
 and `network_policy::NetworkPolicy`; the `Bridge` passes `EgressPolicy::allow_all()`.
 
@@ -243,9 +243,9 @@ and `network_policy::NetworkPolicy`; the `Bridge` passes `EgressPolicy::allow_al
   Its header claimed it "wires the graph-based permission system into the
   API"; no router installs it. Done when: a request lacking a permission gets
   403 in a test — or the module is gone.
-- [ ] **Resolve `hm-cli`'s `gpu_passthrough` flag.** *S–M.*
+- [ ] **Resolve `ih-cli`'s `gpu_passthrough` flag.** *S–M.*
   It is offered through the CLI, the MCP tool schema and the ontology, and
-  drives nothing — `hm-cli` does not depend on `hv2-gpu`. Wire it or remove
+  drives nothing — `ih-cli` does not depend on `ih2-gpu`. Wire it or remove
   it from all three.
 - [x] **Name-based egress.** Built in Phase 3. `allowOut` takes names and
   `*.name`, and the gateway's own DNS answers and TLS SNI tie a connection to
@@ -271,13 +271,13 @@ machine, but the first is one reboot away.
   the *HypervisorPlatform* Windows feature fixes that. Exercises
   `kick_vcpu` and the Multiboot entry path, both currently compilation
   results only. Done when: a guest boots under WHPX.
-- [ ] **Boot hv1 on bare metal** with a serial console. 🔒 *machine.* *L.*
+- [ ] **Boot ih1 on bare metal** with a serial console. 🔒 *machine.* *L.*
   Covers the firmware path, the real memory map, AP bring-up and real
   devices — all hidden today by running nested under KVM.
 - [ ] **Verify the NMI preemption path** on real hardware. 🔒 *same machine.*
   *M.* Under KVM the counter overflows and delivers nothing, which says
   nothing about a real PMU.
-- [ ] **Finish `hv1-arm`'s exit path.** 🔓 *code now; run needs AArch64.* *L.*
+- [ ] **Finish `ih1-arm`'s exit path.** 🔓 *code now; run needs AArch64.* *L.*
   - [ ] MMIO dispatch (a data abort currently resumes without advancing the
     PC, so a guest would fault forever)
   - [ ] Undefined-instruction injection (the comment says so; the code does
@@ -299,7 +299,7 @@ with a written reason it is out of scope.
 
 Today these controls **refuse honestly** rather than claiming protection. That
 is the precondition for this phase, not its completion. Guest isolation is
-what KVM provides, plus boot-image admission, plus `hv2-sandbox`'s real OS
+what KVM provides, plus boot-image admission, plus `ih2-sandbox`'s real OS
 containment on the agent tool path. None of it protects a guest from the host.
 
 - [ ] **`MemoryEncryptionBackend` for SEV-SNP.** 🔒 *EPYC hardware.* *XL.*
@@ -326,21 +326,21 @@ containment on the agent tool path. None of it protects a guest from the host.
   is admitted, and a forged one with a matching subject string is refused.
 - [x] **Forward audit logs to a tamper-evident store.** *M.* Audit
   recommendation #4. Done 2026-09-28 at the library level.
-  `hv2_core::security::audit_chain` writes an HMAC-SHA256-chained JSON Lines
+  `ih2_core::security::audit_chain` writes an HMAC-SHA256-chained JSON Lines
   file a SIEM collector can tail. It catches an edited, deleted, reordered or
   spliced record; the collector's copy catches tail truncation. The MCP log
   (`McpConfig::audit_chain`) and the HTTP audit (`AuditLogConfig::chain`)
-  both feed it, and `AuditChain::from_env` opens one from `HV2_AUDIT_CHAIN`
-  and `HV2_AUDIT_KEY_FILE`. `verify_audit_log` checks a file, and an
+  both feed it, and `AuditChain::from_env` opens one from `IH2_AUDIT_CHAIN`
+  and `IH2_AUDIT_KEY_FILE`. `verify_audit_log` checks a file, and an
   independent Python writer built from the documentation interoperates.
 - [x] **Open the audit chain in the shipped server.** *S.* Done 2026-09-28:
-  `hv2 serve` opens it from `HV2_AUDIT_CHAIN` + `HV2_AUDIT_KEY_FILE`, turns
+  `ih2 serve` opens it from `IH2_AUDIT_CHAIN` + `IH2_AUDIT_KEY_FILE`, turns
   HTTP audit logging on when they are set, and refuses to start if the chain
   cannot be opened. Verified with the real binary: two requests produced a
   chain that `verify_audit_log` passes, and a bad key file exits 1 with no
   listener. (This item first read "no shipped binary installs the HTTP audit
   middleware". That was wrong: a search cut off at eight lines missed the
-  one production caller. `hv2 serve` runs `hv2_api::server::Server`, which
+  one production caller. `ih2 serve` runs `ih2_api::server::Server`, which
   applies the full stack.)
 - [ ] **Independent penetration test, SSP/POA&M, ATO.** 🔒 *organisational.*
   Audit recommendation #5.
@@ -356,9 +356,9 @@ Deliberately last: none of it matters unless Phases 0–3 make the platform
 worth deploying.
 
 - [x] **Multi-node control plane.** Built in Phase 4 (b4c0761) as
-  `hv2-cluster`: stateless control planes over a Valkey store, where any
+  `ih2-cluster`: stateless control planes over a Valkey store, where any
   instance serves any request. Its tests run the store contract against a
-  real Valkey when `HV2_TEST_REDIS` is set.
+  real Valkey when `IH2_TEST_REDIS` is set.
 - [ ] **Validate the Kubernetes and Terraform deploy path.** *L.* Partly done
   in Phase 5: the Helm chart passes `helm lint` and `kubeconform -strict`,
   `terraform validate` passes, both images build, and the Compose stack runs
@@ -369,7 +369,7 @@ worth deploying.
   (`script-src 'unsafe-inline'`). That is safe while nothing is rendered as
   HTML, but it is not the "strict CSP" the commit describes. Moving the script
   to its own route would let `'unsafe-inline'` go.
-- [ ] **ARM64 as a supported platform** (depends on Phase E's `hv1-arm`
+- [ ] **ARM64 as a supported platform** (depends on Phase E's `ih1-arm`
   work). *L.* The sandbox crates now build for aarch64, and the KVM backend
   refuses clearly on non-x86_64 hosts.
 
@@ -377,7 +377,7 @@ worth deploying.
 
 ## Phase H — Release and compliance
 
-- [x] **Publish `hv2-sandbox` to crates.io.** 1.1.0, published from 81bc883
+- [x] **Publish `ih2-sandbox` to crates.io.** 1.1.0, published from 81bc883
   (its `.cargo_vcs_info.json` records that commit). Lit uses it (nervosys/Lit
   4762d32).
 - [ ] **File the BIS/NSA notification (export item R-1)** before the next
@@ -392,7 +392,7 @@ worth deploying.
 ```text
 A ──► B ─┬─► C ──► D ──► G
          │
-         └─► H (hv2-sandbox publish, once A is green)
+         └─► H (ih2-sandbox publish, once A is green)
 
 E ─ blocked on hardware; runs in parallel as machines appear
 F ─ vTPM + secure boot now; SEV/attestation when EPYC is available

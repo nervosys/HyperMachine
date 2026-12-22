@@ -10,8 +10,8 @@ curl -s localhost:3980/machines/web-01/processes?all=true   # kernel threads too
 #     "args":"/bin/sh /init","threads":1,"rssKiB":1240,"cpuSeconds":0.03,
 #     "startedSecondsAgo":812.4}, …]}
 
-hm sandbox vm ps $SBX [--all]
-hm sandbox vm machine ps web-01 [--all]
+ih sandbox vm ps $SBX [--all]
+ih sandbox vm machine ps web-01 [--all]
 ```
 
 ```python

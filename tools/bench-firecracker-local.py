@@ -118,12 +118,12 @@ def guest(path, deadline, process, readiness=None):
 def sample(args, index):
     row = {"index":index,"success":False,"cleanup_success":False}
     process = None
-    with tempfile.TemporaryDirectory(prefix="hm-fc-", dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-fc-", dir="/var/tmp") as directory:
         directory = Path(directory)
         socket_path = directory / "api.sock"
         vsock_path = directory / "vsock.sock"
         logfile = directory / "console.log"
-        marker = "hm-engine-" + uuid.uuid4().hex
+        marker = "ih-engine-" + uuid.uuid4().hex
         try:
             with logfile.open("wb") as log:
                 started = time.perf_counter()

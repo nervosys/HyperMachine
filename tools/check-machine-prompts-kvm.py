@@ -6,7 +6,7 @@ the guest under the names `claude` and `codex`: a shell script that records
 the arguments it was given and prints lines of JSON. What is checked is
 everything between a caller and a harness, not the harness.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine from the base
+Runs an owned ih2-sandboxd with a --machine-dir and one machine from the base
 template, then checks, through its API:
 
 1. A prompt for a harness that is not in the machine ends, saying so.
@@ -97,8 +97,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-prompts-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="debug")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-prompts-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="debug")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon.log"
@@ -214,7 +214,7 @@ def main():
                 ("claude, all of it",
                  dict(provider="claude", model="a-model", resume="a-session", unattended=True, user="dev",
                       # A caller cannot put something else where the prompt goes.
-                      env={"HM_PROMPT": "not this", "HM_MODEL": "nor this"}),
+                      env={"IH_PROMPT": "not this", "IH_MODEL": "nor this"}),
                  ["-p", TRICKY, "--output-format", "stream-json", "--verbose",
                   "--dangerously-skip-permissions", "--resume", "a-session", "--model", "a-model"]),
                 ("codex", dict(provider="codex"),
@@ -358,12 +358,12 @@ def main():
             # A prompt is a run: its command line names the prompt's variable
             # and does not hold the prompt.
             status, run = request("GET", f"/machines/{NAME}/runs/{state['keyed']}")
-            assert status == 200 and '"$HM_PROMPT"' in run["cmd"] and "use the key" not in run["cmd"], run
+            assert status == 200 and '"$IH_PROMPT"' in run["cmd"] and "use the key" not in run["cmd"], run
             return {"prompts": len(ids), "run_cmd": run["cmd"]}
         case("prompts are listed in order without events; a prompt is a run, a run is not a prompt", listed)
 
         def custom():
-            line = 'echo "{\\"type\\":\\"echo\\",\\"length\\":${#HM_PROMPT},\\"model\\":\\"$HM_MODEL\\"}"; exit 5'
+            line = 'echo "{\\"type\\":\\"echo\\",\\"length\\":${#IH_PROMPT},\\"model\\":\\"$IH_MODEL\\"}"; exit 5'
             started = prompt(provider="custom", command=line, prompt="twelve chars", model="any-model")
             ended = until_ended(started["promptID"])
             assert events_of(ended) == [{"type": "echo", "length": 12, "model": "any-model"}], ended

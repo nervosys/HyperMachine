@@ -1,4 +1,4 @@
-# Added to hv2-guest.defconfig for a guest that runs a container engine.
+# Added to ih2-guest.defconfig for a guest that runs a container engine.
 # build-kernel.sh --docker appends this and lets Kconfig resolve the rest.
 # What the default sandbox kernel lacks, found by probing it: no memory
 # cgroup, no overlayfs, no veth or bridge, no user namespaces.

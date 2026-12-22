@@ -23,19 +23,19 @@ cp "$busybox" "$work/root/bin/busybox"
 # The test root must also support a dynamically linked guest agent.
 while IFS= read -r library; do
     cp -L --parents "$library" "$work/root/"
-done < <({ ldd "$bin/hv2-guest-agentd" 2>/dev/null || true; } |
+done < <({ ldd "$bin/ih2-guest-agentd" 2>/dev/null || true; } |
     awk '{ for (i=1; i<=NF; i++) if ($i ~ /^\//) print $i }')
 ln -s busybox "$work/root/bin/sh"
 printf 'root:x:0:0:root:/root:/bin/sh\n' >"$work/root/etc/passwd"
 printf 'root:x:0:\n' >"$work/root/etc/group"
 
 export SLURM_JOB_ID=$$ SLURM_CPUS_PER_TASK=4 SLURM_MEM_PER_NODE=4096
-export HV2_SLURM_STORE=$3 HV2_SLURM_ADVERTISE_IP=$4
-export HV2_SLURM_NAMESPACE="admission-test-$(basename "$work")"
-export HV2_CLUSTER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-export HV2_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-export HV2_SLURM_ROOTFS="$work/root" HV2_SLURM_AGENT="$bin/hv2-guest-agentd"
-export HV2_SLURM_DAEMON="$bin/hv2-sandboxd" HV2_SLURM_API_PORT=4780 HV2_SLURM_PROXY_PORT=4781
+export IH2_SLURM_STORE=$3 IH2_SLURM_ADVERTISE_IP=$4
+export IH2_SLURM_NAMESPACE="admission-test-$(basename "$work")"
+export IH2_CLUSTER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+export IH2_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+export IH2_SLURM_ROOTFS="$work/root" IH2_SLURM_AGENT="$bin/ih2-guest-agentd"
+export IH2_SLURM_DAEMON="$bin/ih2-sandboxd" IH2_SLURM_API_PORT=4780 IH2_SLURM_PROXY_PORT=4781
 export NO_PROXY="127.0.0.1,$4" no_proxy="127.0.0.1,$4"
 
 for url in "http://$4:4780" http://127.0.0.1:4782 http://127.0.0.1:4784; do
@@ -45,7 +45,7 @@ bash "$repo/deploy/slurm/pilot.sh" >"$work/pilot.log" 2>&1 &
 pids+=("$!")
 for n in 0 1; do
     port=$((4782 + n * 2))
-    "$bin/hv2-control-plane" --store "$3" --namespace "$HV2_SLURM_NAMESPACE" \
+    "$bin/ih2-control-plane" --store "$3" --namespace "$IH2_SLURM_NAMESPACE" \
         --port "$port" --proxy-port "$((port+1))" --admission-wait 6 \
         >"$work/replica-$n.log" 2>&1 &
     pids+=("$!")
@@ -62,9 +62,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 def call(replica, method, path, body=None, ticket=None):
-    headers = {"Content-Type": "application/json", "X-API-Key": os.environ["HV2_API_KEY"]}
+    headers = {"Content-Type": "application/json", "X-API-Key": os.environ["IH2_API_KEY"]}
     if ticket:
-        headers["x-hm-queue-ticket"] = ticket
+        headers["x-ih-queue-ticket"] = ticket
     data = None if body is None else json.dumps(body).encode()
     req = Request(f"http://127.0.0.1:{4782 + replica * 2}{path}", data=data,
                   method=method, headers=headers)
@@ -104,7 +104,7 @@ try:
     create(0, 3)
 except HTTPError as exc:
     assert exc.code == 503, exc
-    ticket = exc.headers["x-hm-queue-ticket"]
+    ticket = exc.headers["x-ih-queue-ticket"]
     assert ticket and exc.headers["Retry-After"] == "1", exc.headers
 else:
     raise AssertionError("the pool accepted a request above its core budget")

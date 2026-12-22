@@ -17,9 +17,9 @@ Closes #
 
 ## Checklist
 
-- [ ] Code compiles without errors (`cargo check --workspace --exclude hv1-core --exclude hv1-boot`)
-- [ ] All tests pass (`cargo test --workspace --exclude hv1-core --exclude hv1-boot`)
-- [ ] No new clippy warnings (`cargo clippy --workspace --exclude hv1-core --exclude hv1-boot -- -D warnings`)
+- [ ] Code compiles without errors (`cargo check --workspace --exclude ih1-core --exclude ih1-boot`)
+- [ ] All tests pass (`cargo test --workspace --exclude ih1-core --exclude ih1-boot`)
+- [ ] No new clippy warnings (`cargo clippy --workspace --exclude ih1-core --exclude ih1-boot -- -D warnings`)
 - [ ] Code is formatted (`cargo fmt --all -- --check`)
 - [ ] Documentation updated if needed
 - [ ] CHANGELOG.md updated for user-facing changes

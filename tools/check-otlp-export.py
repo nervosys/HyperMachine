@@ -3,7 +3,7 @@
 
 Runs the OpenTelemetry Collector (contrib) given by --collector, with an OTLP
 HTTP receiver that demands a bearer token and two exporters: a file of what
-it received, and a Prometheus endpoint of its own. Then runs hv2-sandboxd
+it received, and a Prometheus endpoint of its own. Then runs ih2-sandboxd
 pushing to it, and checks:
 
 1. The collector accepts what the node pushes, and the numbers it then
@@ -75,7 +75,7 @@ def main():
     report["input_sha256"]["driver"] = digest(__file__)
     version = subprocess.run([str(args.collector), "--version"], capture_output=True, text=True).stdout.strip()
     report["collector_version"] = version
-    work = Path(tempfile.mkdtemp(prefix="hm-otlp-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-otlp-check-", dir="/var/tmp"))
     receive, scrape = port(), port()
     received = work / "received.jsonl"
     config = f"""extensions:
@@ -155,7 +155,7 @@ service:
     def node(name, extra, env_extra=None, template=False, wait=True):
         api = port()
         env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
-        env.update(HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+        env.update(IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
         env.update(env_extra or {})
         argv = [str(args.daemon), "--port", str(api), "--proxy-port", str(port()),
                 "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "4"]
@@ -182,7 +182,7 @@ service:
         return text
 
     def pushes(base):
-        found = samples(node_metrics(base), lambda n: n == "hv2_node_otlp_pushes_total")
+        found = samples(node_metrics(base), lambda n: n == "ih2_node_otlp_pushes_total")
         return {dict(labels)["result"]: value for (_, labels), value in found.items()}
 
     def until(what, check, seconds=30):
@@ -219,7 +219,7 @@ service:
             for sandbox in made:
                 status, value = http("DELETE", f"{main_node}/sandboxes/{sandbox}")
                 assert status in (200, 204), (status, value)
-            ours = lambda n: n.startswith("hv2_node_") and not n.startswith("hv2_node_otlp_")
+            ours = lambda n: n.startswith("ih2_node_") and not n.startswith("ih2_node_otlp_")
             # Settled: the node's numbers no longer change, and the collector
             # has had two pushes since.
             expected = until("the node's numbers settle", lambda: (
@@ -237,11 +237,11 @@ service:
             wrong = {f"{n}{sorted(l)}": (v, got[(n, l)]) for (n, l), v in expected.items()
                      if abs(got[(n, l)] - v) > 1e-9 * max(1.0, abs(v))}
             assert not wrong, f"different numbers: {wrong}"
-            create = {dict(l).get("le"): v for (n, l), v in expected.items() if n == "hv2_node_create_seconds_bucket"}
+            create = {dict(l).get("le"): v for (n, l), v in expected.items() if n == "ih2_node_create_seconds_bucket"}
             assert create["+Inf"] == 3, create
             kinds = {"gauge": 0, "counter": 0, "histogram": 0}
             for line in node_metrics(main_node).splitlines():
-                if line.startswith("# TYPE hv2_node_") and "otlp" not in line:
+                if line.startswith("# TYPE ih2_node_") and "otlp" not in line:
                     kinds[line.split()[-1]] += 1
             return {"samples_compared": len(expected), "families": kinds,
                     "create_seconds_count": create["+Inf"]}
@@ -252,13 +252,13 @@ service:
             assert lines, "the collector's file is empty"
             last = lines[-1]["resourceMetrics"][0]
             attributes = {a["key"]: a["value"]["stringValue"] for a in last["resource"]["attributes"]}
-            assert attributes["service.name"] == "hv2-sandboxd", attributes
+            assert attributes["service.name"] == "ih2-sandboxd", attributes
             assert attributes["service.instance.id"] == "local", attributes
             metrics = {m["name"]: m for m in last["scopeMetrics"][0]["metrics"]}
-            histogram = metrics["hv2_node_create"]["histogram"]["dataPoints"][0]
+            histogram = metrics["ih2_node_create"]["histogram"]["dataPoints"][0]
             assert sum(int(c) for c in histogram["bucketCounts"]) == int(histogram["count"]) == 3, histogram
-            assert metrics["hv2_node_create"]["unit"] == "s"
-            assert "hv2_node_creates" in metrics and "hv2_node_creates_total" not in metrics
+            assert metrics["ih2_node_create"]["unit"] == "s"
+            assert "ih2_node_creates" in metrics and "ih2_node_creates_total" not in metrics
             return {"pushes_in_file": len(lines), "resource": attributes}
         case("what arrived names the node, and a histogram's buckets add up to its count", names_the_node)
 

@@ -755,15 +755,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "hv2-agent"
+name = "ih2-agent"
 version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "hv2-context",
- "hv2-core",
- "hv2-guest-agent",
- "hv2-sandbox",
+ "ih2-context",
+ "ih2-core",
+ "ih2-guest-agent",
+ "ih2-sandbox",
  "parking_lot",
  "rand 0.10.3",
  "rhai",
@@ -775,7 +775,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-api"
+name = "ih2-api"
 version = "1.2.0"
 dependencies = [
  "anyhow",
@@ -786,13 +786,13 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "http-body-util",
- "hv2-agent",
- "hv2-context",
- "hv2-core",
- "hv2-guest-agent",
- "hv2-runtime",
- "hv2-sandbox",
- "hv2-tls",
+ "ih2-agent",
+ "ih2-context",
+ "ih2-core",
+ "ih2-guest-agent",
+ "ih2-runtime",
+ "ih2-sandbox",
+ "ih2-tls",
  "hyper",
  "hyper-util",
  "ic-core",
@@ -825,10 +825,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-context"
+name = "ih2-context"
 version = "1.2.0"
 dependencies = [
- "hv2-sandbox",
+ "ih2-sandbox",
  "serde",
  "serde_json",
  "thiserror",
@@ -836,7 +836,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-core"
+name = "ih2-core"
 version = "1.2.0"
 dependencies = [
  "anyhow",
@@ -844,7 +844,7 @@ dependencies = [
  "bincode",
  "bitflags",
  "chrono",
- "hv2-sandbox",
+ "ih2-sandbox",
  "ic-cipher",
  "ic-core",
  "ic-drbg",
@@ -873,27 +873,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-cpu"
+name = "ih2-cpu"
 version = "1.2.0"
 dependencies = [
  "anyhow",
- "hv2-core",
+ "ih2-core",
  "thiserror",
  "tracing",
 ]
 
 [[package]]
-name = "hv2-fuzz"
+name = "ih2-fuzz"
 version = "0.0.0"
 dependencies = [
- "hv2-api",
- "hv2-core",
- "hv2-cpu",
+ "ih2-api",
+ "ih2-core",
+ "ih2-cpu",
  "libfuzzer-sys",
 ]
 
 [[package]]
-name = "hv2-guest-agent"
+name = "ih2-guest-agent"
 version = "1.2.0"
 dependencies = [
  "libc",
@@ -902,14 +902,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-runtime"
+name = "ih2-runtime"
 version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "hv2-agent",
- "hv2-core",
+ "ih2-agent",
+ "ih2-core",
  "parking_lot",
  "serde",
  "serde_json",
@@ -920,7 +920,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-sandbox"
+name = "ih2-sandbox"
 version = "1.2.0"
 dependencies = [
  "libc",
@@ -932,7 +932,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hv2-tls"
+name = "ih2-tls"
 version = "1.2.0"
 dependencies = [
  "reqwest",

@@ -1,9 +1,9 @@
-![HyperMachine by Nervosys](media/image/hypermachine_banner_04.jpg)
+![IronHypervisor by Nervosys](media/image/ironhypervisor_banner_04.jpg)
 
 **Agentic hypervisors for autonomous AI systems.**
 
-[![CI](https://github.com/nervosys/HyperMachine/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/HyperMachine/actions)
-[![codecov](https://codecov.io/gh/nervosys/HyperMachine/branch/master/graph/badge.svg)](https://codecov.io/gh/nervosys/HyperMachine)
+[![CI](https://github.com/nervosys/IronHypervisor/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/IronHypervisor/actions)
+[![codecov](https://codecov.io/gh/nervosys/IronHypervisor/branch/master/graph/badge.svg)](https://codecov.io/gh/nervosys/IronHypervisor)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only%20OR%20Commercial-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org)
 
@@ -22,11 +22,11 @@ A high-performance hypervisor framework in Rust with first-class AI agent suppor
 | **Governance**  | Optional policy evaluation per agent tool call, digest-keyed image admission |
 
 A few of these need more context than a table cell gives:
-- **GPU passthrough** is real VFIO/IOMMU code (`crates/hv2-gpu/src/passthrough.rs`) — it opens `/dev/vfio`, binds the device, and maps BARs via real ioctls — but it is Linux-only and has never run against physical GPU/IOMMU hardware in CI (no such hardware exists there), so the ioctl path is exercised by unit tests on parsed structs, not by an end-to-end attach.
-- **Virtual GPU** (`crates/hv2-gpu/src/vgpu.rs`) is a software GPU built on `wgpu`, not a hardware-virtualized GPU (SR-IOV/mediated device). There is no CUDA or OpenCL runtime anywhere in the codebase; the `cuda-12.4`-style strings that appear are fleet scheduling labels, not an implemented API.
-- **Fleet & multi-agent orchestration** (`hv2-agent::orchestration`, `hv2-runtime::fleet`) coordinates VM claims, locks, and per-host rollout state in-process; it does not itself make network calls to remote hosts, so "distributed" only holds in the sense that the data model tracks per-host state, not that a control plane dispatches work across a network.
+- **GPU passthrough** is real VFIO/IOMMU code (`crates/ih2-gpu/src/passthrough.rs`) — it opens `/dev/vfio`, binds the device, and maps BARs via real ioctls — but it is Linux-only and has never run against physical GPU/IOMMU hardware in CI (no such hardware exists there), so the ioctl path is exercised by unit tests on parsed structs, not by an end-to-end attach.
+- **Virtual GPU** (`crates/ih2-gpu/src/vgpu.rs`) is a software GPU built on `wgpu`, not a hardware-virtualized GPU (SR-IOV/mediated device). There is no CUDA or OpenCL runtime anywhere in the codebase; the `cuda-12.4`-style strings that appear are fleet scheduling labels, not an implemented API.
+- **Fleet & multi-agent orchestration** (`ih2-agent::orchestration`, `ih2-runtime::fleet`) coordinates VM claims, locks, and per-host rollout state in-process; it does not itself make network calls to remote hosts, so "distributed" only holds in the sense that the data model tracks per-host state, not that a control plane dispatches work across a network.
 - **WASM plugins were removed from this table**: there is no WASM plugin support and no `wasmtime` dependency anywhere in the workspace (no `Cargo.toml` mentions it and `Cargo.lock` has no entry for it).
-- **Guest networking** has two links: a TAP/TUN device bridged to the host's stack (needs `CAP_NET_ADMIN`), and a userspace gateway (`crates/hv2-net/src/gateway`) built on `smoltcp` that answers as the guest's router and DNS server, ends each guest TCP connection, and opens the matching host connection only if the sandbox's network policy allows it. It is a policy-enforcing gateway, not a general-purpose slirp replacement; see the module's own header for what it handles.
+- **Guest networking** has two links: a TAP/TUN device bridged to the host's stack (needs `CAP_NET_ADMIN`), and a userspace gateway (`crates/ih2-net/src/gateway`) built on `smoltcp` that answers as the guest's router and DNS server, ends each guest TCP connection, and opens the matching host connection only if the sandbox's network policy allows it. It is a policy-enforcing gateway, not a general-purpose slirp replacement; see the module's own header for what it handles.
 - **JIT compilation was removed**: nothing in the workspace implements a CPU JIT/dynamic-recompilation path.
 
 ## Benchmarks
@@ -51,29 +51,29 @@ rather than 100 — the foundation of the agent runtime's fleet density.
 
 ### 1. Agentic-First Virtualization
 
-HyperMachine is the first hypervisor designed from the ground up for AI agent workloads. Every VM is an MCP-addressable resource: agents discover capabilities via ontology endpoints, invoke typed tools (`vm.create`, `vm.exec`, `gpu.attach`), and receive structured results — no shell scraping or brittle CLI wrappers. Multi-LLM tool schemas ship built-in for OpenAI, Anthropic, and Google formats.
+IronHypervisor is the first hypervisor designed from the ground up for AI agent workloads. Every VM is an MCP-addressable resource: agents discover capabilities via ontology endpoints, invoke typed tools (`vm.create`, `vm.exec`, `gpu.attach`), and receive structured results — no shell scraping or brittle CLI wrappers. Multi-LLM tool schemas ship built-in for OpenAI, Anthropic, and Google formats.
 
 A built-in **agent runtime** turns this into a fleet service: agents spawn in O(1) as copy-on-write clones of a warm baseline (100 idle agents cost ~one baseline, not 100), run tool-calling loops over a fast MCP dispatch path, and have their sessions and memory reclaimed automatically. It is exposed over a tenant-scoped, optionally-authenticated REST API (`/api/v1/agents`).
 
 ### 2. Dual-Mode Architecture (Type-1 + Type-2)
 
-This repository holds two separate implementations: a **Type-2 hosted hypervisor** (`hv2-*`: KVM, WHPX, HVF) and a **Type-1 bare-metal hypervisor** (`hv1-core`: Intel VMX, AMD SVM). They do not share code: `hv1-core` depends on no `hv2` crate and has its own VM, vCPU, device, interrupt and memory models. Type-2 is the one with the agent runtime, API and sandboxes.
+This repository holds two separate implementations: a **Type-2 hosted hypervisor** (`ih2-*`: KVM, WHPX, HVF) and a **Type-1 bare-metal hypervisor** (`ih1-core`: Intel VMX, AMD SVM). They do not share code: `ih1-core` depends on no `ih2` crate and has its own VM, vCPU, device, interrupt and memory models. Type-2 is the one with the agent runtime, API and sandboxes.
 
 Of the Type-2 backends, HVF has never been run on hardware. It does not decode MMIO accesses (it reports a fixed 8-byte access) and has no vCPU kick, so it is not usable for real guests.
 
 ### 3. GPU Fabric with Topology-Aware Placement
 
-HyperMachine models GPU interconnect topology (NVLink, NVSwitch, PCIe) and makes placement decisions based on real bandwidth and latency. Capacity reservations with SLA tiers (best-effort/standard/premium/dedicated) prevent noisy-neighbor GPU contention. Fleet-wide GPU health monitoring tracks utilization, temperature, and ECC errors across hosts.
+IronHypervisor models GPU interconnect topology (NVLink, NVSwitch, PCIe) and makes placement decisions based on real bandwidth and latency. Capacity reservations with SLA tiers (best-effort/standard/premium/dedicated) prevent noisy-neighbor GPU contention. Fleet-wide GPU health monitoring tracks utilization, temperature, and ECC errors across hosts.
 
 ### 4. Post-Quantum Cryptography
 
-Alongside classical FIPS-approved algorithms (AES-GCM, RSA, ECDSA), HyperMachine ships ML-KEM (Kyber) for key encapsulation, ML-DSA (Dilithium) for digital signatures, and SLH-DSA (SPHINCS+) for hash-based signatures — all NIST-standardized and quantum-resistant. ML-KEM and ML-DSA are IronCrypto's, checked against NIST's ACVP vectors for every parameter set; SLH-DSA is the pure-Rust [RustCrypto](https://github.com/RustCrypto) implementation.
+Alongside classical FIPS-approved algorithms (AES-GCM, RSA, ECDSA), IronHypervisor ships ML-KEM (Kyber) for key encapsulation, ML-DSA (Dilithium) for digital signatures, and SLH-DSA (SPHINCS+) for hash-based signatures — all NIST-standardized and quantum-resistant. ML-KEM and ML-DSA are IronCrypto's, checked against NIST's ACVP vectors for every parameter set; SLH-DSA is the pure-Rust [RustCrypto](https://github.com/RustCrypto) implementation.
 
 ### 5. Pure Rust, with `unsafe` Confined to Named Places
 
-About 438,000 lines of Rust across 24 workspace crates (plus three excluded bare-metal crates), and `cargo clippy -D warnings` clean, on Linux, macOS and Windows. The workspace test suite passes across all three in CI (see the `CI` workflow); it is split across dozens of per-crate and per-platform jobs with overlapping binaries, so a single aggregate test count is not reliably computable from CI logs and is not quoted here — treat any specific number you see elsewhere in this repo's local status notes as a stale, moment-in-time snapshot. That does not mean every module does what its name suggests: `hv2-core`'s `container` module models the OCI runtime spec in types but runs nothing — `ContainerRuntime::start` refuses rather than fabricate a process — and OS-level confinement that is actually enforced lives in `hv2-sandbox` instead (see [Agent Governance](#agent-governance) and `docs/SANDBOXES.md`).
+About 438,000 lines of Rust across 24 workspace crates (plus three excluded bare-metal crates), and `cargo clippy -D warnings` clean, on Linux, macOS and Windows. The workspace test suite passes across all three in CI (see the `CI` workflow); it is split across dozens of per-crate and per-platform jobs with overlapping binaries, so a single aggregate test count is not reliably computable from CI logs and is not quoted here — treat any specific number you see elsewhere in this repo's local status notes as a stale, moment-in-time snapshot. That does not mean every module does what its name suggests: `ih2-core`'s `container` module models the OCI runtime spec in types but runs nothing — `ContainerRuntime::start` refuses rather than fabricate a process — and OS-level confinement that is actually enforced lives in `ih2-sandbox` instead (see [Agent Governance](#agent-governance) and `docs/SANDBOXES.md`).
 
-The API, agent, jobs, runtime and CLI crates (`hv2-api`, `hv2-agent`, `hv2-jobs`, `hv2-runtime`, `hm-cli`) contain no `unsafe`. It lives where the code has to talk to the OS or hardware: the hypervisor backends in `hv2-core`, process confinement in `hv2-sandbox`, the in-guest `hv2-guest-agent`, and `hv2-sandboxd`'s 9P and volume code (`ninep.rs`, `volumes.rs`), which makes libc filesystem calls while serving requests.
+The API, agent, jobs, runtime and CLI crates (`ih2-api`, `ih2-agent`, `ih2-jobs`, `ih2-runtime`, `ih-cli`) contain no `unsafe`. It lives where the code has to talk to the OS or hardware: the hypervisor backends in `ih2-core`, process confinement in `ih2-sandbox`, the in-guest `ih2-guest-agent`, and `ih2-sandboxd`'s 9P and volume code (`ninep.rs`, `volumes.rs`), which makes libc filesystem calls while serving requests.
 
 Every advisory in the dependency graph is triaged in [`deny.toml`](deny.toml), and `cargo deny check` passes on advisories, bans, licenses and sources. Eight advisory IDs are ignored, each with a written justification, all unmaintained-crate notices with no known vulnerability: `bincode` 1.x (used directly for snapshot serialisation), `paste`, `smartstring` (via the scripting engine), `ttf-parser` (via the desktop GUI's font layer), three `zvariant`/`zbus_names` notices (via the Linux GUI accessibility and file-dialog stack), and `unsafe-libyaml` (via the compose-file reader). The earlier ignores for the `rsa` Marvin advisory and the `quick-xml` advisories were removed once `rsa` left the lockfile and a fixed `quick-xml` resolved. There is no `wasmtime` dependency.
 
@@ -98,14 +98,14 @@ The REST API ships with 28 composable middleware layers out of the box: rate lim
 |     CPU     |     GPU     |   Network   |     Memory     |
 |  Emulation  |   Vulkan    |   TAP/TUN   |   Management   |
 +-------------+-------------+-------------+----------------+
-|                   HyperMachine Core                      |
-|       HV2 (KVM/WHPX/HVF) - HV1 (VMX/SVM bare-metal)      |
+|                   IronHypervisor Core                      |
+|       IH2 (KVM/WHPX/HVF) - IH1 (VMX/SVM bare-metal)      |
 +----------------------------------------------------------+
 ```
 
 ## Requirements
 
-- **Rust** 1.95+ (stable) builds the workspace; the bare-metal target builds (`hv1-core` for x86_64-unknown-none, `hv1-boot`) use a pinned nightly in CI
+- **Rust** 1.95+ (stable) builds the workspace; the bare-metal target builds (`ih1-core` for x86_64-unknown-none, `ih1-boot`) use a pinned nightly in CI
 - **Hypervisor backend** (Type-2 mode): KVM (Linux), WHPX (Windows), or HVF (macOS)
 - **protoc** (Protocol Buffers compiler) for building gRPC components
 
@@ -113,29 +113,29 @@ The REST API ships with 28 composable middleware layers out of the box: rate lim
 
 ```bash
 # Build
-git clone https://github.com/nervosys/HyperMachine && cd HyperMachine
+git clone https://github.com/nervosys/IronHypervisor && cd IronHypervisor
 cargo build --release --workspace
 
 # Create and boot a VM (Type-2 hosted mode)
-hm t2 create --name myvm --cpu 4 --memory 8 \
+ih t2 create --name myvm --cpu 4 --memory 8 \
     --kernel /boot/vmlinuz --initrd /boot/initrd.img \
     --cmdline "console=ttyS0 root=/dev/vda"
-hm t2 start myvm
+ih t2 start myvm
 
 # Or boot a raw image (boot sector, unikernel) at 0x7C00
-hm t2 create --name unikernel --cpu 1 --memory 1 --image ./kernel.bin
+ih t2 create --name unikernel --cpu 1 --memory 1 --image ./kernel.bin
 
 # Without --kernel or --image a VM is created with vCPUs and empty guest
 # memory: it can be started, but there is no guest code to execute.
-hm t2 create --name empty --cpu 2 --memory 4
+ih t2 create --name empty --cpu 2 --memory 4
 
 # Start the MCP HTTP server for AI agents on loopback (127.0.0.1:8080, plain HTTP)
-hm serve --rest-port 8080
+ih serve --rest-port 8080
 ```
 
 ## AI Agent Integration
 
-HyperMachine exposes a Model Context Protocol (MCP) server for AI agents:
+IronHypervisor exposes a Model Context Protocol (MCP) server for AI agents:
 
 ```bash
 # Discover available tools
@@ -177,10 +177,10 @@ curl -X DELETE http://localhost:8080/api/v1/agents/<session_id> -H "X-Tenant-Id:
 **Client libraries.** The repository contains `sdk/python` (a stdlib-only client for the machine API), `sdk/typescript`, and `sdk/node` (a process-sandbox wrapper), plus sample scripts in `examples/python` and `examples/typescript`. Nothing is published to PyPI or npm. The snippet below is illustrative of the intended shape, not the exact API of `sdk/python` (see its README):
 
 ```python
-from hypermachine import HyperMachine
+from ironhypervisor import IronHypervisor
 
-hm = HyperMachine("http://localhost:8080", api_key="your-key")
-vm = hm.create_vm("sandbox", cpu=4, memory="8G", gpu=True)
+ih = IronHypervisor("http://localhost:8080", api_key="your-key")
+vm = ih.create_vm("sandbox", cpu=4, memory="8G", gpu=True)
 vm.start()
 vm.exec("echo 'Hello from AI agent'")
 ```
@@ -191,24 +191,24 @@ These compile and run today (`cargo run -p <crate> --example <name>`):
 
 | Example | Crate | Shows |
 | ------- | ----- | ----- |
-| `agent_mcp_workflow` | `hv2-agent` | An agent driving a full VM lifecycle over the MCP tool surface (provision → boot → `guest.exec` → snapshot → resize → restore → teardown) with an audit log |
-| `llm_tool_schemas`   | `hv2-agent` | The MCP tool registry projected into OpenAI / Anthropic / Gemini tool-use formats |
-| `agent_vm_workflow`  | `hm-cli`    | Tool discovery + VM lifecycle through the typed `ToolExecutor` and agentic ontology |
-| `multi_agent_orchestration` | `hv2-agent` | Multiple role-scoped agents coordinating: exclusive VM claims, role enforcement, inter-agent messaging |
-| `agent_runtime` | `hv2-agent` | End-to-end agent runtime: 100 agents spawned from one warm baseline (O(1), ~100× memory density), kept isolated, calling tools, then reclaimed |
-| `gpu_fabric_reservation` | `hv2-runtime` | Publishing a GPU VM class and reserving capacity with SLA tiers via `CapacityManager` |
-| `agent_script` / `integrated` | `hv2-agent` | Rhai-scripted agent decision-making and agent↔device (serial/MMIO) interaction |
+| `agent_mcp_workflow` | `ih2-agent` | An agent driving a full VM lifecycle over the MCP tool surface (provision → boot → `guest.exec` → snapshot → resize → restore → teardown) with an audit log |
+| `llm_tool_schemas`   | `ih2-agent` | The MCP tool registry projected into OpenAI / Anthropic / Gemini tool-use formats |
+| `agent_vm_workflow`  | `ih-cli`    | Tool discovery + VM lifecycle through the typed `ToolExecutor` and agentic ontology |
+| `multi_agent_orchestration` | `ih2-agent` | Multiple role-scoped agents coordinating: exclusive VM claims, role enforcement, inter-agent messaging |
+| `agent_runtime` | `ih2-agent` | End-to-end agent runtime: 100 agents spawned from one warm baseline (O(1), ~100× memory density), kept isolated, calling tools, then reclaimed |
+| `gpu_fabric_reservation` | `ih2-runtime` | Publishing a GPU VM class and reserving capacity with SLA tiers via `CapacityManager` |
+| `agent_script` / `integrated` | `ih2-agent` | Rhai-scripted agent decision-making and agent↔device (serial/MMIO) interaction |
 
 ```bash
-cargo run -p hv2-agent --example agent_mcp_workflow
+cargo run -p ih2-agent --example agent_mcp_workflow
 ```
 
 ## GUI Automation
 
-HyperMachine includes a desktop GUI with **semantic automation API** for AI agents:
+IronHypervisor includes a desktop GUI with **semantic automation API** for AI agents:
 
 ```rust
-use hm_gui::{AutomationHandle, GuiCommand, DialogType, FormType};
+use ih_gui::{AutomationHandle, GuiCommand, DialogType, FormType};
 
 // Create automation handle
 let (handle, receiver) = AutomationHandle::new();
@@ -286,7 +286,7 @@ creates when `enforce_image_admission` is set; that flag is off by default
 because the registry enforces by default, so enabling it against an empty
 catalogue refuses every boot image until images are registered and approved.
 
-What is *not* enforced is worth stating plainly. `hv2-agent`’s `limits` module is
+What is *not* enforced is worth stating plainly. `ih2-agent`’s `limits` module is
 a toolkit that takes effect only where a caller consults it, and the MCP tool
 path does not — per-session rate limiting comes from `McpConfig::rate_limit`
 instead. `Sandbox` is a policy object, not OS-level containment: what keeps an
@@ -296,7 +296,7 @@ of a VM; it does not run anything inside the guest.
 
 ## Sandboxes, Machines and the Control Plane
 
-`hv2-sandboxd` runs agent sandboxes as microVMs on KVM. `hv2-control-plane` puts many nodes
+`ih2-sandboxd` runs agent sandboxes as microVMs on KVM. `ih2-control-plane` puts many nodes
 behind one API with a shared Redis store. The scorecard against a hosted agent-VM service,
 [docs/BOAT_PARITY.md](docs/BOAT_PARITY.md), links every claim to kept evidence or marks it
 NOT VERIFIED. The highlights:
@@ -304,7 +304,7 @@ NOT VERIFIED. The highlights:
 - **[Sandboxes](docs/SANDBOXES.md):** create, exec, files, pause and resume, checkpoints,
   forks, and named networks. Ports can be reached over HTTPS behind a
   [login](docs/PRIVATE_GUEST_URLS.md). Templates are built from images and Dockerfiles
-  ([RUN_IMAGES.md](docs/RUN_IMAGES.md), [TOOLS_IMAGE.md](docs/TOOLS_IMAGE.md)). The `hm
+  ([RUN_IMAGES.md](docs/RUN_IMAGES.md), [TOOLS_IMAGE.md](docs/TOOLS_IMAGE.md)). The `ih
   sandbox vm` CLI prints JSON on every successful command.
 - **[Machines](docs/MACHINES.md):** full distribution VMs booted from a stock disk image,
   with systemd, Docker and coding agents installed at first boot. A machine can have a
@@ -331,7 +331,7 @@ NOT VERIFIED notes.
 
 ### GPU Fabric API
 
-HyperMachine provides a GPU Fabric REST API for topology-aware GPU placement and fleet management:
+IronHypervisor provides a GPU Fabric REST API for topology-aware GPU placement and fleet management:
 
 ```bash
 # Query GPU topology
@@ -355,7 +355,7 @@ curl -X POST http://localhost:8080/api/v1/gpu-fabric/capacity/reserve \
 
 ```bash
 # Kubernetes
-helm install hypermachine ./deploy/helm/hypermachine \
+helm install ironhypervisor ./deploy/helm/ironhypervisor \
   --set environment=production \
   --set replicaCount=3
 
@@ -366,8 +366,8 @@ cd deploy/terraform && terraform apply -var="environment=production"
 ## Performance
 
 Crypto throughput from `crypto_bench` on an AMD Ryzen 9 9900X (64 KiB blocks).
-These figures were measured when `hv2-core` ran AES-GCM and SHA on `ring`
-(AES-NI hardware acceleration). `hv2-core` has since moved to IronCrypto's
+These figures were measured when `ih2-core` ran AES-GCM and SHA on `ring`
+(AES-NI hardware acceleration). `ih2-core` has since moved to IronCrypto's
 `ic-*` crates and the table has not been re-measured, so treat it as the
 old backend's numbers, not IronCrypto's:
 
@@ -380,7 +380,7 @@ old backend's numbers, not IronCrypto's:
 | HMAC-SHA256         | ~2.3 GiB/s  |
 
 ```bash
-cargo bench -p hv2-core --bench crypto_bench
+cargo bench -p ih2-core --bench crypto_bench
 ```
 
 > Numbers are hardware- and backend-dependent, and these predate the move to
@@ -391,34 +391,34 @@ cargo bench -p hv2-core --bench crypto_bench
 ## Project Structure
 
 ```bash
-crates/                  # 24 workspace members; hv1-boot, hv1-multiboot, hv2-unikernel are excluded
-  hm-cli          # CLI + MCP HTTP server
-  hm-gui          # Desktop GUI with AI automation API
-  hm-tui          # Terminal dashboard for Type 2 VMs and sandbox VMs
-  hv1-arm         # ARM64 EL2 hypervisor backend
-  hv1-boot        # Type-1 bare-metal bootloader (nightly, excluded)
-  hv1-core        # Type-1 bare-metal hypervisor core
-  hv1-multiboot   # Boots hv1-core from a Multiboot loader (excluded)
-  hv2-core        # Core engine (CPU, memory, devices, crypto)
-  hv2-cpu         # CPU virtualization and instruction decoding
-  hv2-gpu         # GPU virtualization (Vulkan/WebGPU, passthrough)
-  hv2-net         # Networking (userspace gateway on smoltcp, TAP/TUN, virtio-net)
-  hv2-agent       # AI agent interface (MCP, Rhai scripting)
-  hv2-agent-proto # Framed message format between an agent unikernel and its host
-  hv2-api         # REST/gRPC API server + GPU Fabric endpoints
-  hv2-cli         # Standalone hypervisor CLI
-  hv2-cluster     # Multi-node sandbox cluster: shared store, scheduler, stateless control plane
-  hv2-context     # Context as an environment: addressable event log and confined runtime
-  hv2-guest-agent # Protocol and in-guest binary for running commands in a VM over vsock
-  hv2-infer       # A transformer forward pass over real weights, as a sandbox capability
-  hv2-jobs        # Durable job queue: sandboxed batch work on the host
-  hv2-runtime     # Fleet runtime, scheduler, GPU observability
-  hv2-sandbox     # OS-level process sandboxes with honest capability reporting
-  hv2-sandboxd    # Sandbox node daemon: E2B's API and envd for microVMs on one host
-  hv2-swarm       # Hierarchical command graph for agent swarms
-  hv2-tls         # Where HyperMachine chooses its TLS crypto provider
-  hv2-unikernel   # no_std Multiboot unikernel guest (excluded)
-  hypermachine    # Frontdoor crate re-exporting the hv2 Type-2 stack
+crates/                  # 24 workspace members; ih1-boot, ih1-multiboot, ih2-unikernel are excluded
+  ih-cli          # CLI + MCP HTTP server
+  ih-gui          # Desktop GUI with AI automation API
+  ih-tui          # Terminal dashboard for Type 2 VMs and sandbox VMs
+  ih1-arm         # ARM64 EL2 hypervisor backend
+  ih1-boot        # Type-1 bare-metal bootloader (nightly, excluded)
+  ih1-core        # Type-1 bare-metal hypervisor core
+  ih1-multiboot   # Boots ih1-core from a Multiboot loader (excluded)
+  ih2-core        # Core engine (CPU, memory, devices, crypto)
+  ih2-cpu         # CPU virtualization and instruction decoding
+  ih2-gpu         # GPU virtualization (Vulkan/WebGPU, passthrough)
+  ih2-net         # Networking (userspace gateway on smoltcp, TAP/TUN, virtio-net)
+  ih2-agent       # AI agent interface (MCP, Rhai scripting)
+  ih2-agent-proto # Framed message format between an agent unikernel and its host
+  ih2-api         # REST/gRPC API server + GPU Fabric endpoints
+  ih2-cli         # Standalone hypervisor CLI
+  ih2-cluster     # Multi-node sandbox cluster: shared store, scheduler, stateless control plane
+  ih2-context     # Context as an environment: addressable event log and confined runtime
+  ih2-guest-agent # Protocol and in-guest binary for running commands in a VM over vsock
+  ih2-infer       # A transformer forward pass over real weights, as a sandbox capability
+  ih2-jobs        # Durable job queue: sandboxed batch work on the host
+  ih2-runtime     # Fleet runtime, scheduler, GPU observability
+  ih2-sandbox     # OS-level process sandboxes with honest capability reporting
+  ih2-sandboxd    # Sandbox node daemon: E2B's API and envd for microVMs on one host
+  ih2-swarm       # Hierarchical command graph for agent swarms
+  ih2-tls         # Where IronHypervisor chooses its TLS crypto provider
+  ih2-unikernel   # no_std Multiboot unikernel guest (excluded)
+  ironhypervisor    # Frontdoor crate re-exporting the ih2 Type-2 stack
 deploy/
   k8s/        # Kubernetes manifests
   helm/       # Helm charts
@@ -446,7 +446,7 @@ deploy/
 | `KVM not available`             | Enable VT-x/AMD-V in BIOS; `modprobe kvm_intel` or `kvm_amd`                          |
 | `WHPX not found` (Windows)      | Enable "Windows Hypervisor Platform" in Windows Features                              |
 | `protoc not found`              | Install protobuf compiler: `apt install protobuf-compiler` or `brew install protobuf` |
-| Building `hv1-boot` fails on stable | `hv1-boot` needs nightly and `-Zbuild-std`; it is excluded from the workspace, so `cargo check --workspace` does not touch it. See CI's `hv1-check`/`hv1-clippy` jobs for the pinned-nightly invocation |
+| Building `ih1-boot` fails on stable | `ih1-boot` needs nightly and `-Zbuild-std`; it is excluded from the workspace, so `cargo check --workspace` does not touch it. See CI's `ih1-check`/`ih1-clippy` jobs for the pinned-nightly invocation |
 | Permission denied on `/dev/kvm` | Add user to kvm group: `sudo usermod -aG kvm $USER`                                   |
 
 ## Contributing

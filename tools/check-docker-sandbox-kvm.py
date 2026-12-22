@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Docker's engine running inside a sandbox, on real KVM.
 
-Runs an owned hv2-sandboxd whose `base` template is the initramfs that
+Runs an owned ih2-sandboxd whose `base` template is the initramfs that
 tools/guest-image/build-tools-image.sh --docker makes (Ubuntu 24.04, systemd,
 Docker's static binaries) on a kernel built with build-kernel.sh --docker, and
 checks through its API:
@@ -94,7 +94,7 @@ def main():
               "initrd_bytes": args.initrd.stat().st_size, "memory_mb": args.memory_mb,
               "host_cpus": os.cpu_count(), "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     proxy = port()
     base = f"http://127.0.0.1:{api}"

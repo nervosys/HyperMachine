@@ -1,9 +1,9 @@
-"""A wasm machine's network is decided by HyperMachine's sandbox gateway.
+"""A wasm machine's network is decided by IronHypervisor's sandbox gateway.
 
 Usage:
     python3 tools/check-wasm-gateway.py STREAM_GATEWAY IU KERNEL
 
-STREAM_GATEWAY is hv2-net's example (cargo build -p hv2-net --example
+STREAM_GATEWAY is ih2-net's example (cargo build -p ih2-net --example
 stream_gateway), IU is IronUnkernel's iu, KERNEL an unkernel .wasm. Linux
 x86-64 only (iu's stack switching); needs no KVM, no root and no Internet.
 
@@ -31,7 +31,7 @@ import threading
 import time
 
 GATEWAY, IU, KERNEL = sys.argv[1], sys.argv[2], sys.argv[3]
-DIR = tempfile.mkdtemp(prefix="hm-wasm-gw-")
+DIR = tempfile.mkdtemp(prefix="ih-wasm-gw-")
 SOCK = f"{DIR}/net.sock"
 PAGE = b"served-by-the-host-through-the-gateway\n"
 failures = []

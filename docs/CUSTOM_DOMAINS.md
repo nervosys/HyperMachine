@@ -14,12 +14,12 @@ before accepting a new binding or changing its port.
 Start the control plane with its existing TLS options:
 
 ```sh
-hv2-control-plane --store redis://127.0.0.1:6379 --namespace production \
-  --port 5980 --proxy-port 443 --tls-cert /etc/hypermachine/cert.pem \
-  --tls-key /etc/hypermachine/key.pem
+ih2-control-plane --store redis://127.0.0.1:6379 --namespace production \
+  --port 5980 --proxy-port 443 --tls-cert /etc/ironhypervisor/cert.pem \
+  --tls-key /etc/ironhypervisor/key.pem
 ```
 
-Set `HV2_API_KEY` and `HV2_CLUSTER_TOKEN` in the environment and configure nodes
+Set `IH2_API_KEY` and `IH2_CLUSTER_TOKEN` in the environment and configure nodes
 with the same cluster store, namespace and token. Management API TLS can be
 provided by the existing API ingress; the TLS options above secure the workload
 proxy. All control planes and nodes need the current domain-aware store code
@@ -28,14 +28,14 @@ so sandbox deletion releases its bindings.
 Start an HTTP service inside the sandbox on the chosen port, then bind it:
 
 ```sh
-export HV2_SANDBOX_URL=https://sandbox-api.example.com
-hm sandbox vm domain bind SANDBOX_ID app.example.com --port 8080
-hm sandbox vm domain list SANDBOX_ID
+export IH2_SANDBOX_URL=https://sandbox-api.example.com
+ih sandbox vm domain bind SANDBOX_ID app.example.com --port 8080
+ih sandbox vm domain list SANDBOX_ID
 curl https://app.example.com/
-hm sandbox vm domain unbind SANDBOX_ID app.example.com
+ih sandbox vm domain unbind SANDBOX_ID app.example.com
 ```
 
-The CLI reads `HV2_API_KEY` and prints JSON. `domain bind` also updates the port
+The CLI reads `IH2_API_KEY` and prints JSON. `domain bind` also updates the port
 when the same sandbox already owns that name, without restarting the proxy.
 The port is the guest service's port, independent of the public HTTPS port.
 
@@ -65,7 +65,7 @@ Existing in-flight requests may finish after unbinding.
 
 ## Require DNS ownership proof
 
-Start every control-plane replica with `--domain-verification-file /etc/hypermachine/dns-policy.json`
+Start every control-plane replica with `--domain-verification-file /etc/ironhypervisor/dns-policy.json`
 to require a sandbox-specific DNS TXT record before binding or updating a domain.
 The policy file contains:
 
@@ -91,14 +91,14 @@ challenge owner and contain its literal value in one quoted TXT string.
 CNAME indirection and split TXT strings are not accepted.
 
 ```sh
-hm sandbox vm domain challenge SANDBOX_ID app.example.com
+ih sandbox vm domain challenge SANDBOX_ID app.example.com
 ```
 
 Publish the returned `record_value` as a TXT record at `record_name`, normally
-`_hypermachine-domain.app.example.com`. Then bind with the returned Unix expiry:
+`_ironhypervisor-domain.app.example.com`. Then bind with the returned Unix expiry:
 
 ```sh
-hm sandbox vm domain bind SANDBOX_ID app.example.com --port 8080 \
+ih sandbox vm domain bind SANDBOX_ID app.example.com --port 8080 \
   --challenge-expires-at EXPIRES_AT
 ```
 
@@ -132,21 +132,21 @@ This feature verifies a domain claim, not its address records or certificate.
 ## Reload certificate bundles
 
 The control-plane workload proxy accepts an operator-managed certificate bundle
-with `--tls-bundle-file /etc/hypermachine/tls-bundle.json`. Use this instead of
+with `--tls-bundle-file /etc/ironhypervisor/tls-bundle.json`. Use this instead of
 `--tls-cert`/`--tls-key`. API listener TLS remains separately configured with
 `--api-tls-cert`/`--api-tls-key`.
 
 ```json
 {
   "default": {
-    "cert_path": "/etc/hypermachine/certs/wildcard/fullchain.pem",
-    "key_path": "/etc/hypermachine/certs/wildcard/privkey.pem"
+    "cert_path": "/etc/ironhypervisor/certs/wildcard/fullchain.pem",
+    "key_path": "/etc/ironhypervisor/certs/wildcard/privkey.pem"
   },
   "certificates": [
     {
       "names": ["app.example.com"],
-      "cert_path": "/etc/hypermachine/certs/app/fullchain.pem",
-      "key_path": "/etc/hypermachine/certs/app/privkey.pem"
+      "cert_path": "/etc/ironhypervisor/certs/app/fullchain.pem",
+      "key_path": "/etc/ironhypervisor/certs/app/privkey.pem"
     }
   ]
 }
@@ -209,17 +209,17 @@ An operator-owned executable wrapper can serve as the per-lineage deploy hook:
 ```sh
 #!/bin/sh
 set -eu
-exec /usr/bin/python3 /opt/hypermachine/tools/deploy-tls-certificate.py \
-  --manifest /etc/hypermachine/tls-bundle.json \
+exec /usr/bin/python3 /opt/ironhypervisor/tools/deploy-tls-certificate.py \
+  --manifest /etc/ironhypervisor/tls-bundle.json \
   --lineage /etc/letsencrypt/live/app \
-  --generations /etc/hypermachine/certificate-generations \
-  --control-plane /opt/hypermachine/bin/hv2-control-plane \
-  --pid "$(/usr/bin/systemctl show --property MainPID --value hypermachine-control-plane.service)" \
+  --generations /etc/ironhypervisor/certificate-generations \
+  --control-plane /opt/ironhypervisor/bin/ih2-control-plane \
+  --pid "$(/usr/bin/systemctl show --property MainPID --value ironhypervisor-control-plane.service)" \
   --domain app.example.com --port 443 --from-certbot
 ```
 
 Pass this wrapper to `certbot renew --cert-name app --deploy-hook
-/etc/hypermachine/deploy-app`. Certbot invokes a deploy hook after successful
+/etc/ironhypervisor/deploy-app`. Certbot invokes a deploy hook after successful
 issuance/renewal and supplies `RENEWED_LINEAGE` and `RENEWED_DOMAINS`; the hook
 checks them against its explicit configuration. The [built-in renewal worker](TLS_RENEWAL_WORKER.md)
 can instead schedule checks and reconcile deployment itself. Alternatively,
@@ -227,7 +227,7 @@ schedule the wrapper command with your existing scheduler.
 [Certbot's documentation](https://eff-certbot.readthedocs.io/en/stable/using.html)
 also explains dry runs and `--run-deploy-hooks`, which deploys the active
 certificate rather than the temporary test certificate. Check hook failure logs:
-a Certbot exit status alone does not prove successful HyperMachine activation.
+a Certbot exit status alone does not prove successful IronHypervisor activation.
 
 The hook locks the manifest, validates certificate/key matching and hostname
 coverage, copies a complete private generation, atomically publishes the updated
@@ -265,8 +265,8 @@ For local functional verification with an actual KVM guest:
 
 ```sh
 python3 tools/verify-custom-domains.py \
-  --control-plane target/release/hv2-control-plane \
-  --daemon target/release/hv2-sandboxd --kernel /path/to/bzImage \
+  --control-plane target/release/ih2-control-plane \
+  --daemon target/release/ih2-sandboxd --kernel /path/to/bzImage \
   --initrd /path/to/guest.cpio.gz --output custom-domains.json
 ```
 

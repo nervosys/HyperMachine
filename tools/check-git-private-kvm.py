@@ -4,7 +4,7 @@
 Serves one Git repository over plain HTTP on loopback twice: under /private/,
 where every request must carry the Basic credential `bot:<token>`, and under
 /public/, which asks for nothing. The server records the Authorization header
-of every request it gets. Runs an owned hv2-sandboxd with both remotes allowed
+of every request it gets. Runs an owned ih2-sandboxd with both remotes allowed
 and `--git-credential http://127.0.0.1:PORT/private/=TOKEN_VARIABLE`, the token
 being in the daemon's own environment. Then checks:
 
@@ -49,7 +49,7 @@ def main():
               "git": subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-git-private-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-git-private-check-", dir="/var/tmp"))
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
     identity = ["-c", "user.name=check", "-c", "user.email=check@example.invalid"]
 
@@ -105,7 +105,7 @@ def main():
     def start(name, credentials):
         api = port()
         log = (args.output / f"{name}.log").open("wb")
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info",
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info",
                    CHECK_GIT_TOKEN=credentials or "")
         if not credentials:
             env.pop("CHECK_GIT_TOKEN")

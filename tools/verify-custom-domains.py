@@ -119,7 +119,7 @@ def main():
     def api(method, path, body=None, node=False):
         data = None if body is None else json.dumps(body).encode()
         headers = {"Content-Type": "application/json"}
-        headers["x-hv2-cluster-token" if node else "x-api-key"] = token if node else key
+        headers["x-ih2-cluster-token" if node else "x-api-key"] = token if node else key
         request = urllib.request.Request((node_base if node else base) + path, data=data, method=method, headers=headers)
         try:
             response = opener.open(request, timeout=40)
@@ -148,12 +148,12 @@ def main():
             raise RuntimeError(f"guest command failed: {value}")
         return value["stdout"]
 
-    with tempfile.TemporaryDirectory(prefix="hm-custom-domains-", dir="/var/tmp") as scratch:
+    with tempfile.TemporaryDirectory(prefix="ih-custom-domains-", dir="/var/tmp") as scratch:
         scratch = Path(scratch)
         namespace = "domains-" + secrets.token_hex(8)
         store = f"redis://127.0.0.1:{redis_port}"
-        env = dict(os.environ, HV2_API_KEY=key, HV2_CLUSTER_TOKEN=token,
-                   HV2_KERNEL=str(paths["kernel"]), HV2_INITRD=str(paths["initrd"]), RUST_LOG="warn")
+        env = dict(os.environ, IH2_API_KEY=key, IH2_CLUSTER_TOKEN=token,
+                   IH2_KERNEL=str(paths["kernel"]), IH2_INITRD=str(paths["initrd"]), RUST_LOG="warn")
         env = {name:value for name,value in env.items() if name.upper() not in {"HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY"}}
 
         def launch(name, command):
@@ -216,7 +216,7 @@ def main():
                 dns_csr,dns_ext=scratch/"dns.csr",scratch/"dns.ext"
                 dns_ext.write_text("subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n")
                 for command in [
-                    ["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=hm-fixture-ca",
+                    ["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=ih-fixture-ca",
                      "-addext","basicConstraints=critical,CA:TRUE","-keyout",str(dns_ca_key),"-out",str(dns_ca)],
                     ["openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=localhost","-keyout",str(dns_key),"-out",str(dns_csr)],
                     ["openssl","x509","-req","-in",str(dns_csr),"-CA",str(dns_ca),"-CAkey",str(dns_ca_key),
@@ -392,7 +392,7 @@ def main():
                                     "--force-renewal"]
                                 if args.initial_issuance_webroot:
                                     worker_command += ["--discovery-config", str(discovery_config)]
-                                result = subprocess.run(worker_command, env=dict(env, HV2_DOMAIN_DISCOVERY_API_KEY=key),
+                                result = subprocess.run(worker_command, env=dict(env, IH2_DOMAIN_DISCOVERY_API_KEY=key),
                                                         capture_output=True, timeout=120, check=True)
                                 job = json.loads(result.stdout)["jobs"][0]
                                 if not job.get("success") or not job.get("activation_verified"):
@@ -411,7 +411,7 @@ def main():
                                         "def cycle(*args,**kwargs):\n kwargs['activate_fn']=unavailable\n return original(*args,**kwargs)\n"
                                         "module.run_cycle=cycle\nraise SystemExit(module.main())\n")
                                     fault_command = list(worker_command); fault_command[1] = str(fault)
-                                    worker_env = dict(env, HV2_DOMAIN_DISCOVERY_API_KEY=key)
+                                    worker_env = dict(env, IH2_DOMAIN_DISCOVERY_API_KEY=key)
                                     failed = subprocess.run(fault_command, env=worker_env, capture_output=True, timeout=120)
                                     state_file = worker_state / "state.json"
                                     pending_bytes = state_file.read_bytes()

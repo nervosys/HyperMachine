@@ -1,6 +1,6 @@
 # Kubernetes Deployment
 
-Deploy HyperMachine on Kubernetes using Helm.
+Deploy IronHypervisor on Kubernetes using Helm.
 
 ## Prerequisites
 
@@ -12,12 +12,12 @@ Deploy HyperMachine on Kubernetes using Helm.
 
 ```bash
 # Add Helm repository
-helm repo add hypermachine https://charts.hypermachine.io
+helm repo add ironhypervisor https://charts.ironhypervisor.io
 helm repo update
 
 # Install
-helm install hypermachine hypermachine/hypermachine \
-  --namespace hypermachine \
+helm install ironhypervisor ironhypervisor/ironhypervisor \
+  --namespace ironhypervisor \
   --create-namespace \
   --set apiKey="your-secret-key"
 ```
@@ -29,7 +29,7 @@ helm install hypermachine hypermachine/hypermachine \
 replicaCount: 3
 
 image:
-  repository: ghcr.io/nervosys/hypermachine
+  repository: ghcr.io/nervosys/ironhypervisor
   tag: latest
 
 resources:
@@ -60,19 +60,19 @@ securityContext:
 ## Production Setup
 
 ```bash
-helm install hypermachine hypermachine/hypermachine \
-  --namespace hypermachine \
+helm install ironhypervisor ironhypervisor/ironhypervisor \
+  --namespace ironhypervisor \
   --create-namespace \
   --values production-values.yaml \
-  --set apiKey="$(kubectl get secret hm-secrets -o jsonpath='{.data.api-key}' | base64 -d)"
+  --set apiKey="$(kubectl get secret ih-secrets -o jsonpath='{.data.api-key}' | base64 -d)"
 ```
 
 ## Scaling
 
 ```bash
 # Scale replicas
-kubectl scale deployment hypermachine --replicas=5
+kubectl scale deployment ironhypervisor --replicas=5
 
 # Horizontal Pod Autoscaler
-kubectl autoscale deployment hypermachine --min=3 --max=10 --cpu-percent=70
+kubectl autoscale deployment ironhypervisor --min=3 --max=10 --cpu-percent=70
 ```

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Persistent machines on real KVM: they boot from their own disk and keep it.
 
-Runs an owned hv2-sandboxd with a --machine-dir, then checks, through its API:
+Runs an owned ih2-sandboxd with a --machine-dir, then checks, through its API:
 
 1. A machine created from the base template boots with its root filesystem
    on /dev/vda (ext4), not an initramfs, and runs commands.
@@ -40,9 +40,9 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machines-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machines-check-", dir="/var/tmp"))
     machines = work / "machines"
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     state = {"daemon": None, "base": None}
 
     def case(name, action):

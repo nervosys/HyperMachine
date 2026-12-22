@@ -12,7 +12,7 @@ The Type-2 (hosted) hypervisor runs on top of an existing operating system, leve
 │  │  (Linux)  │  │ (Windows) │  │  (Guest)  │           │
 │  └───────────┘  └───────────┘  └───────────┘           │
 ├─────────────────────────────────────────────────────────┤
-│              HyperMachine Type-2 (hv2-core)             │
+│              IronHypervisor Type-2 (ih2-core)             │
 ├─────────────────────────────────────────────────────────┤
 │                   Host Hypervisor API                    │
 │            KVM (Linux) / WHPX (Windows) / HVF (macOS)   │

@@ -11,7 +11,7 @@ curl -s "localhost:3980/sandboxes/$SBX/commands/3?stdout=0&stderr=0"
 #    "stdoutBytes":204800,"stderrBytes":0,
 #    "stdout":{"offset":139264,"text":"…","next":204800,"dropped":139264},…}
 
-hm sandbox vm history $SBX [N]
+ih sandbox vm history $SBX [N]
 ```
 
 - **What is kept:** each command run through `POST /sandboxes/{id}/exec`

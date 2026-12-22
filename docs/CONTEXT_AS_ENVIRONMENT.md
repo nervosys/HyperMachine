@@ -7,7 +7,7 @@ and — the expensive one — the decision about what matters has to be made at
 before anyone knows what the next question will be, and whatever it discards is
 gone.
 
-`hv2-context` implements the alternative from Scroll
+`ih2-context` implements the alternative from Scroll
 ([arXiv:2608.21690](https://arxiv.org/abs/2608.21690)): keep the history outside
 the context, as something the agent queries. Nothing is summarised away at write
 time. What the agent sees next is chosen at read time, by the agent, from a
@@ -49,7 +49,7 @@ Everything an agent does with its own history is one of these:
   around.
 - **materialize** — `expand(from, to)` returns exactly what was recorded,
   externalized payloads included.
-- **compute** — `exec(call)` runs a program under `hv2-sandbox`, or code in a
+- **compute** — `exec(call)` runs a program under `ih2-sandbox`, or code in a
   resident interpreter, and returns only what it printed.
 - **expose** — `observe` puts something in the view; `compact` takes it out
   again when the budget says so.
@@ -135,7 +135,7 @@ confinement or a namespace that survives, not both.**
 |---|---|---|
 | Process | one per call | one, alive across calls |
 | Survives a call | files in the workspace | files **and variables** |
-| Confined | every call, under `hv2-sandbox`, with a spec the caller may change per call | once, at spawn — a running process cannot be re-confined |
+| Confined | every call, under `ih2-sandbox`, with a spec the caller may change per call | once, at spawn — a running process cannot be re-confined |
 | Runs | any program | Python code, in the namespace it already holds |
 
 `ResidentRuntime` is the shape Scroll describes: a kernel stays up, so a result
@@ -149,7 +149,7 @@ exec  print(sum(1 for r in rows if r["status"] == "FAILED"))  -> 58
 The second call re-read nothing and neither call put a row in the context.
 
 **Protocol.** The framing this repository already uses between a host and
-something it drives (see `hv2-guest-agent`): a four-byte little-endian length,
+something it drives (see `ih2-guest-agent`): a four-byte little-endian length,
 then that many bytes of JSON, over the child's stdin and stdout. Both ends
 refuse a length past the 4 MiB frame cap *before* allocating for it, because
 the length is written by the other end. The kernel sends one `ready` frame
@@ -220,6 +220,6 @@ Two more, said plainly for the same reason:
 
 `context.exec` defaults to no network and no new privileges. A Windows job
 object can enforce neither, so the call is **refused** rather than quietly
-downgraded — the same rule the rest of `hv2-sandbox` follows. Pass
+downgraded — the same rule the rest of `ih2-sandbox` follows. Pass
 `best_effort: true` to run anyway, and read `unenforced` in the result for
 exactly what was given up.

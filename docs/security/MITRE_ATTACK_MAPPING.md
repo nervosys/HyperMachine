@@ -1,4 +1,4 @@
-# MITRE ATT&CK Mapping for HyperMachine
+# MITRE ATT&CK Mapping for IronHypervisor
 
 **Document Version:** 1.0.0  
 **ATT&CK Version:** v14.1  
@@ -9,7 +9,7 @@
 
 ## Overview
 
-This document maps HyperMachine's security controls to the MITRE ATT&CK framework, identifying attack techniques relevant to hypervisor environments and documenting mitigations.
+This document maps IronHypervisor's security controls to the MITRE ATT&CK framework, identifying attack techniques relevant to hypervisor environments and documenting mitigations.
 
 **ATT&CK Matrix Used:** Enterprise + ICS (Virtualization-specific)
 
@@ -28,7 +28,7 @@ This document maps HyperMachine's security controls to the MITRE ATT&CK framewor
 
 **Controls:**
 ```rust
-// API authentication middleware (hv2-api)
+// API authentication middleware (ih2-api)
 async fn authenticate(req: Request) -> Result<AuthenticatedRequest> {
     let token = req.header("Authorization")?;
     verify_ed25519_signature(token)?;
@@ -62,7 +62,7 @@ async fn authenticate(req: Request) -> Result<AuthenticatedRequest> {
 
 **Agent Sandbox Controls:**
 ```rust
-// Rhai engine limits (hv2-agent/src/script.rs)
+// Rhai engine limits (ih2-agent/src/script.rs)
 engine.set_max_expr_depths(50, 25);
 engine.set_max_operations(limits.max_operations);  // an infinite loop terminates here
 engine.set_max_string_size(limits.max_string_size);
@@ -99,8 +99,8 @@ engine.set_max_string_size(limits.max_string_size);
 
 | Sub-Technique              | Risk     | Mitigation                  | Status         |
 | -------------------------- | -------- | --------------------------- | -------------- |
-| T1547.006 - Kernel Modules | High     | Secure Boot, module signing | ✅ HV1 Enforced |
-| UEFI Firmware              | Critical | Secure Boot chain           | ✅ HV1 Required |
+| T1547.006 - Kernel Modules | High     | Secure Boot, module signing | ✅ IH1 Enforced |
+| UEFI Firmware              | Critical | Secure Boot chain           | ✅ IH1 Required |
 
 ---
 
@@ -113,8 +113,8 @@ engine.set_max_string_size(limits.max_string_size);
 | Attack Vector   | Risk     | Mitigation                      | Status         |
 | --------------- | -------- | ------------------------------- | -------------- |
 | VMX/SVM bugs    | Critical | Minimal TCB, hardware isolation | ✅ Architecture |
-| VMCS corruption | Critical | Integrity checks, NX            | ✅ HV1          |
-| EPT/NPT bypass  | Critical | Hardware-enforced paging        | ✅ HV1          |
+| VMCS corruption | Critical | Integrity checks, NX            | ✅ IH1          |
+| EPT/NPT bypass  | Critical | Hardware-enforced paging        | ✅ IH1          |
 
 ### T1611 - Escape to Host
 
@@ -127,9 +127,9 @@ engine.set_max_string_size(limits.max_string_size);
 | Side-channel attacks      | Medium | Spectre/Meltdown mitigations | N/A (hardware)    |
 | Hypercall vulnerabilities | High   | Minimal hypercall surface    | Audit logging     |
 
-**HyperMachine VM Escape Mitigations:**
+**IronHypervisor VM Escape Mitigations:**
 ```rust
-// HV1 isolation controls
+// IH1 isolation controls
 struct VmIsolation {
     // Hardware-enforced memory isolation
     ept_enabled: true,
@@ -165,8 +165,8 @@ struct VmIsolation {
 
 | Attack Vector     | Risk     | Mitigation                   | Status |
 | ----------------- | -------- | ---------------------------- | ------ |
-| Blue Pill attacks | Critical | Secure Boot, TPM attestation | ✅ HV1  |
-| VMCS manipulation | Critical | Integrity monitoring         | ✅ HV1  |
+| Blue Pill attacks | Critical | Secure Boot, TPM attestation | ✅ IH1  |
+| VMCS manipulation | Critical | Integrity monitoring         | ✅ IH1  |
 
 ---
 
@@ -285,7 +285,7 @@ struct SecretsConfig {
 
 ```json
 {
-  "name": "HyperMachine Coverage",
+  "name": "IronHypervisor Coverage",
   "versions": {
     "attack": "14.1",
     "navigator": "4.9.0"
@@ -325,6 +325,6 @@ struct SecretsConfig {
 ---
 
 **Document Control:**
-- Author: HyperMachine Security Team
+- Author: IronHypervisor Security Team
 - Reviewers: Security Architect, CTO
 - Next Review: 2026-05-02

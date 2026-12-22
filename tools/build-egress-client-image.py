@@ -46,7 +46,7 @@ def main():
     dependencies = sorted(set(re.findall(r'(?:=>\s+|^\s*)(/\S+)', linked.stdout, re.MULTILINE)))
     require(dependencies, 'dynamic client dependency inventory is empty')
     catalog = {}
-    with tempfile.TemporaryDirectory(prefix='hm-egress-client-') as directory:
+    with tempfile.TemporaryDirectory(prefix='ih-egress-client-') as directory:
         root = Path(directory)
         # Extraction is restricted to the exact previously accepted image hash.
         unpacked = gzip.decompress(args.base.read_bytes())

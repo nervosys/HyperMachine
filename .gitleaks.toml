@@ -70,31 +70,31 @@ regexes = ['''^your-(api|secret)-key$''']
 
 # --- Test fixtures ----------------------------------------------------------
 
-# crates/hv2-sandboxd/src/history/output.rs unit tests feed the output
+# crates/ih2-sandboxd/src/history/output.rs unit tests feed the output
 # redactor deliberately secret-shaped strings to prove it masks them: a
 # 'sk_live_abcdefghijklmnop1234' Stripe-style key, the JWT
 # 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0...' (payload {"sub":"1234"}) and a
 # four-line PEM block whose body is 'MIIE' / 'abcd'. None is a real credential.
 [[allowlists]]
-description = "redaction-test fixtures in hv2-sandboxd history/output.rs"
+description = "redaction-test fixtures in ih2-sandboxd history/output.rs"
 condition = "AND"
 targetRules = ["stripe-access-token", "jwt", "private-key"]
-paths = ['''^crates/hv2-sandboxd/src/history/output\.rs$''']
+paths = ['''^crates/(hv2|ih2)-sandboxd/src/history/output\.rs$''']
 regexes = [
   '''^sk_live_abcdefghijklmnop1234$''',
   '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0In0\.''',
   '''BEGIN RSA PRIVATE KEY-----\\nMIIE\\nabcd\\n-----END RSA PRIVATE KEY''',
 ]
 
-# crates/hv2-cluster/src/sso.rs verifies the JWS examples published in
+# crates/ih2-cluster/src/sso.rs verifies the JWS examples published in
 # RFC 7515 appendix A.2 (RS256) and A.3 (ES256). Both carry the RFC's public
 # payload {"iss":"joe","exp":1300819380,...} and are signed with the RFC's
 # published example keys, which are in the RFC for everyone to read.
 [[allowlists]]
-description = "RFC 7515 A.2/A.3 example JWS test vectors in hv2-cluster sso.rs"
+description = "RFC 7515 A.2/A.3 example JWS test vectors in ih2-cluster sso.rs"
 condition = "AND"
 targetRules = ["jwt"]
-paths = ['''^crates/hv2-cluster/src/sso\.rs$''']
+paths = ['''^crates/(hv2|ih2)-cluster/src/sso\.rs$''']
 regexes = ['''^eyJhbGciOi(JSUzI1NiJ9|JFUzI1NiJ9)\.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAs''']
 
 # Webhook-signature test secret '0123456789abcdef' (an obvious counting
@@ -104,8 +104,8 @@ description = "dummy webhook secret '0123456789abcdef' in tests"
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = [
-  '''^crates/hv2-cluster/src/events\.rs$''',
-  '''^crates/hv2-cluster/tests/control_plane\.rs$''',
+  '''^crates/(hv2|ih2)-cluster/src/events\.rs$''',
+  '''^crates/(hv2|ih2)-cluster/tests/control_plane\.rs$''',
   '''^tools/check-teams-kvm\.py$''',
 ]
 regexes = ['''^0123456789abcdef$''']
@@ -127,7 +127,7 @@ description = "throwaway credentials for in-VM test servers in KVM check scripts
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = [
-  '''^tools/check-hm-registry-auth-kvm\.py$''',
+  '''^tools/check-(hm|ih)-registry-auth-kvm\.py$''',
   '''^tools/check-git-private-kvm\.py$''',
   '''^tools/check-machine-prompts-kvm\.py$''',
 ]
@@ -137,11 +137,11 @@ regexes = [
   '''^sk-stand-in-0123456789abcdef$''',
 ]
 
-# crates/hv2-sandboxd/src/main.rs usage text "--team-git-credential takes
+# crates/ih2-sandboxd/src/main.rs usage text "--team-git-credential takes
 # TEAM=PREFIX=ENVIRONMENT_VARIABLE": a format description, not a value.
 [[allowlists]]
-description = "CLI usage string in hv2-sandboxd main.rs"
+description = "CLI usage string in ih2-sandboxd main.rs"
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^crates/hv2-sandboxd/src/main\.rs$''']
+paths = ['''^crates/(hv2|ih2)-sandboxd/src/main\.rs$''']
 regexes = ['''^PREFIX=ENVIRONMENT_VARIABLE$''']

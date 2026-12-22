@@ -2,7 +2,7 @@
 # End-to-end check of E2B's envVars on real KVM guests, created through the
 # E2B API.
 #
-#   HV2_KERNEL=bzImage HV2_INITRD=guest.cpio.gz tools/e2e-sandbox-env.sh path/to/hv2-sandboxd
+#   IH2_KERNEL=bzImage IH2_INITRD=guest.cpio.gz tools/e2e-sandbox-env.sh path/to/ih2-sandboxd
 #
 # The initramfs needs a guest agent from this tree or later (one that reads
 # the template defaults at every command). Needs /dev/kvm, curl and jq.
@@ -15,9 +15,9 @@
 #
 # Uses ports 13990/13991, not the daemon's defaults, so it can run beside one.
 set -u
-bin=${1:?usage: $0 path/to/hv2-sandboxd}
-: "${HV2_KERNEL:?set HV2_KERNEL}" "${HV2_INITRD:?set HV2_INITRD}"
-export HV2_KERNEL HV2_INITRD
+bin=${1:?usage: $0 path/to/ih2-sandboxd}
+: "${IH2_KERNEL:?set IH2_KERNEL}" "${IH2_INITRD:?set IH2_INITRD}"
+export IH2_KERNEL IH2_INITRD
 
 api=http://127.0.0.1:13990
 work=$(mktemp -d)

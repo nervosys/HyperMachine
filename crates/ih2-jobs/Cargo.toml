@@ -1,0 +1,41 @@
+[package]
+name = "ih2-jobs"
+description = "A durable job queue for IronHypervisor: sandboxed batch work on the host, no VM needed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chrono = { workspace = true }
+chrono-tz = "0.10.4"
+ih2-sandbox = { path = "../ih2-sandbox", version = "1.2.0" }
+ih2-shield = { path = "../ih2-shield", version = "1.2.0", features = ["sandbox"] }
+ih2-shield-bpf = { path = "../ih2-shield-bpf", version = "1.2.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+subtle = { version = "2.6", default-features = false }
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-stream = { version = "0.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[features]
+default = ["http"]
+# The REST mirror of the CLI, under /api/v1/jobs.
+http = ["dep:axum", "dep:tokio", "dep:tokio-stream", "ih2-shield/node"]
+
+[dev-dependencies]
+tempfile = "3.10"
+libc = "0.2"
+tokio = { workspace = true }
+tower = { workspace = true }
+
+[lints]
+workspace = true

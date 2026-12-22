@@ -29,8 +29,8 @@ from pathlib import Path
 
 NAME = "agents-01"
 USER = "ubuntu"
-READY = "/var/lib/hv2/agents-ready"
-LOG = "/var/log/hv2-agents.log"
+READY = "/var/lib/ih2/agents-ready"
+LOG = "/var/log/ih2-agents.log"
 
 
 def port():
@@ -61,7 +61,7 @@ def main():
                                for k in ["daemon", "firmware", "image", "guest-agent"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-agents-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-agents-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(images / "distro.raw")], check=True)

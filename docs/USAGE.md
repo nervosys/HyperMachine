@@ -4,7 +4,7 @@ How long a caller's sandboxes ran, and with how much, in a window of time.
 
 ```sh
 curl -sS "$NODE/usage?from=2026-10-01T00:00:00Z&by=template" -H "x-api-key: $KEY"
-hm sandbox vm usage --from 2026-10-01T00:00:00Z --by template
+ih sandbox vm usage --from 2026-10-01T00:00:00Z --by template
 ```
 
 ```json

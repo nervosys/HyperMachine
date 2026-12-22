@@ -13,7 +13,7 @@ function Log($msg) {
 }
 
 # Dependency-ordered remaining NEW crates (1 per 10 min rate limit).
-$order = @("hv2-gpu","hv2-net","hv2-agent","hv2-runtime","hv2-api","hv2-cli","hm-cli","hv1-arm","hm-gui","hypermachine")
+$order = @("ih2-gpu","ih2-net","ih2-agent","ih2-runtime","ih2-api","ih2-cli","ih-cli","ih1-arm","ih-gui","ironhypervisor")
 
 Set-Content -Path $log -Value ("=== publish run started " + (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + " UTC ===")
 

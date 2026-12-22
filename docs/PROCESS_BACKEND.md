@@ -1,20 +1,20 @@
 # The process backend: sandboxes with no VM, no KVM and no root
 
-`hv2-sandboxd --backend process` serves the same E2B and Daytona APIs as the
+`ih2-sandboxd --backend process` serves the same E2B and Daytona APIs as the
 default microVM backend. Each sandbox is a set of Linux namespaces with
-`hv2-guest-agentd` as PID 1, not a VM. It is for hosts that give a user neither
+`ih2-guest-agentd` as PID 1, not a VM. It is for hosts that give a user neither
 `/dev/kvm` nor root, such as HPC compute nodes and many CI runners. It is a
 weaker boundary than a microVM; see [The boundary](#the-boundary) before
 offering it to anyone you do not trust with the host kernel.
 
 ```text
-hv2-sandboxd --backend process \
-    --guest-agent /path/to/hv2-guest-agentd \
+ih2-sandboxd --backend process \
+    --guest-agent /path/to/ih2-guest-agentd \
     --rootfs /srv/rootfs/ubuntu            # or --template NAME=DIR, repeatable
     [--process-dir DIR]                    # images, sandboxes, sockets
     [--process-bind HOST:INSIDE ...]       # extra read-only binds
     [--process-disk-mb N]                  # each sandbox's disk
-    [--process-disk-fuse auto|off]         # hold it with hv2-quotafs (auto)
+    [--process-disk-fuse auto|off]         # hold it with ih2-quotafs (auto)
     [--process-scope auto|off]             # find a delegated cgroup (auto)
 ```
 
@@ -98,7 +98,7 @@ What stands in the way:
   a browser's sandbox, a container runtime) fail as in a default Docker
   container. The daemon refuses to start on a host that cannot install the
   filter (Linux 5.5 or later). The list is `DENIED_SYSCALLS` in
-  `crates/hv2-agent/src/process_guest.rs`;
+  `crates/ih2-agent/src/process_guest.rs`;
 - a cgroup v2 memory limit (`memory.max`, swap 0) and CPU limit (`cpu.max`,
   the sandbox's `cpuCount` cores), each only where this user has a delegated
   cgroup with that controller. See [Cgroups](#cgroups): the daemon finds one
@@ -182,7 +182,7 @@ its log which way the cap is held.
 **Otherwise, a file system served by the daemon holds it.** An unprivileged
 daemon cannot loop-mount an image, and project quotas need root too, but a
 user namespace may mount FUSE. Each sandbox's process mounts
-`hv2-quotafs` (`crates/hv2-quotafs`) in its own mount namespace, before the
+`ih2-quotafs` (`crates/ih2-quotafs`) in its own mount namespace, before the
 overlay, and hands the `/dev/fuse` descriptor back to the daemon, whose
 threads serve it; overlayfs's `changes` and `work` are on it. Its files live
 in `sandboxes/<id>/quota/`, every one owned by the daemon, with what the
@@ -234,7 +234,7 @@ for, so by default (`--process-scope auto`) a daemon that finds none
 re-executes itself in a transient scope with `Delegate=yes`:
 
 ```text
-systemd-run [--user] --scope -p Delegate=yes -- hv2-sandboxd ...
+systemd-run [--user] --scope -p Delegate=yes -- ih2-sandboxd ...
 ```
 
 `--scope` keeps the daemon's pid, arguments, environment and descriptors,
@@ -272,31 +272,31 @@ to a tick before it is stopped.
 
 ## Checks
 
-- `crates/hv2-sandboxd/tests/process_backend.rs` drives a real daemon through
+- `crates/ih2-sandboxd/tests/process_backend.rs` drives a real daemon through
   the E2B, envd and Daytona APIs (create, exec, files, pause and resume keeping
   files, Daytona sessions that persist, delete). It is run as root and as an
   unprivileged user.
-- `crates/hv2-sandboxd/tests/process_backend.rs` has a sandbox's root give
+- `crates/ih2-sandboxd/tests/process_backend.rs` has a sandbox's root give
   uid 1000 a `0700` home that uid 1000 writes in, then deletes the sandbox
   and checks nothing is left. CI gives the runner a range and requires it;
   run as root without one, it checks uid 1000 is refused. The
-  `hv2-sandbox` test checks root's capabilities are exactly Docker's set,
+  `ih2-sandbox` test checks root's capabilities are exactly Docker's set,
   that the host sees the range's ids, that the daemon's uid cannot remove
   what they made, and that `remove_mapped_tree` can.
-- `crates/hv2-agent/tests/process_guest.rs` checks that `mount` and
+- `crates/ih2-agent/tests/process_guest.rs` checks that `mount` and
   `unshare` fail inside a sandbox and that every process there has the
   filter, and that the same calls succeed with the deny list cleared, so the
   refusal is the filter's and not the namespace's.
-- `crates/hv2-sandboxd/tests/process_backend.rs` also runs a daemon with
+- `crates/ih2-sandboxd/tests/process_backend.rs` also runs a daemon with
   `--process-disk-mb 8`, once as it is and once with
-  `--process-disk-fuse off`. Held by an image (root) or by `hv2-quotafs`
+  `--process-disk-fuse off`. Held by an image (root) or by `ih2-quotafs`
   (not): a 12 MiB write fails with `ENOSPC` short of 8 MiB, the sandbox
   keeps running, its files survive a pause, and its disk is gone on delete.
   Measured: one file stops at 8 MiB, three 4 MiB files get the sandbox
   paused, and after a resume and a delete it stays running. CI runs both as
-  root and not, and requires `hv2-quotafs` unprivileged. `disk_image.rs`
+  root and not, and requires `ih2-quotafs` unprivileged. `disk_image.rs`
   unit tests check the image refuses a write past its size (as root).
-- `crates/hv2-quotafs/tests/overlay.rs` mounts `hv2-quotafs` under
+- `crates/ih2-quotafs/tests/overlay.rs` mounts `ih2-quotafs` under
   overlayfs in a user namespace, as a sandbox does: files, links, renames,
   whiteouts and attributes behave as on a disk; the cap holds with `ENOSPC`
   and freed space is usable again; empty files count; other users own files
@@ -305,7 +305,7 @@ to a tick before it is stopped.
   `disk_cap.rs` unit tests cover the measurement: hard links once, links
   not followed, sparse files by what they hold, an unreadable directory
   failing it.
-- `crates/hv2-sandboxd/tests/process_backend.rs` gives a sandbox 256 MiB:
+- `crates/ih2-sandboxd/tests/process_backend.rs` gives a sandbox 256 MiB:
   a 64 MiB process is left alone, a 1 GiB one is killed, and the sandbox
   runs on. CI runs it without a delegated cgroup (the watch); as root it
   runs under `memory.max` (the kernel). `memory_watch.rs` unit tests cover
@@ -314,7 +314,7 @@ to a tick before it is stopped.
   sandbox and reads what they used from the shell's `times`: less than
   3.9 s, held by `cpu.max` as root and by the watch without a delegated
   cgroup, whose log must say it paused the sandbox.
-- `crates/hv2-sandboxd/tests/process_backend.rs` starts a daemon with no
+- `crates/ih2-sandboxd/tests/process_backend.rs` starts a daemon with no
   delegated cgroup: it moves into a scope and its sandbox's `memory.max` and
   `cpu.max` are numbers; with `--process-scope off` it stays put and
   `memory.max` is not one. CI runs it with a systemd user manager made by

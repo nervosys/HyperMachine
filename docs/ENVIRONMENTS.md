@@ -69,7 +69,7 @@ place in the guest before the create answers.
 
 - **The node clones, not the guest.** The guest needs no network and no
   `lit`. The node runs the `lit` binary its operator names with `--lit`, as a
-  program: HyperMachine links no Lit code.
+  program: IronHypervisor links no Lit code.
 - **Only from remotes the operator allows**, with `--lit-remote URL`
   (repeatable): the same scheme, host and port, and a path at or below it.
   Anything else is refused with 403, so an environment cannot make the node
@@ -87,7 +87,7 @@ operator gives the *node* a credential instead:
 
 ```
 export GIT_TOKEN='ci-bot:ghp_...'          # user:token
-hv2-sandboxd --git-remote https://git.example/team/ \
+ih2-sandboxd --git-remote https://git.example/team/ \
              --git-credential https://git.example/team/=GIT_TOKEN
 ```
 
@@ -114,7 +114,7 @@ The same credential can serve a sandbox's *own* `git` (a `git clone`, `fetch`
 or `push` an agent runs), with the credential still only on the host:
 
 ```
-hv2-sandboxd --network --git-credential https://git.example/team/=GIT_TOKEN \
+ih2-sandboxd --network --git-credential https://git.example/team/=GIT_TOKEN \
              --git-credential-in-sandbox
 ```
 
@@ -182,6 +182,6 @@ not returned by the API and not written to the node's log.
 - **Setup commands** run at creation; a [template](../README.md) runs its
   steps when it is built.
 - **Machines.** A machine's guest takes `userData` for cloud-init.
-- **The `hm` command line.** The routes are reached with any HTTP client.
+- **The `ih` command line.** The routes are reached with any HTTP client.
 
 [Checked on real KVM](benchmarks/2026-10-12/environments-kvm/README.md).

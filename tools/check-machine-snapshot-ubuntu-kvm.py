@@ -3,7 +3,7 @@
 
 `check-machine-snapshot-archive-kvm.py` uses a template machine whose disk is
 one bare ext4 filesystem. Ubuntu's cloud image is a GPT disk with several
-partitions, and it is booted by firmware. Runs an owned hv2-sandboxd with
+partitions, and it is booted by firmware. Runs an owned ih2-sandboxd with
 `--firmware` and `--image-dir`, creates a machine from the image with
 cloud-init user data that, on first boot, writes what the guest sees of
 `/dev/kvm` into a file, stops it, snapshots it, and checks through the
@@ -78,7 +78,7 @@ runcmd:
       else echo "no python3 in the image"; fi
       echo "== dmesg"; dmesg | grep -i -E 'kvm|svm' | head -20
       echo "== done"
-    } > /var/log/hm-kvm-probe.txt 2>&1
+    } > /var/log/ih-kvm-probe.txt 2>&1
     sync
 """
 
@@ -109,7 +109,7 @@ def main():
               "purpose": "functional verification of reading a partitioned Ubuntu disk's snapshot; no timing claim",
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "firmware", "image"]}}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-ubuntu-snapshot-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-ubuntu-snapshot-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(images / "ubuntu.raw")], check=True)
@@ -177,12 +177,12 @@ def main():
         sid = snap["snapshotID"]
         state["snap"] = sid
         status, _, body = raw("GET", f"/machines/{NAME}/snapshots/{sid}/file?" + urllib.parse.urlencode(
-            {"path": "/var/log/hm-kvm-probe.txt"}))
+            {"path": "/var/log/ih-kvm-probe.txt"}))
         probe = body.decode(errors="replace") if status == 200 and b"== done" in body else None
         if not probe:
             report["probe_file_status"] = [status, body[:300].decode(errors="replace")]
         assert probe, "cloud-init never wrote the probe file"
-        (args.output / "hm-kvm-probe.txt").write_text(probe)
+        (args.output / "ih-kvm-probe.txt").write_text(probe)
         sid = state["snap"]
 
         def listing():

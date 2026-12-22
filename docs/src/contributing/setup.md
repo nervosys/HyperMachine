@@ -1,6 +1,6 @@
 # Development Setup
 
-Set up a development environment for contributing to HyperMachine.
+Set up a development environment for contributing to IronHypervisor.
 
 ## Prerequisites
 
@@ -11,8 +11,8 @@ Set up a development environment for contributing to HyperMachine.
 ## Clone and Build
 
 ```bash
-git clone https://github.com/nervosys/HyperMachine
-cd HyperMachine
+git clone https://github.com/nervosys/IronHypervisor
+cd IronHypervisor
 
 # Build all crates
 cargo build
@@ -28,16 +28,16 @@ cargo test --workspace
 
 ```bash
 # Run the CLI
-cargo run -p hm-cli -- t2 list
+cargo run -p ih-cli -- t2 list
 
 # Run with logging
-RUST_LOG=debug cargo run -p hm-cli -- t2 list
+RUST_LOG=debug cargo run -p ih-cli -- t2 list
 
 # Run the GUI
-cargo run -p hm-gui
+cargo run -p ih-gui
 
 # Run MCP server
-cargo run -p hm-cli -- mcp serve --api-key test
+cargo run -p ih-cli -- mcp serve --api-key test
 ```
 
 ## IDE Setup
@@ -61,7 +61,7 @@ Recommended extensions:
 cargo test --workspace
 
 # Specific crate
-cargo test -p hv2-core
+cargo test -p ih2-core
 
 # With output
 cargo test -- --nocapture

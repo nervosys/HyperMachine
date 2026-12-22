@@ -1,10 +1,10 @@
 # Guest agent transport
 
-`hv2-sandboxd` uses MMIO vsock by default. An operator can select discoverable PCI vsock for a node:
+`ih2-sandboxd` uses MMIO vsock by default. An operator can select discoverable PCI vsock for a node:
 
 ```sh
-HV2_KERNEL=/path/to/bzImage HV2_INITRD=/path/to/guest.cpio.gz \
-hv2-sandboxd --guest-transport pci --snapshot-store /path/to/store
+IH2_KERNEL=/path/to/bzImage IH2_INITRD=/path/to/guest.cpio.gz \
+ih2-sandboxd --guest-transport pci --snapshot-store /path/to/store
 ```
 
 The selection applies to every template and sandbox on that node, including forks and disk pause/resume. Supported values are `mmio` and `pci`; invalid values fail startup. PCI and MMIO templates have different cache identities. PCI-containing snapshots use version 3; older readers reject them. MMIO-only snapshots remain version 2.

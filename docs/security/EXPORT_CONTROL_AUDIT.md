@@ -1,11 +1,11 @@
-# HyperMachine — Export Control Posture (EAR / ITAR)
+# IronHypervisor — Export Control Posture (EAR / ITAR)
 
-**Project:** HyperMachine (nervosys/HyperMachine)  
+**Project:** IronHypervisor (nervosys/IronHypervisor)  
 **Last reviewed:** 2026-09-28 (implementation facts in §1, §3, §5.4, §6-§9; the legal positions are unchanged)  
-**Scope:** Full HyperMachine source tree (all crates, docs, deploy, examples).  
+**Scope:** Full IronHypervisor source tree (all crates, docs, deploy, examples).  
 **Classification:** Public — describes export-controlled categories applicable to the open-source release.  
 
-> **Purpose.** This document publicly states HyperMachine's understanding of
+> **Purpose.** This document publicly states IronHypervisor's understanding of
 > its export-control posture under the U.S. Export Administration Regulations
 > (EAR) and International Traffic in Arms Regulations (ITAR). It is a
 > technical self-assessment intended to support open-source distribution
@@ -19,7 +19,7 @@
 
 ## Executive Summary
 
-HyperMachine is a Rust hypervisor framework containing export-controlled
+IronHypervisor is a Rust hypervisor framework containing export-controlled
 technology in two primary areas:
 
 1. **Cryptography** (EAR Category 5, Part 2) — FIPS 140-3 crypto module with
@@ -49,7 +49,7 @@ their own legal analysis if relying on it.
 > **Revised 2026-09-28.** The version reviewed on 2026-03-25 described
 > `ring` wrappers, a custom AES-CTR+HMAC fallback, a from-scratch RSA and
 > placeholder post-quantum code. None of those remains. Since 93abff0 every
-> classical primitive in `hv2-core` and `hv2-api` comes from **IronCrypto**
+> classical primitive in `ih2-core` and `ih2-api` comes from **IronCrypto**
 > (`ic-*` crates, AGPL-3.0-or-later, published on crates.io), which is
 > checked here against published test vectors. The post-quantum algorithms
 > come from the RustCrypto `ml-kem`, `ml-dsa` and `slh-dsa` crates (59ad48a);
@@ -64,7 +64,7 @@ their own legal analysis if relying on it.
 
 | Attribute                 | Detail                                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/crypto/fips.rs](../../crates/hv2-core/src/crypto/fips.rs)                  |
+| **Files**                 | [crates/ih2-core/src/crypto/fips.rs](../../crates/ih2-core/src/crypto/fips.rs)                  |
 | **Algorithm**             | AES-128-GCM, AES-256-GCM (NIST SP 800-38D)                                                      |
 | **Key Lengths**           | 128-bit, 256-bit                                                                                |
 | **Type**                  | Symmetric AEAD                                                                                  |
@@ -87,7 +87,7 @@ an AES-256 cipher for every key. It now works.
 
 | Attribute                 | Detail                                                                         |
 | ------------------------- | ------------------------------------------------------------------------------ |
-| **Files**                 | [crates/hv2-core/src/crypto/fips.rs](../../crates/hv2-core/src/crypto/fips.rs) |
+| **Files**                 | [crates/ih2-core/src/crypto/fips.rs](../../crates/ih2-core/src/crypto/fips.rs) |
 | **Algorithms**            | SHA-256, SHA-384, SHA-512 (FIPS 180-4)                                         |
 | **Implementation**        | **Wrapper** around IronCrypto `ic_hash`; unconditional (no feature gate)       |
 | **Purpose**               | Integrity verification, KAT self-tests, key derivation, vTPM PCR chaining      |
@@ -100,7 +100,7 @@ an AES-256 cipher for every key. It now works.
 
 | Attribute                 | Detail                                                                                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/crypto/fips.rs](../../crates/hv2-core/src/crypto/fips.rs), [crates/hv2-api/src/middleware.rs](../../crates/hv2-api/src/middleware.rs) |
+| **Files**                 | [crates/ih2-core/src/crypto/fips.rs](../../crates/ih2-core/src/crypto/fips.rs), [crates/ih2-api/src/middleware.rs](../../crates/ih2-api/src/middleware.rs) |
 | **Algorithms**            | HMAC-SHA256, HMAC-SHA512 (FIPS 198-1)                                                                                                                       |
 | **Implementation**        | **Wrapper** around IronCrypto `ic_mac`; checked against RFC 4231                                                                                            |
 | **Purpose**               | Message authentication, key derivation, API request/response signing (`X-Signature`, off by default)                                                       |
@@ -113,7 +113,7 @@ an AES-256 cipher for every key. It now works.
 
 | Attribute                 | Detail                                                                         |
 | ------------------------- | ------------------------------------------------------------------------------ |
-| **Files**                 | [crates/hv2-core/src/crypto/fips.rs](../../crates/hv2-core/src/crypto/fips.rs) |
+| **Files**                 | [crates/ih2-core/src/crypto/fips.rs](../../crates/ih2-core/src/crypto/fips.rs) |
 | **Algorithm**             | HKDF-SHA256 (RFC 5869; NIST SP 800-56C)                                        |
 | **Implementation**        | **Wrapper** around IronCrypto `ic_kdf::Hkdf`; checked against RFC 5869         |
 | **Purpose**               | Key derivation for encryption keys                                             |
@@ -126,7 +126,7 @@ an AES-256 cipher for every key. It now works.
 
 | Attribute                 | Detail                                                                                             |
 | ------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/crypto/asymmetric.rs](../../crates/hv2-core/src/crypto/asymmetric.rs)         |
+| **Files**                 | [crates/ih2-core/src/crypto/asymmetric.rs](../../crates/ih2-core/src/crypto/asymmetric.rs)         |
 | **Algorithms**            | RSA-2048, RSA-3072, RSA-4096                                                                       |
 | **Operations**            | Key generation, signing, verification. **No encryption or decryption.** |
 | **Key Lengths**           | 2048, 3072, 4096 bits                                                                              |
@@ -148,7 +148,7 @@ the only key-establishment mechanism.
 
 | Attribute                 | Detail                                                                                     |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
-| **Files**                 | [crates/hv2-core/src/crypto/asymmetric.rs](../../crates/hv2-core/src/crypto/asymmetric.rs) |
+| **Files**                 | [crates/ih2-core/src/crypto/asymmetric.rs](../../crates/ih2-core/src/crypto/asymmetric.rs) |
 | **Algorithms**            | ECDSA P-256/SHA-256, P-384/SHA-384, P-521/SHA-512 (FIPS 186-5)                             |
 | **Operations**            | Key generation, signing, verification. **No ECDH** (named in comments, not implemented)    |
 | **Implementation**        | **Wrapper** around IronCrypto `ic_ec`                                                      |
@@ -166,7 +166,7 @@ fix about 46% of P-521 key generations failed.
 
 | Attribute                 | Detail                                                                                                                                                           |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-api/src/tls.rs](../../crates/hv2-api/src/tls.rs); `hv2-net`'s egress gateway ([gateway/mitm.rs](../../crates/hv2-net/src/gateway/mitm.rs)); `hm-cli` |
+| **Files**                 | [crates/ih2-api/src/tls.rs](../../crates/ih2-api/src/tls.rs); `ih2-net`'s egress gateway ([gateway/mitm.rs](../../crates/ih2-net/src/gateway/mitm.rs)); `ih-cli` |
 | **Protocol**              | TLS 1.2/1.3 via `rustls 0.23` with its `ring` backend                                                                                                            |
 | **Implementation**        | **Wrapper** — `rustls`, `tokio-rustls`, `rustls-pki-types`; `rcgen` for certificate generation                                                                   |
 | **Cipher Suites**         | rustls defaults (AES-128/256-GCM, ChaCha20-Poly1305, ECDHE key exchange)                                                                                         |
@@ -175,7 +175,7 @@ fix about 46% of P-521 key generations failed.
 | **Open-Source Exception** | Likely eligible (rustls is open-source)                                                                                                                          |
 
 **TLS interception (new since 2026-03-25):** for a sandbox whose network
-policy has header-injection rules, the `hv2-net` egress gateway terminates the
+policy has header-injection rules, the `ih2-net` egress gateway terminates the
 sandbox's outbound TLS with a per-sandbox CA it generates (ECDSA P-256, via
 `rcgen`). It re-originates the connection upstream with ordinary rustls
 verification. The guest trusts that CA only because the gateway installs it
@@ -197,7 +197,7 @@ would otherwise not expect in a hypervisor.
 
 | Attribute                 | Detail                                                                       |
 | ------------------------- | ---------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/crypto/pqc.rs](../../crates/hv2-core/src/crypto/pqc.rs) |
+| **Files**                 | [crates/ih2-core/src/crypto/pqc.rs](../../crates/ih2-core/src/crypto/pqc.rs) |
 | **Parameter Sets**        | ML-KEM-512, ML-KEM-768, ML-KEM-1024                                          |
 | **Type**                  | Key Encapsulation Mechanism (key establishment)                              |
 | **Implementation**        | **Wrapper** around IronCrypto's `ic-mlkem` (RustCrypto `ml-kem` until 2026-09-29) |
@@ -209,7 +209,7 @@ would otherwise not expect in a hypervisor.
 
 | Attribute          | Detail                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------ |
-| **Files**          | [crates/hv2-core/src/crypto/pqc.rs](../../crates/hv2-core/src/crypto/pqc.rs)         |
+| **Files**          | [crates/ih2-core/src/crypto/pqc.rs](../../crates/ih2-core/src/crypto/pqc.rs)         |
 | **Parameter Sets** | ML-DSA-44, ML-DSA-65, ML-DSA-87                                                      |
 | **Type**           | Digital signature                                                                    |
 | **Implementation** | **Wrapper** around IronCrypto's `ic-mldsa` (RustCrypto `ml-dsa` until 2026-09-29)    |
@@ -217,14 +217,14 @@ would otherwise not expect in a hypervisor.
 | **Likely ECCN**    | **Re-review** — previously EAR99 because "no actual PQC"; that is no longer the case |
 
 IronCrypto's `ic-mldsa` passes the NIST ACVP vectors for all three parameter
-sets, and `hv2-core` uses it since 2026-09-29. No new cryptographic
+sets, and `ih2-core` uses it since 2026-09-29. No new cryptographic
 function: the same three algorithms from a different implementation.
 
 #### 1.8.3 SLH-DSA — FIPS 205
 
 | Attribute          | Detail                                                                                        |
 | ------------------ | --------------------------------------------------------------------------------------------- |
-| **Files**          | [crates/hv2-core/src/crypto/pqc.rs](../../crates/hv2-core/src/crypto/pqc.rs)                  |
+| **Files**          | [crates/ih2-core/src/crypto/pqc.rs](../../crates/ih2-core/src/crypto/pqc.rs)                  |
 | **Parameter Sets** | SHA2-128f/s, SHA2-192f, SHA2-256f, SHAKE-128f, SHAKE-256f                                     |
 | **Type**           | Hash-based digital signature                                                                  |
 | **Implementation** | **Wrapper** around the RustCrypto `slh-dsa` crate (pinned `=0.2.0-rc.5`, a release candidate) |
@@ -235,7 +235,7 @@ function: the same three algorithms from a different implementation.
 
 | Attribute          | Detail                                                                                                                        |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| **Files**          | [crates/hv2-core/src/crypto/pqc.rs](../../crates/hv2-core/src/crypto/pqc.rs)                                                  |
+| **Files**          | [crates/ih2-core/src/crypto/pqc.rs](../../crates/ih2-core/src/crypto/pqc.rs)                                                  |
 | **Schemes**        | X25519+ML-KEM-768, ECDH-P256+ML-KEM-768, ECDH-P384+ML-KEM-1024, ECDSA-P256+ML-DSA-44, ECDSA-P384+ML-DSA-65, Ed25519+ML-DSA-65 |
 | **Implementation** | **Type definitions only** — unchanged; no implementation code                                                                  |
 | **Likely ECCN**    | N/A (not implemented)                                                                                                         |
@@ -248,13 +248,13 @@ function: the same three algorithms from a different implementation.
 
 | Attribute          | Detail                                                                             |
 | ------------------ | ---------------------------------------------------------------------------------- |
-| **Files**          | [crates/hv1-core/src/vmx.rs](crates/hv1-core/src/vmx.rs) (~600+ lines)             |
+| **Files**          | [crates/ih1-core/src/vmx.rs](crates/ih1-core/src/vmx.rs) (~600+ lines)             |
 | **Instructions**   | VMXON, VMXOFF, VMCLEAR, VMPTRLD, VMPTRST, VMREAD, VMWRITE, VMLAUNCH, VMRESUME      |
 | **Features**       | Full VMCS management, EPT configuration, VPID, posted interrupts, preemption timer |
 | **Implementation** | **From-scratch** inline assembly (`core::arch::asm!`, `naked_asm!`)                |
 | **Likely ECCN**    | **Not independently controlled**                                                   |
 
-The VMX code at [vmx.rs](crates/hv1-core/src/vmx.rs#L456-L585) contains
+The VMX code at [vmx.rs](crates/ih1-core/src/vmx.rs#L456-L585) contains
 direct `vmxon`, `vmclear`, `vmptrld`, `vmread`, `vmwrite`, `vmlaunch`
 inline assembly instructions. VMCS field encodings cover the complete Intel
 specification (~160 fields). This is a **complete VMX implementation**.
@@ -263,7 +263,7 @@ specification (~160 fields). This is a **complete VMX implementation**.
 
 | Attribute          | Detail                                                                         |
 | ------------------ | ------------------------------------------------------------------------------ |
-| **Files**          | [crates/hv1-core/src/svm.rs](crates/hv1-core/src/svm.rs) (~500+ lines)         |
+| **Files**          | [crates/ih1-core/src/svm.rs](crates/ih1-core/src/svm.rs) (~500+ lines)         |
 | **Instructions**   | VMRUN, VMSAVE, VMLOAD, STGI, CLGI, SKINIT                                      |
 | **Features**       | Full VMCB management, NPT, ASID, intercept configuration, decrypt-assist, AVIC |
 | **Implementation** | **From-scratch** inline assembly                                               |
@@ -273,7 +273,7 @@ specification (~160 fields). This is a **complete VMX implementation**.
 
 | Attribute          | Detail                                                                                                                                    |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Files**          | [crates/hv2-core/src/nested/](crates/hv2-core/src/nested/) (5 files: mod.rs, types.rs, shadow_vmcs.rs, ept.rs, manager.rs)                |
+| **Files**          | [crates/ih2-core/src/nested/](crates/ih2-core/src/nested/) (5 files: mod.rs, types.rs, shadow_vmcs.rs, ept.rs, manager.rs)                |
 | **Features**       | L0/L1/L2 model, shadow VMCS, nested EPT, VMX instruction emulation (VMXON/OFF, VMPTRLD/ST, VMREAD/WRITE, VMLAUNCH/RESUME, INVEPT/INVVPID) |
 | **Implementation** | **From-scratch** software emulation of VMX for nested guests                                                                              |
 | **Likely ECCN**    | **Not independently controlled**                                                                                                          |
@@ -282,7 +282,7 @@ specification (~160 fields). This is a **complete VMX implementation**.
 
 | Attribute          | Detail                                                                                           |
 | ------------------ | ------------------------------------------------------------------------------------------------ |
-| **Files**          | [crates/hv2-core/src/nested/ept.rs](crates/hv2-core/src/nested/ept.rs) (~250+ lines)             |
+| **Files**          | [crates/ih2-core/src/nested/ept.rs](crates/ih2-core/src/nested/ept.rs) (~250+ lines)             |
 | **Features**       | 4-level EPT walk, 4K/2M/1G pages, memory type control, access/dirty bits, EPT violation handling |
 | **Implementation** | **From-scratch**                                                                                 |
 | **Likely ECCN**    | **Not independently controlled**                                                                 |
@@ -291,7 +291,7 @@ specification (~160 fields). This is a **complete VMX implementation**.
 
 | Attribute          | Detail                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
-| **Files**          | [crates/hv1-arm/](crates/hv1-arm/) (7 modules: el2, stage2, sysreg, vcpu, vgic, vm, error)        |
+| **Files**          | [crates/ih1-arm/](crates/ih1-arm/) (7 modules: el2, stage2, sysreg, vcpu, vgic, vm, error)        |
 | **Features**       | EL2 exception handling, Stage-2 address translation, vGIC (GICv2/GICv3), system register trapping |
 | **Implementation** | **From-scratch** `#![no_std]`, uses `aarch64-cpu` and `tock-registers` crates                     |
 | **Likely ECCN**    | **Not independently controlled**                                                                  |
@@ -318,7 +318,7 @@ features documented in public Intel/AMD manuals. However:
 
 | Attribute                 | Detail                                                                                                                                                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/security/vtpm.rs](crates/hv2-core/src/security/vtpm.rs) (~500+ lines)                                                                                                  |
+| **Files**                 | [crates/ih2-core/src/security/vtpm.rs](crates/ih2-core/src/security/vtpm.rs) (~500+ lines)                                                                                                  |
 | **Features**              | TPM 2.0 command processing, PCR banks (SHA-1/256/384/512/SM3), NV storage, key management (RSA/ECC/Symmetric), cryptographic operations (CreatePrimary, Sign, VerifySignature, Hash, Quote) |
 | **Implementation**        | **From-scratch** software TPM emulation                                                                                                                                                     |
 | **Likely ECCN**           | 5D002 (provides authentication/integrity services)                                                                                                                                          |
@@ -342,7 +342,7 @@ HMAC_DRBG.
 
 | Attribute                 | Detail                                                                                                                                                              |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/security/secure_boot.rs](crates/hv2-core/src/security/secure_boot.rs) (~450+ lines)                                                            |
+| **Files**                 | [crates/ih2-core/src/security/secure_boot.rs](crates/ih2-core/src/security/secure_boot.rs) (~450+ lines)                                                            |
 | **Features**              | UEFI Secure Boot chain (PK, KEK, db, dbx), X.509 certificate management, boot component verification, signature verification (RSA-SHA256/384/512, ECDSA-SHA256/384) |
 | **Implementation**        | **From-scratch** — certificate and signature structures, verification chain logic                                                                                   |
 | **Likely ECCN**           | Part of 5D002 (authentication)                                                                                                                                      |
@@ -360,7 +360,7 @@ on 2026-09-28.
 
 | Attribute                 | Detail                                                                                                               |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| **Files**                 | [crates/hv2-core/src/security/memory_encryption.rs](crates/hv2-core/src/security/memory_encryption.rs) (~350+ lines) |
+| **Files**                 | [crates/ih2-core/src/security/memory_encryption.rs](crates/ih2-core/src/security/memory_encryption.rs) (~350+ lines) |
 | **Technologies**          | AMD SEV, SEV-ES, SEV-SNP, Intel TDX, Intel MKTME                                                                     |
 | **Features**              | C-bit position management, encryption key lifecycle, page encryption state tracking, attestation support             |
 | **Implementation**        | **Software management layer** — does not implement encryption itself; manages hardware encryption states             |
@@ -392,7 +392,7 @@ performed today.
 
 ### 4.2 ITAR Determination
 
-**HyperMachine is NOT subject to ITAR.** Rationale:
+**IronHypervisor is NOT subject to ITAR.** Rationale:
 
 1. **No military-specific functionality:** The software is a general-purpose
    hypervisor for AI workloads. It has no weapons control, target tracking,
@@ -403,7 +403,7 @@ performed today.
    marketing to DoD contractors using the software as IT infrastructure,
    not as a weapons system.
 4. **Public availability:** The software has a public GitHub repository URL
-   (`https://github.com/nervosys/HyperMachine`).
+   (`https://github.com/nervosys/IronHypervisor`).
 
 **Recommendation:** ITAR does not apply. The software falls under EAR
 jurisdiction (Commerce Department), not ITAR (State Department).
@@ -416,7 +416,7 @@ jurisdiction (Commerce Department), not ITAR (State Department).
 
 - **Primary License:** AGPL-3.0-only (GNU Affero General Public License v3)
 - **Alternative License:** Commercial dual-license (`LicenseRef-Commercial`)
-- **Source Repository:** `https://github.com/nervosys/HyperMachine`
+- **Source Repository:** `https://github.com/nervosys/IronHypervisor`
 
 ### 5.2 Open-Source Exception Requirements
 
@@ -425,7 +425,7 @@ available" is released from EAR controls provided:
 
 | Requirement                                                   | Status                                                                                           |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Source code is publicly available                             | ✅ The canonical repository at <https://github.com/nervosys/HyperMachine> is public.              |
+| Source code is publicly available                             | ✅ The canonical repository at <https://github.com/nervosys/IronHypervisor> is public.              |
 | No restrictions on further dissemination                      | ✅ AGPL-3.0 permits unlimited redistribution of source                                            |
 | BIS notification (email to crypt@bis.doc.gov and enc@nsa.gov) | 🔄 Tracked as roadmap item **R-1** in §7.1 — to be filed prior to the next signed binary release. |
 | No "specifically designed" for non-standard crypto            | ✅ Uses standard NIST algorithms                                                                  |
@@ -518,9 +518,9 @@ production-readiness, not the export-control status of the source release.
 | **K-2** | ~~**Custom AES-CTR+HMAC fallback** in `fips.rs`.~~ | **Resolved in 59ad48a.** Deleted. It was not AES: its keystream was `SHA256(key \|\| nonce \|\| counter)`. AES-GCM is IronCrypto, with no fallback. |
 | **K-3** | ~~**PQC modules (`pqc.rs`) implement API stubs.**~~ | **Resolved in 59ad48a.** Real ML-KEM, ML-DSA and SLH-DSA via the RustCrypto crates, on by default. Their ECCN entries in §6 need re-review. SLH-DSA is pinned to a release candidate (`=0.2.0-rc.5`). |
 | **K-4** | ~~**vTPM PCR extend uses XOR.**~~ | **Resolved in 922761f.** A SHA-2 hash chain, `H(old \|\| data)`, with property tests. |
-| **K-5** | **SM3 hash algorithm** appears in the vTPM `HashAlgorithm` enum for TPM 2.0 specification completeness.                                                                                                           | SM3 is included for protocol parsing only; no HyperMachine security function uses SM3 to provide confidentiality, integrity, or authentication.                                                               |
+| **K-5** | **SM3 hash algorithm** appears in the vTPM `HashAlgorithm` enum for TPM 2.0 specification completeness.                                                                                                           | SM3 is included for protocol parsing only; no IronHypervisor security function uses SM3 to provide confidentiality, integrity, or authentication.                                                               |
 | **K-6** | ~~The `ring` feature is optional; when disabled, most crypto APIs return `NotImplemented`.~~ | **Resolved in 93abff0.** The feature is gone. IronCrypto is pure Rust with no build script, so every classical primitive is unconditional. |
-| **K-8** | ~~**RSA-4096 private-key operations are refused.**~~ `ic-rsa` 0.1.x/0.2.1 panicked deriving the private exponent at 4096 bits, in key generation and `from_primes`. | **Resolved 2026-09-29 in IronCrypto 0.2.2**, reported from here. HyperMachine refused 4096 from 2026-09-28 until then; the guard is gone and an RSA-4096 round trip is tested. |
+| **K-8** | ~~**RSA-4096 private-key operations are refused.**~~ `ic-rsa` 0.1.x/0.2.1 panicked deriving the private exponent at 4096 bits, in key generation and `from_primes`. | **Resolved 2026-09-29 in IronCrypto 0.2.2**, reported from here. IronHypervisor refused 4096 from 2026-09-28 until then; the guard is gone and an RSA-4096 round trip is tested. |
 | **K-7** | **AES-128-GCM was accepted and refused.** `AesKeySize::Aes128` generated 16-byte keys that validation accepted, and the implementation then built an AES-256 cipher for every key. | **Resolved 2026-09-28.** The cipher follows the key length, and AES-128 is checked against GCM-spec Test Case 2. Broken from 93abff0 until then. |
 
 ---
@@ -545,11 +545,11 @@ production-readiness, not the export-control status of the source release.
 | SHA-256                    | N/A           | Hash       | fips.rs       | Wrapper           | ic-hash (IronCrypto)   |
 | SHA-384                    | N/A           | Hash       | fips.rs       | Wrapper           | ic-hash (IronCrypto)   |
 | SHA-512                    | N/A           | Hash       | fips.rs       | Wrapper           | ic-hash (IronCrypto)   |
-| HMAC-SHA256                | 256-bit       | MAC        | fips.rs, hv2-api middleware.rs | Wrapper | ic-mac (IronCrypto) |
+| HMAC-SHA256                | 256-bit       | MAC        | fips.rs, ih2-api middleware.rs | Wrapper | ic-mac (IronCrypto) |
 | HMAC-SHA512                | 512-bit       | MAC        | fips.rs       | Wrapper           | ic-mac (IronCrypto)    |
 | HKDF-SHA256                | Variable      | KDF        | fips.rs       | Wrapper           | ic-kdf (IronCrypto)    |
-| TLS 1.2/1.3                | Various       | Protocol   | hv2-api tls.rs, hv2-net gateway, hm-cli | Wrapper | rustls 0.23 (ring backend) |
-| X.509 CA / leaf generation | ECDSA P-256   | Asymmetric | hv2-net gateway/mitm.rs | Wrapper | rcgen          |
+| TLS 1.2/1.3                | Various       | Protocol   | ih2-api tls.rs, ih2-net gateway, ih-cli | Wrapper | rustls 0.23 (ring backend) |
+| X.509 CA / leaf generation | ECDSA P-256   | Asymmetric | ih2-net gateway/mitm.rs | Wrapper | rcgen          |
 | RNG (OS CSPRNG)            | N/A           | Random     | fips.rs       | Wrapper           | rand / OS              |
 
 ### 8.2 Algorithms Defined but Not Truly Implemented (Placeholders)
@@ -583,7 +583,7 @@ The software:
 The project's position is that the open-source exception under EAR
 §742.15(b) applies to source releases. Conditions:
 1. Source code is publicly available — ✅ the canonical repository is
-   public at <https://github.com/nervosys/HyperMachine>.
+   public at <https://github.com/nervosys/IronHypervisor>.
 2. BIS notification is filed — tracked as roadmap item **R-1** in §7.1.
 3. No restrictions on redistribution of source code — ✅ AGPL-3.0 satisfies
    this.

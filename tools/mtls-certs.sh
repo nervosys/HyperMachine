@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Certificates for mutual TLS between hv2-control-plane and hv2-sandboxd.
+# Certificates for mutual TLS between ih2-control-plane and ih2-sandboxd.
 #
 #   tools/mtls-certs.sh OUT_DIR [DAYS]
 #
 # Writes, into OUT_DIR:
 #   ca.pem, ca.key                  the cluster's CA -- keep ca.key offline
 #   node.pem, node.key              every node's certificate: DNS name
-#                                   hv2-node, server and client auth
+#                                   ih2-node, server and client auth
 #   control-plane.pem, .key         every control plane's: client auth
 #
 # Then:
-#   hv2-sandboxd ... --mtls-ca ca.pem --mtls-cert node.pem --mtls-key node.key \
+#   ih2-sandboxd ... --mtls-ca ca.pem --mtls-cert node.pem --mtls-key node.key \
 #       --advertise-api https://ADDR:3980
-#   hv2-control-plane ... --mtls-ca ca.pem --mtls-cert control-plane.pem \
+#   ih2-control-plane ... --mtls-ca ca.pem --mtls-cert control-plane.pem \
 #       --mtls-key control-plane.key
 #
 # One certificate for all nodes, because nodes are verified by that name
-# rather than by address (see hv2_cluster::mtls). Rotate by issuing new ones
+# rather than by address (see ih2_cluster::mtls). Rotate by issuing new ones
 # from the same CA and restarting; to revoke, replace the CA. A cluster with
 # cert-manager can issue the same shapes instead: the chart takes a Secret.
 set -euo pipefail
@@ -30,7 +30,7 @@ umask 077
 key() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1" 2>/dev/null; }
 
 key ca.key
-openssl req -x509 -new -key ca.key -days "$days" -subj "/CN=HyperMachine sandbox cluster CA" \
+openssl req -x509 -new -key ca.key -days "$days" -subj "/CN=IronHypervisor sandbox cluster CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.pem
 
@@ -44,8 +44,8 @@ issue() {
         -days "$days" -extfile "$name.ext" -out "$name.pem" 2>/dev/null
     rm -f "$name.csr" "$name.ext"
 }
-issue node serverAuth,clientAuth hv2-node
-issue control-plane clientAuth hv2-control-plane
+issue node serverAuth,clientAuth ih2-node
+issue control-plane clientAuth ih2-control-plane
 rm -f ca.srl
 chmod 644 ./*.pem
 echo "mtls-certs.sh: wrote $(ls | tr '\n' ' ')to $out"

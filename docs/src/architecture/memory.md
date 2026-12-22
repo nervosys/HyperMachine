@@ -1,6 +1,6 @@
 # Memory Management
 
-HyperMachine provides advanced memory virtualization with hardware-assisted translation, memory ballooning, and zero-copy operations.
+IronHypervisor provides advanced memory virtualization with hardware-assisted translation, memory ballooning, and zero-copy operations.
 
 ## Memory Architecture
 
@@ -205,7 +205,7 @@ impl ZeroCopyBuffer {
     /// Create a shared memory region visible to both host and guest
     pub fn new_shared(size: usize) -> Result<Self> {
         // Create shared memory
-        let fd = memfd_create("hm-shared", MFD_CLOEXEC)?;
+        let fd = memfd_create("ih-shared", MFD_CLOEXEC)?;
         ftruncate(fd, size as i64)?;
         
         let host_addr = mmap(

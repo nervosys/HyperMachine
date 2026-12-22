@@ -18,7 +18,7 @@ def verify(root):
         require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,'hash mismatch: '+name)
     build=json.loads((root/'build-context.json').read_text());helper=json.loads((root/'helper-build.json').read_text())
     report=json.loads((root/'report.json').read_text())
-    require(build['daemon_sha256']==report['artifact_sha256']['hypermachine'] and build['compiled_overlays']['crates/hv2-sandboxd/src/main.rs']==hashes['compiled-main.rs'],'accepted daemon binding differs')
+    require(build['daemon_sha256']==report['artifact_sha256']['hypermachine'] and build['compiled_overlays']['crates/ih2-sandboxd/src/main.rs']==hashes['compiled-main.rs'],'accepted daemon binding differs')
     require(helper['source_sha256']==hashes['heap-reclaim-probe.c'] and helper['binary_sha256']==report['artifact_sha256']['helper'] and helper['identical_rebuild'] is True,'helper source/binary binding differs')
     require(len(report['cpu_affinity'])==8 and len(set(report['cpu_affinity']))==8,'CPU affinity differs')
     names={'driver':'diagnose-prepared-reclaim.py','coordinator':'bench-prepared-engines.py','mappings':'prepared-memory-mappings.py','engines':'bench-local-engines.py','firecracker_harness':'bench-firecracker-local.py','helper_source':'heap-reclaim-probe.c'}

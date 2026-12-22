@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A machine's reverse port through the control plane, on one real KVM cluster.
 
-Runs an owned Redis, one hv2-sandboxd node with a --machine-dir and the
-hv2-control-plane over verified TLS and node mTLS, with two teams' keys.
+Runs an owned Redis, one ih2-sandboxd node with a --machine-dir and the
+ih2-control-plane over verified TLS and node mTLS, with two teams' keys.
 Then, through the control plane's API only:
 
 1. Red creates a machine, and opens `GET /machines/web-01/ports/7000/reverse`
@@ -99,7 +99,7 @@ def main():
     def ids(rows, field="sandboxID"):
         return sorted(row[field] for row in rows)
 
-    with tempfile.TemporaryDirectory(prefix="hm-machine-reverse-cluster-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-machine-reverse-cluster-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -165,14 +165,14 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -188,7 +188,7 @@ def main():
                 return {"machineID": created["machineID"]}
             case("a team's machine is placed on a node", made)
 
-            def upgrade(path, key="red_a", protocol="hv2-reverse/1", asked=True):
+            def upgrade(path, key="red_a", protocol="ih2-reverse/1", asked=True):
                 raw = socket.create_connection(("127.0.0.1", state["api_port"]), timeout=30)
                 sock = state["context"].wrap_socket(raw, server_hostname="localhost")
                 lines = [f"GET {path} HTTP/1.1", "Host: localhost", f"x-api-key: {keys[key]}"]
@@ -204,7 +204,7 @@ def main():
 
             def carried():
                 sock, status, head = upgrade("/machines/web-01/ports/7000/reverse")
-                assert status == 101 and "hv2-reverse/1" in head, head
+                assert status == 101 and "ih2-reverse/1" in head, head
                 result = {}
                 program = threading.Thread(target=lambda: result.update(
                     api("POST", "/machines/web-01/exec",

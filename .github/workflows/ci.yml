@@ -81,35 +81,35 @@ jobs:
             - name: Install protoc
               run: python tools/ci-install-protoc.py
 
-            # hv1-core is the x86_64 Type-1 hypervisor and says so itself: its
+            # ih1-core is the x86_64 Type-1 hypervisor and says so itself: its
             # lib.rs carries a compile_error! refusing any other architecture,
-            # pointing at hv1-arm instead. macos-latest is ARM64, so it has to
+            # pointing at ih1-arm instead. macos-latest is ARM64, so it has to
             # be excluded there -- and only there. On the x86_64 runners it is
             # built and tested like every other crate, which is the point of
             # having removed the blanket exclusions in #70.
             - name: Run tests
-              run: cargo test --workspace --exclude hv2-core ${{ runner.arch == 'ARM64' && '--exclude hv1-core' || '' }}
+              run: cargo test --workspace --exclude ih2-core ${{ runner.arch == 'ARM64' && '--exclude ih1-core' || '' }}
 
             - name: Build shipped control plane for authentication checks
-              run: cargo build -p hv2-cluster --bin hv2-control-plane
+              run: cargo build -p ih2-cluster --bin ih2-control-plane
 
             - name: Verify shipped scoped-key enforcement and live expiry
               shell: bash
-              run: python tools/e2e-control-keys.py --control-plane "target/debug/hv2-control-plane${{ runner.os == 'Windows' && '.exe' || '' }}"
+              run: python tools/e2e-control-keys.py --control-plane "target/debug/ih2-control-plane${{ runner.os == 'Windows' && '.exe' || '' }}"
 
-            # What hv2-sandbox can enforce on this runner, probed rather than
+            # What ih2-sandbox can enforce on this runner, probed rather than
             # assumed -- in particular whether a GitHub runner gives an
             # unprivileged process a writable cgroup v2 hierarchy, which the
             # memory and process-count caps depend on and WSL2 cannot answer.
             # A report, not a gate: a runner lacking a control is a fact about
             # the runner. The tests above are what fail on a wrong answer.
-            - name: Report what hv2-sandbox enforces here
+            - name: Report what ih2-sandbox enforces here
               shell: bash
               run: |
-                  cargo run -q -p hv2-sandbox --example what_this_host_enforces | tee sandbox-report.txt
-                  { echo "### hv2-sandbox on ${{ matrix.os }}"; echo '```'; cat sandbox-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                  cargo run -q -p ih2-sandbox --example what_this_host_enforces | tee sandbox-report.txt
+                  { echo "### ih2-sandbox on ${{ matrix.os }}"; echo '```'; cat sandbox-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-    # hv2-sandbox's containment tests skip themselves when the host cannot
+    # ih2-sandbox's containment tests skip themselves when the host cannot
     # enforce a control, which keeps them honest on a developer's machine and
     # made them vacuous here: ubuntu-latest restricts unprivileged user
     # namespaces through AppArmor and gives the runner no writable cgroup, so
@@ -157,16 +157,16 @@ jobs:
                   version: v3.17.3
             - name: Install isolated chart test dependency
               run: |
-                  python3 -m venv "${RUNNER_TEMP}/hm-chart-tests"
-                  "${RUNNER_TEMP}/hm-chart-tests/bin/python" -m pip install PyYAML==6.0.3
+                  python3 -m venv "${RUNNER_TEMP}/ih-chart-tests"
+                  "${RUNNER_TEMP}/ih-chart-tests/bin/python" -m pip install PyYAML==6.0.3
             - name: The chart's embedded Redis ACL table matches tools/redis-acl.py
-              run: python3 tools/redis-acl.py --check-file deploy/helm/hypermachine-sandbox/files/redis-acl-table.txt
+              run: python3 tools/redis-acl.py --check-file deploy/helm/ironhypervisor-sandbox/files/redis-acl-table.txt
             - name: Verify chart authentication and TLS mount combinations
-              run: '"${RUNNER_TEMP}/hm-chart-tests/bin/python" tools/test-sandbox-chart.py'
+              run: '"${RUNNER_TEMP}/ih-chart-tests/bin/python" tools/test-sandbox-chart.py'
             - name: Lint default and policy-only sandbox charts
               run: |
-                  helm lint deploy/helm/hypermachine-sandbox
-                  helm lint deploy/helm/hypermachine-sandbox --set auth.apiKeysSecret=policies,auth.legacyAdminEnabled=false
+                  helm lint deploy/helm/ironhypervisor-sandbox
+                  helm lint deploy/helm/ironhypervisor-sandbox --set auth.apiKeysSecret=policies,auth.legacyAdminEnabled=false
 
     unread-controls:
         name: Unread Controls
@@ -221,7 +221,7 @@ jobs:
                   grep "^$me:" /etc/subuid /etc/subgid
 
             - name: Build before moving into the delegated cgroup
-              run: cargo test -p hv2-sandbox --no-run && cargo build -p hv2-sandbox --example what_this_host_enforces
+              run: cargo test -p ih2-sandbox --no-run && cargo build -p ih2-sandbox --example what_this_host_enforces
 
             - name: Probe and test inside a delegated cgroup
               shell: bash
@@ -231,7 +231,7 @@ jobs:
                   # it -- the arrangement a systemd user session gives a
                   # desktop login. The crate places each workload in a sibling
                   # of the leaf.
-                  base=/sys/fs/cgroup/hv2-ci
+                  base=/sys/fs/cgroup/ih2-ci
                   sudo mkdir -p "$base/shell"
                   echo "+memory +pids +cpu" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
                   sudo chown -R "$(id -u):$(id -g)" "$base"
@@ -239,13 +239,13 @@ jobs:
                   # Root moves the shell: migrating a process needs write access
                   # to the cgroup.procs of the common ancestor, here the root.
                   echo $$ | sudo tee "$base/shell/cgroup.procs" >/dev/null
-                  grep -q "^0::/hv2-ci/shell$" /proc/self/cgroup
+                  grep -q "^0::/ih2-ci/shell$" /proc/self/cgroup
 
-                  cargo run -q -p hv2-sandbox --example what_this_host_enforces | tee report.txt
-                  { echo '### hv2-sandbox with every control granted'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                  cargo run -q -p ih2-sandbox --example what_this_host_enforces | tee report.txt
+                  { echo '### ih2-sandbox with every control granted'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
                   grep -q '^enforced here (13)' report.txt || { echo "::error::the probe did not report the 13 controls Linux has"; exit 1; }
 
-                  cargo test -p hv2-sandbox -- --nocapture 2>&1 | tee test.log
+                  cargo test -p ih2-sandbox -- --nocapture 2>&1 | tee test.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' test.log; then
                       echo "::error::a containment test skipped on a host granted every control"
@@ -255,7 +255,7 @@ jobs:
             - name: The guest agent on a Unix socket, as PID 1 of a namespace
               shell: bash
               run: |
-                  cargo test -p hv2-guest-agent --test unix_listener -- --nocapture 2>&1 | tee agent.log
+                  cargo test -p ih2-guest-agent --test unix_listener -- --nocapture 2>&1 | tee agent.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' agent.log; then
                       echo "::error::the agent's namespace test skipped on a host that grants user namespaces"
@@ -266,9 +266,9 @@ jobs:
             - name: The guest agent in a sandbox of namespaces, no VM and no root
               shell: bash
               run: |
-                  cargo build -p hv2-guest-agent --bin hv2-guest-agentd
-                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
-                  cargo test -p hv2-agent --test process_guest -- --nocapture 2>&1 | tee guest.log
+                  cargo build -p ih2-guest-agent --bin ih2-guest-agentd
+                  export IH2_GUEST_AGENTD="$PWD/target/debug/ih2-guest-agentd"
+                  cargo test -p ih2-agent --test process_guest -- --nocapture 2>&1 | tee guest.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' guest.log; then
                       echo "::error::the process-guest test skipped on a host that grants user namespaces"
@@ -276,7 +276,7 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' guest.log)" -eq 4
 
-            - name: hv2-sandboxd --backend process (E2B and Daytona, no VM and no root)
+            - name: ih2-sandboxd --backend process (E2B and Daytona, no VM and no root)
               shell: bash
               run: |
                   # This step's shell is the runner's, not the delegated leaf
@@ -287,13 +287,13 @@ jobs:
                   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
                   for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
                   systemd-run --user --scope --quiet --collect -p Delegate=yes -- cat /proc/self/cgroup
-                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
+                  export IH2_GUEST_AGENTD="$PWD/target/debug/ih2-guest-agentd"
                   # Given subordinate ids above, every sandbox must have them,
                   # and with FUSE in a user namespace, a disk cap held by
-                  # hv2-quotafs.
-                  export HV2_EXPECT_IDS=1
-                  export HV2_EXPECT_QUOTAFS=1
-                  cargo test -p hv2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
+                  # ih2-quotafs.
+                  export IH2_EXPECT_IDS=1
+                  export IH2_EXPECT_QUOTAFS=1
+                  cargo test -p ih2-sandboxd --test process_backend -- --nocapture 2>&1 | tee sandboxd.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' sandboxd.log; then
                       echo "::error::the process-backend test skipped on a host that grants user namespaces"
@@ -301,15 +301,15 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' sandboxd.log)" -eq 8
 
-            - name: hv2-sandboxd --backend process as root (a disk cap the kernel holds)
+            - name: ih2-sandboxd --backend process as root (a disk cap the kernel holds)
               shell: bash
               run: |
                   # As root the disk cap is an ext4 image per sandbox, loop-
                   # mounted; the test asserts that mode from the daemon's log.
-                  export HV2_GUEST_AGENTD="$PWD/target/debug/hv2-guest-agentd"
-                  bin=$(cargo test -p hv2-sandboxd --test process_backend --no-run --message-format=json \
+                  export IH2_GUEST_AGENTD="$PWD/target/debug/ih2-guest-agentd"
+                  bin=$(cargo test -p ih2-sandboxd --test process_backend --no-run --message-format=json \
                       | jq -r 'select(.profile.test == true and .target.name == "process_backend") | .executable')
-                  sudo env HV2_GUEST_AGENTD="$HV2_GUEST_AGENTD" "$bin" --nocapture disk_cap 2>&1 | tee root.log
+                  sudo env IH2_GUEST_AGENTD="$IH2_GUEST_AGENTD" "$bin" --nocapture disk_cap 2>&1 | tee root.log
                   test "${PIPESTATUS[0]}" -eq 0
                   if grep -n 'skipping:' root.log; then
                       echo "::error::the disk-cap test skipped as root"
@@ -317,7 +317,7 @@ jobs:
                   fi
                   test "$(grep -c '^test .* ok$' root.log)" -eq 2
 
-            - name: hv2-quotafs (a disk cap held without root, under overlayfs)
+            - name: ih2-quotafs (a disk cap held without root, under overlayfs)
               shell: bash
               run: |
                   # The FUSE file system that holds a sandbox's writable layer
@@ -325,7 +325,7 @@ jobs:
                   # namespace under overlayfs: as the runner user, then as root,
                   # which maps a range of ids so ownership is tested too. Only
                   # that test may skip, and only unprivileged.
-                  bin=$(cargo test -p hv2-quotafs --test overlay --no-run --message-format=json \
+                  bin=$(cargo test -p ih2-quotafs --test overlay --no-run --message-format=json \
                       | jq -r 'select(.profile.test == true and .target.name == "overlay") | .executable')
                   for who in user root; do
                       if [ "$who" = root ]; then run=(sudo "$bin"); else run=("$bin"); fi
@@ -372,21 +372,21 @@ jobs:
             # The FIPS build offers only approved suites and groups, and
             # --fips puts IronCrypto in approved mode after its self-tests.
             - name: The FIPS build offers only approved algorithms
-              run: cargo test -p hv2-tls --features fips,certs
+              run: cargo test -p ih2-tls --features fips,certs
 
             - name: The control plane starts with --fips, and a default build refuses
               shell: bash
               run: |
-                  cargo build -p hv2-cluster --bin hv2-control-plane --features hv2-cluster/fips
+                  cargo build -p ih2-cluster --bin ih2-control-plane --features ih2-cluster/fips
                   set +e
-                  HV2_API_KEY=ci-fips-startup-key timeout 5 target/debug/hv2-control-plane --fips --port 59813 --proxy-port 59814 > fips.log 2>&1
+                  IH2_API_KEY=ci-fips-startup-key timeout 5 target/debug/ih2-control-plane --fips --port 59813 --proxy-port 59814 > fips.log 2>&1
                   code=$?
                   set -e
                   cat fips.log
                   test "$code" -eq 124
                   grep -q "FIPS mode: IronCrypto in approved mode" fips.log
-                  cargo build -p hv2-cluster --bin hv2-control-plane
-                  if target/debug/hv2-control-plane --fips --port 59813 --proxy-port 59814; then
+                  cargo build -p ih2-cluster --bin ih2-control-plane
+                  if target/debug/ih2-control-plane --fips --port 59813 --proxy-port 59814; then
                       echo "::error::a default build accepted --fips"
                       exit 1
                   fi
@@ -416,7 +416,7 @@ jobs:
               run: python tools/ci-install-protoc.py
 
             - name: Run core tests
-              run: cargo test -p hv2-core
+              run: cargo test -p ih2-core
 
             - name: Run doc tests
               run: cargo test --doc --workspace
@@ -443,7 +443,7 @@ jobs:
                       ${{ runner.os }}-cargo-
 
             - name: Run core tests (Windows/WHPX)
-              run: cargo test -p hv2-core
+              run: cargo test -p ih2-core
 
     test-core-macos:
         name: Test Core (macOS)
@@ -467,7 +467,7 @@ jobs:
                       ${{ runner.os }}-cargo-
 
             - name: Run core tests (macOS/HVF)
-              run: cargo test -p hv2-core
+              run: cargo test -p ih2-core
 
     msrv:
         name: MSRV Check
@@ -630,7 +630,7 @@ jobs:
 
             - name: Run the queueing example
               run: |
-                  cargo run --release -p hv2-infer --example queueing --                       "${RUNNER_TEMP}/tiny-llama.gguf"
+                  cargo run --release -p ih2-infer --example queueing --                       "${RUNNER_TEMP}/tiny-llama.gguf"
 
     build-cli:
         name: Build CLI
@@ -640,16 +640,16 @@ jobs:
                 include:
                     - os: ubuntu-latest
                       target: x86_64-unknown-linux-gnu
-                      artifact: hm
-                      extra_artifact: hv2
+                      artifact: ih
+                      extra_artifact: ih2
                     - os: windows-latest
                       target: x86_64-pc-windows-msvc
-                      artifact: hm.exe
-                      extra_artifact: hv2.exe
+                      artifact: ih.exe
+                      extra_artifact: ih2.exe
                     - os: macos-latest
                       target: aarch64-apple-darwin
-                      artifact: hm
-                      extra_artifact: hv2
+                      artifact: ih
+                      extra_artifact: ih2
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -673,35 +673,35 @@ jobs:
 
             - name: Build CLIs
               run: |
-                  cargo build --release --package hm-cli
-                  cargo build --release --package hv2-cli
+                  cargo build --release --package ih-cli
+                  cargo build --release --package ih2-cli
 
-            # The Node client of `hm sandbox exec`, against the binary just
+            # The Node client of `ih sandbox exec`, against the binary just
             # built, on each of the three systems. It has no dependencies, so
             # there is nothing to install.
             - name: Node sandbox client
               shell: bash
               run: |
                   cd sdk/node
-                  HM_BIN="$GITHUB_WORKSPACE/target/release/${{ matrix.artifact }}" node --test
+                  IH_BIN="$GITHUB_WORKSPACE/target/release/${{ matrix.artifact }}" node --test
 
-            - name: Upload hm artifact
+            - name: Upload ih artifact
               uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  name: hm-${{ matrix.target }}
+                  name: ih-${{ matrix.target }}
                   path: target/release/${{ matrix.artifact }}
                   retention-days: 30
 
-            - name: Upload hv2 artifact
+            - name: Upload ih2 artifact
               uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  name: hv2-${{ matrix.target }}
+                  name: ih2-${{ matrix.target }}
                   path: target/release/${{ matrix.extra_artifact }}
                   retention-days: 30
 
-    # ── HV1 (Type 1 bare-metal hypervisor) — requires nightly ──
+    # ── IH1 (Type 1 bare-metal hypervisor) — requires nightly ──
 
-    # The HV1 jobs pin an exact nightly rather than tracking the latest.
+    # The IH1 jobs pin an exact nightly rather than tracking the latest.
     # Unpinned, they broke four times in one day for reasons unrelated to
     # any commit here: a new required method on core::iter::Step (x86_64),
     # a renamed rustc-abi value (bootloader), an unused_must_use lint under
@@ -716,8 +716,8 @@ jobs:
     # overrides whatever default the action sets -- a bare `cargo` here runs
     # stable and dies on "-Z is only accepted on the nightly channel". Keep
     # the date in the `with:` blocks and in these commands in step.
-    hv1-check:
-        name: HV1 Check (nightly, bare-metal)
+    ih1-check:
+        name: IH1 Check (nightly, bare-metal)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -735,14 +735,14 @@ jobs:
                       ~/.cargo/registry
                       ~/.cargo/git
                       target
-                  key: ${{ runner.os }}-cargo-hv1-${{ hashFiles('**/Cargo.lock') }}
+                  key: ${{ runner.os }}-cargo-ih1-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-
+                      ${{ runner.os }}-cargo-ih1-
                       ${{ runner.os }}-cargo-
 
-            - name: Check hv1-core (x86_64-unknown-none)
+            - name: Check ih1-core (x86_64-unknown-none)
               run: >
-                  cargo +nightly-2026-08-17 check -p hv1-core
+                  cargo +nightly-2026-08-17 check -p ih1-core
                   --target x86_64-unknown-none
                   -Zbuild-std=core,alloc
                   -Zbuild-std-features=compiler-builtins-mem
@@ -756,16 +756,16 @@ jobs:
             # still runs and its result is still visible.
             # Still failing in the latest master run (exit 101: could not compile
             # `bootloader-x86_64-uefi`); non-fatal until upstream ships a fix.
-            - name: Check hv1-boot (x86_64-unknown-none) (advisory - cannot fail the build)
+            - name: Check ih1-boot (x86_64-unknown-none) (advisory - cannot fail the build)
               continue-on-error: true
               run: >
-                  cargo +nightly-2026-08-17 check --manifest-path crates/hv1-boot/Cargo.toml
+                  cargo +nightly-2026-08-17 check --manifest-path crates/ih1-boot/Cargo.toml
                   --target x86_64-unknown-none
                   -Zbuild-std=core,alloc
                   -Zbuild-std-features=compiler-builtins-mem
 
-    hv1-arm-check:
-        name: HV1 ARM64 Check (nightly, aarch64-unknown-none)
+    ih1-arm-check:
+        name: IH1 ARM64 Check (nightly, aarch64-unknown-none)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -783,25 +783,25 @@ jobs:
                       ~/.cargo/registry
                       ~/.cargo/git
                       target
-                  key: ${{ runner.os }}-cargo-hv1-arm-${{ hashFiles('**/Cargo.lock') }}
+                  key: ${{ runner.os }}-cargo-ih1-arm-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-arm-
+                      ${{ runner.os }}-cargo-ih1-arm-
                       ${{ runner.os }}-cargo-
 
-            - name: Check hv1-arm (aarch64-unknown-none)
+            - name: Check ih1-arm (aarch64-unknown-none)
               run: >
-                  cargo +nightly-2026-08-17 check -p hv1-arm
+                  cargo +nightly-2026-08-17 check -p ih1-arm
                   --target aarch64-unknown-none
                   -Zbuild-std=core,alloc
                   -Zbuild-std-features=compiler-builtins-mem
 
-            # hv1-core is deliberately not checked for aarch64. Its own manifest
-            # says so -- "hv1-core is the x86_64 Intel-VMX / AMD-SVM Type-1
-            # hypervisor; ARM is the separate hv1-arm crate" -- and its core
+            # ih1-core is deliberately not checked for aarch64. Its own manifest
+            # says so -- "ih1-core is the x86_64 Intel-VMX / AMD-SVM Type-1
+            # hypervisor; ARM is the separate ih1-arm crate" -- and its core
             # types (vm, vcpu, boot) are built on VMX/SVM throughout. This step
             # asked the crate to compile for an architecture it does not target
             # and failed with ~75 unresolved x86_64/x86/raw_cpuid references.
-            # ARM coverage is the hv1-arm check above, which passes.
+            # ARM coverage is the ih1-arm check above, which passes.
 
     unikernel-build:
         name: Unikernel Guest Build (stable, i686)
@@ -827,7 +827,7 @@ jobs:
                   path: |
                       ~/.cargo/registry
                       ~/.cargo/git
-                      crates/hv2-unikernel/target
+                      crates/ih2-unikernel/target
                   key: ${{ runner.os }}-cargo-unikernel-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
                       ${{ runner.os }}-cargo-unikernel-
@@ -842,7 +842,7 @@ jobs:
             # through the workflow's RUSTFLAGS -- and that is what broke the
             # link. Warnings are denied explicitly now, where they belong.
             - name: Run clippy on the unikernel
-              working-directory: crates/hv2-unikernel
+              working-directory: crates/ih2-unikernel
               run: cargo clippy --release -- -D warnings
 
             # The inference engine without its `std` feature is what an
@@ -856,35 +856,35 @@ jobs:
             # error under `-D warnings`); the guest is never built for it.
             # `env -u RUSTFLAGS` so the workflow's `-D warnings` is not also
             # applied to `core` and `alloc`, which `-Z build-std` compiles.
-            - name: Run clippy on hv2-infer with no standard library
+            - name: Run clippy on ih2-infer with no standard library
               env:
                   RUSTC_BOOTSTRAP: "1"
               run: >
-                  env -u RUSTFLAGS cargo clippy -p hv2-infer --no-default-features
-                  --target crates/hv2-unikernel/x86_64-hv2-infer.json -Zjson-target-spec
+                  env -u RUSTFLAGS cargo clippy -p ih2-infer --no-default-features
+                  --target crates/ih2-unikernel/x86_64-ih2-infer.json -Zjson-target-spec
                   -Zbuild-std=core,alloc -- -D warnings
 
             # The inference unikernel is built for its own target
-            # (`x86_64-hv2-infer.json`: bare metal with the SSE float ABI), so
+            # (`x86_64-ih2-infer.json`: bare metal with the SSE float ABI), so
             # `core` and `alloc` are built from source. `-Z build-std` is
             # unstable, hence RUSTC_BOOTSTRAP on the stable toolchain rather
             # than a second, floating nightly; `env -u RUSTFLAGS` for the same
             # reason as the agent guest's build below.
             - name: Build and check the inference unikernel
-              working-directory: crates/hv2-unikernel
+              working-directory: crates/ih2-unikernel
               env:
                   RUSTC_BOOTSTRAP: "1"
               run: |
                   set -euo pipefail
-                  args="--release --features infer --bin hv2-infer-unikernel --target x86_64-hv2-infer.json -Zjson-target-spec -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem"
+                  args="--release --features infer --bin ih2-infer-unikernel --target x86_64-ih2-infer.json -Zjson-target-spec -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem"
                   env -u RUSTFLAGS cargo clippy $args -- -D warnings
                   env -u RUSTFLAGS cargo build $args
-                  elf=target/x86_64-hv2-infer/release/hv2-infer-unikernel
+                  elf=target/x86_64-ih2-infer/release/ih2-infer-unikernel
                   od -A d -t x4 -N 8192 "$elf" | grep -q 1badb002
                   ls -l "$elf"
 
             - name: Build the unikernel guest
-              working-directory: crates/hv2-unikernel
+              working-directory: crates/ih2-unikernel
               # `env -u`, not `RUSTFLAGS: ""`. The workflow sets
               # `RUSTFLAGS: -D warnings`, and an environment RUSTFLAGS *replaces*
               # the crate's `[target.x86_64-unknown-none] rustflags` rather than
@@ -916,7 +916,7 @@ jobs:
             - name: Check it is a bootable Multiboot image
               run: |
                   set -euo pipefail
-                  elf=crates/hv2-unikernel/target/x86_64-unknown-none/release/hv2-unikernel
+                  elf=crates/ih2-unikernel/target/x86_64-unknown-none/release/ih2-unikernel
 
                   file_type=$(readelf -h "$elf" | awk -F: '/Type:/ {print $2}' | xargs)
                   case "$file_type" in
@@ -928,7 +928,7 @@ jobs:
                   # `.multiboot` section. This read `.text` until 2026-09-26,
                   # which is where the header lived on the old i686 layout;
                   # moving to x86_64-unknown-none put it in a section of its own,
-                  # as hv1-multiboot's already was. The step could not have
+                  # as ih1-multiboot's already was. The step could not have
                   # noticed: the build before it had failed on every run, so the
                   # first time it executed, it failed a correct image. The header
                   # was there all along.
@@ -946,15 +946,15 @@ jobs:
                   fi
                   echo "bootable: Multiboot header at 0x100000, entry $entry"
 
-    hv1-multiboot-build:
-        name: HV1 Multiboot Image (stable, x86_64-unknown-none)
+    ih1-multiboot-build:
+        name: IH1 Multiboot Image (stable, x86_64-unknown-none)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
             # Stable and no -Zbuild-std: `x86_64-unknown-none` is a real
             # freestanding target with a prebuilt `core`. This is what makes an
-            # executable image of hv1-core possible at all -- `hv1-boot` needs
+            # executable image of ih1-core possible at all -- `ih1-boot` needs
             # the `bootloader` crate, which needs nightly, and is why the Type-1
             # hypervisor went so long without ever being run.
             - name: Install Rust toolchain
@@ -969,29 +969,29 @@ jobs:
                   path: |
                       ~/.cargo/registry
                       ~/.cargo/git
-                      crates/hv1-multiboot/target
-                  key: ${{ runner.os }}-cargo-hv1-multiboot-${{ hashFiles('**/Cargo.lock') }}
+                      crates/ih1-multiboot/target
+                  key: ${{ runner.os }}-cargo-ih1-multiboot-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-multiboot-
+                      ${{ runner.os }}-cargo-ih1-multiboot-
 
-            # This crate had neither clippy nor rustfmt anywhere: `hv1-clippy`
-            # covers hv1-core only, and the workspace jobs cannot see this one
+            # This crate had neither clippy nor rustfmt anywhere: `ih1-clippy`
+            # covers ih1-core only, and the workspace jobs cannot see this one
             # because it is excluded from the workspace -- so `--all` does not
             # mean it. Most of the hypervisor's exit loop, its APIC and its
             # scheduler live here, which put the gap in the wrong place.
             - name: Check formatting
-              working-directory: crates/hv1-multiboot
+              working-directory: crates/ih1-multiboot
               run: cargo fmt -- --check
 
             - name: Run clippy on the image
-              working-directory: crates/hv1-multiboot
+              working-directory: crates/ih1-multiboot
               run: cargo clippy --release -- -D warnings
 
             # From its own directory: cargo reads .cargo/config.toml from the
             # current directory upward rather than from the manifest, and this
             # crate's target and linker script both live there.
-            - name: Build the hv1 Multiboot image
-              working-directory: crates/hv1-multiboot
+            - name: Build the ih1 Multiboot image
+              working-directory: crates/ih1-multiboot
               # `env -u`, not `RUSTFLAGS: ""`. The workflow sets
               # `RUSTFLAGS: -D warnings`, and an environment RUSTFLAGS *replaces*
               # the crate's `[target.x86_64-unknown-none] rustflags` rather than
@@ -1012,7 +1012,7 @@ jobs:
             - name: Check it is a loadable Multiboot image
               run: |
                   set -euo pipefail
-                  elf=crates/hv1-multiboot/target/x86_64-unknown-none/release/hv1-multiboot
+                  elf=crates/ih1-multiboot/target/x86_64-unknown-none/release/ih1-multiboot
 
                   class=$(readelf -h "$elf" | awk -F: '/Class:/ {print $2}' | xargs)
                   [ "$class" = "ELF64" ] || { echo "expected ELF64, got $class" >&2; exit 1; }
@@ -1034,8 +1034,8 @@ jobs:
                   fi
                   echo "loadable: ELF64, address fields present, entry $entry"
 
-    hv1-arm-test:
-        name: HV1 ARM64 Test (host)
+    ih1-arm-test:
+        name: IH1 ARM64 Test (host)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1050,16 +1050,16 @@ jobs:
                       ~/.cargo/registry
                       ~/.cargo/git
                       target
-                  key: ${{ runner.os }}-cargo-hv1-arm-test-${{ hashFiles('**/Cargo.lock') }}
+                  key: ${{ runner.os }}-cargo-ih1-arm-test-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-arm-test-
+                      ${{ runner.os }}-cargo-ih1-arm-test-
                       ${{ runner.os }}-cargo-
 
-            - name: Run hv1-arm unit tests (host)
-              run: cargo test -p hv1-arm
+            - name: Run ih1-arm unit tests (host)
+              run: cargo test -p ih1-arm
 
-    hv1-test:
-        name: HV1 Test (nightly, host)
+    ih1-test:
+        name: IH1 Test (nightly, host)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1076,16 +1076,16 @@ jobs:
                       ~/.cargo/registry
                       ~/.cargo/git
                       target
-                  key: ${{ runner.os }}-cargo-hv1-test-${{ hashFiles('**/Cargo.lock') }}
+                  key: ${{ runner.os }}-cargo-ih1-test-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-test-
+                      ${{ runner.os }}-cargo-ih1-test-
                       ${{ runner.os }}-cargo-
 
-            - name: Run hv1-core tests
-              run: cargo +nightly-2026-08-17 test -p hv1-core
+            - name: Run ih1-core tests
+              run: cargo +nightly-2026-08-17 test -p ih1-core
 
-    hv1-clippy:
-        name: HV1 Clippy (nightly)
+    ih1-clippy:
+        name: IH1 Clippy (nightly)
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1103,14 +1103,14 @@ jobs:
                       ~/.cargo/registry
                       ~/.cargo/git
                       target
-                  key: ${{ runner.os }}-cargo-hv1-clippy-${{ hashFiles('**/Cargo.lock') }}
+                  key: ${{ runner.os }}-cargo-ih1-clippy-${{ hashFiles('**/Cargo.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-cargo-hv1-clippy-
+                      ${{ runner.os }}-cargo-ih1-clippy-
                       ${{ runner.os }}-cargo-
 
-            - name: Run clippy on hv1-core
+            - name: Run clippy on ih1-core
               run: >
-                  cargo +nightly-2026-08-17 clippy -p hv1-core
+                  cargo +nightly-2026-08-17 clippy -p ih1-core
                   --target x86_64-unknown-none
                   -Zbuild-std=core,alloc
                   -Zbuild-std-features=compiler-builtins-mem

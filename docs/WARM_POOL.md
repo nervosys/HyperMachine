@@ -9,7 +9,7 @@ takes one and gives it what is its own. On the host this was measured on, that
 took a create from about 19 ms to under 1 ms.
 
 ```sh
-hv2-sandboxd --warm-pool 8 ...
+ih2-sandboxd --warm-pool 8 ...
 curl -s localhost:3980/pool      # {"target":8,"ready":8,"handedOut":0,"missed":0}
 ```
 

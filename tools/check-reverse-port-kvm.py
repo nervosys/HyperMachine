@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """A port of the caller's reached from inside a sandbox, on real KVM.
 
-Runs an owned hv2-sandboxd and one sandbox with no network interface at
+Runs an owned ih2-sandboxd and one sandbox with no network interface at
 all, and checks:
 
 1. Through the API: a caller opens `GET /sandboxes/{id}/ports/7000/reverse`
-   upgraded to hv2-reverse/1; a program in the guest connects to its
+   upgraded to ih2-reverse/1; a program in the guest connects to its
    127.0.0.1:7000; the caller is sent `+` and then the program's bytes, and
    what the caller writes back reaches the program.
-2. Through `hm sandbox vm reverse`: the caller serves HTTP on its own
+2. Through `ih sandbox vm reverse`: the caller serves HTTP on its own
    loopback, and `wget` in the guest fetches a file from 127.0.0.1:7001
    there, byte for byte, several at once.
 3. The caller gone, the guest's port is closed a few seconds later, and a
@@ -35,18 +35,18 @@ def digest(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["daemon", "hm", "kernel", "initrd", "output"]:
+    for name in ["daemon", "ih", "kernel", "initrd", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     report = {"success": False,
               "purpose": "functional verification of a reverse port forward on KVM; the times are the check's "
                          "own stopwatch and not a benchmark",
-              "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "hm", "kernel", "initrd"]},
+              "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "ih", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-reverse-port-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-reverse-port-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -84,7 +84,7 @@ def main():
         assert status == 200, (status, value)
         return value
 
-    def upgrade(sandbox, guest_port, protocol="hv2-reverse/1"):
+    def upgrade(sandbox, guest_port, protocol="ih2-reverse/1"):
         sock = socket.create_connection(("127.0.0.1", api), timeout=30)
         sock.sendall((f"GET /sandboxes/{sandbox}/ports/{guest_port}/reverse HTTP/1.1\r\n"
                       f"Host: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: {protocol}\r\n\r\n").encode())
@@ -120,7 +120,7 @@ def main():
 
         def through_api():
             sock, status, head = upgrade(sandbox, 7000)
-            assert status == 101 and "hv2-reverse/1" in head, head
+            assert status == 101 and "ih2-reverse/1" in head, head
             # The guest program: say hello, print what comes back.
             result = {}
             program = threading.Thread(target=lambda: result.update(
@@ -141,7 +141,7 @@ def main():
             return {"seconds_to_first_bytes": took}
         case("through the API: a guest program's connection reaches the caller, both ways", through_api)
 
-        def through_hm():
+        def through_ih():
             served = work / "served"
             served.mkdir()
             payload = os.urandom(512 * 1024)
@@ -150,14 +150,14 @@ def main():
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             local = server.server_address[1]
-            hm = subprocess.Popen(
-                [str(args.hm), "sandbox", "vm", "--endpoint", base, "reverse", sandbox, "--port", "7001",
+            ih = subprocess.Popen(
+                [str(args.ih), "sandbox", "vm", "--endpoint", base, "reverse", sandbox, "--port", "7001",
                  "--to", f"127.0.0.1:{local}", "--waiting", "4"],
-                stdout=subprocess.PIPE, stderr=(args.output / "hm.log").open("wb"), text=True)
-            children.append(hm)
-            ready = json.loads(hm.stdout.readline())
+                stdout=subprocess.PIPE, stderr=(args.output / "ih.log").open("wb"), text=True)
+            children.append(ih)
+            ready = json.loads(ih.stdout.readline())
             assert ready["guestPort"] == 7001, ready
-            state["hm"], state["server"] = hm, server
+            state["ih"], state["server"] = ih, server
             began = time.monotonic()
             fetched = sh(sandbox, "cd /tmp && for i in 1 2 3; do wget -q -O got-$i http://127.0.0.1:7001/file.bin & "
                                   "done; wait; sha256sum got-1 got-2 got-3")
@@ -166,11 +166,11 @@ def main():
             want = hashlib.sha256(payload).hexdigest()
             assert sums == [want] * 3, (sums, want, fetched)
             return {"fetches": 3, "bytes_each": len(payload), "seconds": took}
-        case("through hm: wget in the guest fetches from the caller's server, several at once", through_hm)
+        case("through ih: wget in the guest fetches from the caller's server, several at once", through_ih)
 
         def caller_gone():
-            state["hm"].send_signal(signal.SIGINT)
-            state["hm"].wait(timeout=30)
+            state["ih"].send_signal(signal.SIGINT)
+            state["ih"].wait(timeout=30)
             state["server"].shutdown()
             time.sleep(7)
             refused = sh(sandbox, "nc -w 2 127.0.0.1 7001 </dev/null; echo exit=$?")

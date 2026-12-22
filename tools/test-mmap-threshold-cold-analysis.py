@@ -30,8 +30,8 @@ mutations = {
     'missing-run': lambda r: r['runs'].pop(),
     'cold-budget': lambda r: r['runs'][0]['cold_report'].update(cold_start_concurrency=32),
     'idle-hold': lambda r: r['runs'][0]['cold_report'].update(memory_idle_seconds=0),
-    'template-resources': lambda r: r['runs'][0]['cold_report']['hypermachine_template_preflight'].update(memoryMB=512),
-    'cold-selection': lambda r: r['runs'][0]['cold_report']['hypermachine_template_preflight'].update(snapshot=True),
+    'template-resources': lambda r: r['runs'][0]['cold_report']['ironhypervisor_template_preflight'].update(memoryMB=512),
+    'cold-selection': lambda r: r['runs'][0]['cold_report']['ironhypervisor_template_preflight'].update(snapshot=True),
     'batch-accounting': lambda r: r['runs'][0]['cold_report']['batches'][0].update(success=False),
     'false-success': lambda r: r['runs'][0]['cold_report']['batches'][0]['samples'][0].update(cleanup_success=False),
 }

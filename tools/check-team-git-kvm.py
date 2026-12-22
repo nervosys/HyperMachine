@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A team's sandboxes use the team's Git credential, held only on the host, on real KVM.
 
-Runs one clustered hv2-sandboxd (an in-process `memory:` store, a cluster
+Runs one clustered ih2-sandboxd (an in-process `memory:` store, a cluster
 token, so a request may name its team) with `--team-git-credential
 alpha=PREFIX/team/=VAR`, `beta=PREFIX/team/=VAR` (two different tokens for the
 same prefix) and `--git-credential PREFIX/other/=VAR --git-credential-in-sandbox`
@@ -57,7 +57,7 @@ def build_initrd(base, out):
         listing = subprocess.run(["ldd", binary], capture_output=True, text=True, check=True).stdout
         require("not found" not in listing, f"{binary} has a missing dependency")
         libs |= set(re.findall(r"(?:=>\s+|^\s*)(/\S+)", listing, re.MULTILINE))
-    with tempfile.TemporaryDirectory(prefix="hm-git-initrd-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-git-initrd-") as directory:
         root = Path(directory)
         subprocess.run(["cpio", "-id", "--no-absolute-filenames", "--quiet"],
                        input=gzip.decompress(Path(base).read_bytes()), cwd=root, check=True, capture_output=True)
@@ -90,7 +90,7 @@ def main():
               "git": subprocess.check_output(["git", "--version"], text=True).strip()}
     report["input_sha256"]["driver"] = digest(__file__)
     seen = []  # (path, authorization or None)
-    work = Path(tempfile.mkdtemp(prefix="hm-git-in-sandbox-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-git-in-sandbox-", dir="/var/tmp"))
     daemons = []
     server = None
     try:
@@ -179,20 +179,20 @@ def main():
                  "--egress-upstream-ca", str(work / "root.pem"),
                  "--cluster-store", "memory:", "--cluster-namespace", "teamgit", "--node-id", "teamgit-node",
                  "--advertise-api", f"http://127.0.0.1:{api}", "--advertise-proxy", f"127.0.0.1:{proxy}",
-                 "--team-git-credential", f"alpha={base_url}/team/=HM_GIT_ALPHA",
-                 "--team-git-credential", f"beta={base_url}/team/=HM_GIT_BETA",
-                 "--git-credential", f"{base_url}/other/=HM_GIT_NODE", "--git-credential-in-sandbox"],
-                env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(initrd),
-                         HV2_CLUSTER_TOKEN=token, HM_GIT_ALPHA=f"bot:{ALPHA}", HM_GIT_BETA=f"bot:{BETA}",
-                         HM_GIT_NODE=f"bot:{NODE}", RUST_LOG="info"),
+                 "--team-git-credential", f"alpha={base_url}/team/=IH_GIT_ALPHA",
+                 "--team-git-credential", f"beta={base_url}/team/=IH_GIT_BETA",
+                 "--git-credential", f"{base_url}/other/=IH_GIT_NODE", "--git-credential-in-sandbox"],
+                env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(initrd),
+                         IH2_CLUSTER_TOKEN=token, IH_GIT_ALPHA=f"bot:{ALPHA}", IH_GIT_BETA=f"bot:{BETA}",
+                         IH_GIT_NODE=f"bot:{NODE}", RUST_LOG="info"),
                 stdout=log, stderr=log)
             daemons.append((proc, log))
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
             def call(method, path, body=None, team=None):
-                headers = {"X-Hv2-Cluster-Token": token, "Content-Type": "application/json"}
+                headers = {"X-Ih2-Cluster-Token": token, "Content-Type": "application/json"}
                 if team:
-                    headers["x-hv2-sandbox-team"] = team
+                    headers["x-ih2-sandbox-team"] = team
                 req = urllib.request.Request(f"http://127.0.0.1:{api}{path}", method=method, headers=headers,
                                              data=None if body is None else json.dumps(body).encode())
                 with opener.open(req, timeout=120) as r:

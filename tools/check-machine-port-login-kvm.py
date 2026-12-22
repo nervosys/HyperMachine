@@ -46,7 +46,7 @@ def main():
     admin_key, token, secret = (uuid.uuid4().hex for _ in range(3))
     env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "RUST_LOG": "info"}
     processes, handles = [], []
-    directory = Path(tempfile.mkdtemp(prefix="hm-machine-login-", dir="/var/tmp"))
+    directory = Path(tempfile.mkdtemp(prefix="ih-machine-login-", dir="/var/tmp"))
 
     def start(name, argv, environment):
         handle = (args.output / f"{name}.log").open("wb")
@@ -124,7 +124,7 @@ def main():
                        "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                        "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                        "--mtls-key", str(directory / "node.key")],
-              {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": token})
+              {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": token})
         control = start("control", [str(args.control), "--store", store, "--namespace", namespace,
                                     "--port", str(api_port), "--proxy-port", str(proxy_port),
                                     "--api-keys-file", str(keys),
@@ -133,7 +133,7 @@ def main():
                                     "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                                     "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                                     "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "login-node.test"],
-                        {**env, "HV2_CLUSTER_TOKEN": token})
+                        {**env, "IH2_CLUSTER_TOKEN": token})
 
         def api(method, path, body=None, status=200, timeout=300):
             conn = http.client.HTTPSConnection("127.0.0.1", api_port, context=context, timeout=timeout)

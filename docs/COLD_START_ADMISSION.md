@@ -1,6 +1,6 @@
 # Cold-start admission
 
-`hv2-sandboxd --cold-start-concurrency N` limits simultaneous cold VM boots.
+`ih2-sandboxd --cold-start-concurrency N` limits simultaneous cold VM boots.
 The option accepts 1–1024 and is disabled by default. It counts VMs, not vCPUs.
 Choose a budget for the node's CPU capacity and workload; eight is a tested
 setting on an eight-CPU shared nested-KVM fixture, not a recommended universal value.

@@ -1,4 +1,4 @@
-# Running a container image: `hm sandbox vm run`
+# Running a container image: `ih sandbox vm run`
 
 A replacement for `docker run` that has no daemon and no shared kernel. The
 image is pulled by the node from its registry (no Docker, no `docker
@@ -6,10 +6,10 @@ export`), made into a template once, and each run is a VM of its own that is
 deleted afterwards.
 
 ```
-hm sandbox vm run alpine:3.20 echo hello
-hm sandbox vm run -e MODE=test python:3.12-slim python -c 'import os; print(os.environ["MODE"])'
-hm sandbox vm run curlimages/curl --version      # ENTRYPOINT kept, your arguments after it
-hm sandbox vm run --keep golang:1.22-alpine sh   # leave the sandbox, print its ID
+ih sandbox vm run alpine:3.20 echo hello
+ih sandbox vm run -e MODE=test python:3.12-slim python -c 'import os; print(os.environ["MODE"])'
+ih sandbox vm run curlimages/curl --version      # ENTRYPOINT kept, your arguments after it
+ih sandbox vm run --keep golang:1.22-alpine sh   # leave the sandbox, print its ID
 ```
 
 It prints the command's output and exits with the command's own exit code.
@@ -36,8 +36,8 @@ It prints the command's output and exits with the command's own exit code.
 
 ## What was checked
 
-On a real KVM guest, with the real `hm` binary against an owned node, no
-Docker anywhere ([evidence](benchmarks/2026-10-19/hm-run-kvm/README.md)):
+On a real KVM guest, with the real `ih` binary against an owned node, no
+Docker anywhere ([evidence](benchmarks/2026-10-19/ih-run-kvm/README.md)):
 
 - `alpine:3.20`: output, exit code (7 stays 7), streams, `-e`, and no sandbox
   left. The first run, including the pull, the template build and the boot,
@@ -55,13 +55,13 @@ Docker anywhere ([evidence](benchmarks/2026-10-19/hm-run-kvm/README.md)):
 Both are needed together; the password is read from the environment variable,
 never from an argument, so it stays out of the process list and shell history.
 An unset or empty variable fails before anything is sent. The node does not
-store or echo the password. [Checked on KVM](benchmarks/2026-10-19/hm-registry-auth-kvm/README.md)
+store or echo the password. [Checked on KVM](benchmarks/2026-10-19/ih-registry-auth-kvm/README.md)
 against a Basic-auth registry on localhost (6 cases, 3 runs); a real registry
 is not tested.
 
 ## Compose
 
-`hm sandbox vm compose -f compose.yaml [-p NAME] up` starts each service of the
+`ih sandbox vm compose -f compose.yaml [-p NAME] up` starts each service of the
 file in a VM of its own, detached, in `depends_on` order; `down` deletes them.
 
 ```yaml
@@ -76,10 +76,10 @@ services:
 ```
 
 Sandboxes are named `PROJECT-SERVICE` and carry the metadata
-`hm.compose.project` and `hm.compose.service`, which `down` finds them by. The
+`ih.compose.project` and `ih.compose.service`, which `down` finds them by. The
 project defaults to the compose file's directory. `up` refuses a project that
 already has sandboxes, and deletes what it started if a service fails to
-start. A command's output goes to `/tmp/hm-compose.log` in the guest; `compose logs [SERVICE] [--tail N]` prints its tail.
+start. A command's output goes to `/tmp/ih-compose.log` in the guest; `compose logs [SERVICE] [--tail N]` prints its tail.
 `ports:` (short syntax) reserves a public port per container port through the
 control plane's `--native-port-range`; the gateway picks the public number, which
 `up` prints, so a requested host port is not honoured, and the command fails
@@ -91,10 +91,10 @@ port, a client of it reaches the service's listener, and `down` closes it. UDP a
 **team-scoped key is refused** (403) at the template build that an `image:`
 service starts with, so a team needs an operator to have built the template. A top-level
 `volumes:` declares named volumes (created as `PROJECT-NAME`, 9P mounts, they
-survive `down`; delete one with `hm sandbox vm volume delete`); a service mounts
+survive `down`; delete one with `ih sandbox vm volume delete`); a service mounts
 one with `data:/path`. Bind mounts, `:ro` and options are refused, volumes need a
 Linux host, and unknown keys are refused rather than ignored, and `depends_on` is start order
-only. [Checked on KVM](benchmarks/2026-10-19/hm-compose-kvm/README.md) (8 cases,
+only. [Checked on KVM](benchmarks/2026-10-19/ih-compose-kvm/README.md) (8 cases,
 3 runs).
 
 On a node that is part of a cluster with private networks (`--network`, mTLS), `up` also
@@ -117,29 +117,29 @@ are refused because the node restarts machines, not sandboxes (unit-tested only)
 
 ## Standard input: `run -i`
 
-`hm sandbox vm run -i IMAGE CMD` reads its own standard input to the end (at most 256 KiB, more is
-refused) and feeds it to the command, like `docker run -i` with a pipe: `echo hi | hm sandbox vm run -i
+`ih sandbox vm run -i IMAGE CMD` reads its own standard input to the end (at most 256 KiB, more is
+refused) and feeds it to the command, like `docker run -i` with a pipe: `echo hi | ih sandbox vm run -i
 alpine:3.20 cat`. The exec API has no stdin, so the bytes travel base64-encoded in the command line
 and the guest decodes them with its busybox. It is not interactive: nothing is sent before EOF, and
-there is no `-t`. It cannot be combined with `-p`. [Checked on KVM](benchmarks/2026-10-29/hm-run-stdin-kvm/README.md):
+there is no `-t`. It cannot be combined with `-p`. [Checked on KVM](benchmarks/2026-10-29/ih-run-stdin-kvm/README.md):
 3 of 4 runs passed (the fourth stalled in an unrelated case); input larger than the limit and a
 binary stream are NOT verified.
 
 ## Volumes: `run -v`
 
-`hm sandbox vm run -v NAME:/guest/path IMAGE CMD` mounts a named volume, creating it when the node
+`ih sandbox vm run -v NAME:/guest/path IMAGE CMD` mounts a named volume, creating it when the node
 has none; the volume is kept afterwards and the next run can mount it anywhere. Only names are
 accepted: a host directory (`-v ./data:/data`) is refused, as is a `:ro` suffix.
-[Checked on KVM](benchmarks/2026-10-29/hm-run-volume-kvm/README.md), 3 of 3 runs; several volumes and
+[Checked on KVM](benchmarks/2026-10-29/ih-run-volume-kvm/README.md), 3 of 3 runs; several volumes and
 a non-root image `USER` are NOT verified.
 
 ## Publishing a port from `run`
 
-`hm sandbox vm run -p 8080:80 IMAGE [CMD]` (like `docker run -d -p`) starts the image
+`ih sandbox vm run -p 8080:80 IMAGE [CMD]` (like `docker run -d -p`) starts the image
 detached, keeps the sandbox for `--lifetime` seconds (default 3600) and prints the
 public port; the command's output and exit code are not returned. The host side is
 ignored, the gateway picks the public port. It needs a control plane with a native port
-range and a key with a principal. [Checked on KVM](benchmarks/2026-10-28/hm-run-publish-cluster-kvm/README.md)
+range and a key with a principal. [Checked on KVM](benchmarks/2026-10-28/ih-run-publish-cluster-kvm/README.md)
 (3 cases added to the compose ports check, 9 in all, 3 runs); UDP is NOT VERIFIED.
 
 ## Not done
@@ -150,7 +150,7 @@ range and a key with a principal. [Checked on KVM](benchmarks/2026-10-28/hm-run-
 - **`-it`**: not in `run` (`-i`, `-v` and `--network PROJECT` are: see below). A `run --network PROJECT`
   joins a compose project's private network so its services resolve by bare name; it needs a
   cluster node with private networks and a key with a principal, else it fails
-  ([checked on KVM](benchmarks/2026-10-29/hm-run-network-cluster-kvm/README.md), 3 of 3 runs; the
+  ([checked on KVM](benchmarks/2026-10-29/ih-run-network-cluster-kvm/README.md), 3 of 3 runs; the
   `run` sandbox itself is not resolvable by others).
 - **`HEALTHCHECK`, `EXPOSE`, `LABEL`, `STOPSIGNAL`**: ignored. **A numeric
   or `uid:gid` USER** was not tried. Only `linux/amd64` images.
@@ -163,16 +163,16 @@ range and a key with a principal. [Checked on KVM](benchmarks/2026-10-28/hm-run-
   ignores the exec `user` field, so the command would run as root. Rebuild
   such a template.
 
-## Building from a Dockerfile: `hm sandbox vm build`
+## Building from a Dockerfile: `ih sandbox vm build`
 
 ```
-hm sandbox vm build -t myapp ./context            # prints "myapp"
-hm sandbox vm build -t myapp --build-arg MODE=test -f ci/Dockerfile .
-hm sandbox vm run --template myapp                # ENTRYPOINT + CMD
-hm sandbox vm run --template myapp other args     # replaces CMD
+ih sandbox vm build -t myapp ./context            # prints "myapp"
+ih sandbox vm build -t myapp --build-arg MODE=test -f ci/Dockerfile .
+ih sandbox vm run --template myapp                # ENTRYPOINT + CMD
+ih sandbox vm run --template myapp other args     # replaces CMD
 ```
 
-`hm` parses the Dockerfile, packs the context (honouring `.dockerignore`, in a
+`ih` parses the Dockerfile, packs the context (honouring `.dockerignore`, in a
 reproducible tar) and uploads it once, then the node pulls the `FROM` image
 and runs the steps in a VM. Supported: `FROM`, `ARG`, `ENV`, `WORKDIR`,
 `COPY`, `RUN`, `USER`, `ENTRYPOINT`, `CMD`. The node caches by the whole step
@@ -180,28 +180,28 @@ prefix, so a repeat build is quick; `--no-cache` runs every step again. A
 failing step ends the build at that step with a non-zero exit and no template.
 
 Checked on KVM, 6 cases on 3 runs
-([evidence](benchmarks/2026-10-19/hm-build-kvm/README.md)). Not done:
+([evidence](benchmarks/2026-10-19/ih-build-kvm/README.md)). Not done:
 `ADD` of a URL, `ONBUILD`; `LABEL`, `EXPOSE`,
 `HEALTHCHECK` and `VOLUME` are accepted with a warning and ignored. See the
 evidence's "Not verified" list.
 
 `ADD` of a local `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2` or `.tar.xz` unpacks it into the
 destination directory (copied aside, unpacked with the image's `tar` or busybox, removed);
-other files, a zip included, are copied whole. [Checked on KVM](benchmarks/2026-10-29/hm-build-add-archive-kvm/README.md)
+other files, a zip included, are copied whole. [Checked on KVM](benchmarks/2026-10-29/ih-build-add-archive-kvm/README.md)
 for tar and tar.gz (3 of 3 runs), and
-[bz2 and xz](benchmarks/2026-10-29/hm-build-add-bz2-xz-kvm/README.md) (3 of 3 runs, Alpine).
+[bz2 and xz](benchmarks/2026-10-29/ih-build-add-bz2-xz-kvm/README.md) (3 of 3 runs, Alpine).
 
 `SHELL ["/bin/sh", "-ec"]` (JSON form only) sets how later shell-form `RUN` and
-`CMD`/`ENTRYPOINT` lines are run; exec forms are unaffected. [Checked on KVM](benchmarks/2026-10-28/hm-build-shell-kvm/README.md)
+`CMD`/`ENTRYPOINT` lines are run; exec forms are unaffected. [Checked on KVM](benchmarks/2026-10-28/ih-build-shell-kvm/README.md)
 (one case added to the build check, 3 of 3 runs). A `RUN` may use a here-document
 (`RUN cat <<EOF > /f`, or `RUN <<EOT` to run the body as a script with `/bin/sh`);
-[checked on KVM](benchmarks/2026-10-28/hm-build-heredoc-kvm/README.md), 3 of 3 runs. `COPY <<EOF /dest` writes each
+[checked on KVM](benchmarks/2026-10-28/ih-build-heredoc-kvm/README.md), 3 of 3 runs. `COPY <<EOF /dest` writes each
 here-document as a file (named by its marker under a `/` destination; `--chmod`/`--chown` apply;
-[checked on KVM](benchmarks/2026-10-29/hm-build-copy-heredoc-kvm/README.md), 3 of 3 runs); `ADD <<EOF`
+[checked on KVM](benchmarks/2026-10-29/ih-build-copy-heredoc-kvm/README.md), 3 of 3 runs); `ADD <<EOF`
 is refused. `RUN --mount=type=bind|tmpfs|cache,target=/t` lasts for that one `RUN`: a bind source
 (`source=`, or `from=` a stage) is copied to the target first, and every target is removed
 afterwards, so an existing directory at a bind target is deleted and a cache is not kept between
-builds ([checked on KVM](benchmarks/2026-10-29/hm-build-run-mount-kvm/README.md), 3 of 3 runs);
+builds ([checked on KVM](benchmarks/2026-10-29/ih-build-run-mount-kvm/README.md), 3 of 3 runs);
 `secret`, `ssh` and `--network` are refused. The shell must exist in the image: a
 `SHELL` naming `/bin/bash` in an image without it fails at the first `RUN`.
 
@@ -216,7 +216,7 @@ COPY --from=build /out/app /usr/local/bin/app
 
 Every `FROM` starts a stage, named with `AS name`. `COPY --from=NAME` (or the
 stage's number) takes files out of an earlier stage: a file, a directory or a
-glob, as `COPY` takes them from the context. `hm` builds each earlier stage the
+glob, as `COPY` takes them from the context. `ih` builds each earlier stage the
 last one reads as a template of its own, starts a sandbox of it, tars the paths
 with the guest's busybox, reads them back and uploads them as it uploads a
 context; the stage templates are deleted when the build is done. The same files
@@ -224,14 +224,14 @@ make the same bytes, so the node's step cache is hit on a repeat build. The
 stages the last one does not read are not built.
 
 A stage may also be `FROM` an earlier stage's name: it is built on that stage's template, so
-the files carry over ([checked on KVM](benchmarks/2026-10-29/hm-from-stage-kvm/README.md), a
+the files carry over ([checked on KVM](benchmarks/2026-10-29/ih-from-stage-kvm/README.md), a
 chain of three, 7 cases, 3 of 3 runs). The later stage inherits the earlier one's `ENV`,
 `WORKDIR` and `CMD`, and its `USER` and `ENTRYPOINT`
-([checked](benchmarks/2026-10-29/hm-from-stage-user-kvm/README.md), 3 of 3 runs; overriding them in
+([checked](benchmarks/2026-10-29/ih-from-stage-user-kvm/README.md), 3 of 3 runs; overriding them in
 the later stage is NOT verified).
 
 Refused, by name: `COPY --from=IMAGE` (copying out of an image that is not a stage), and a path the
 stage does not have (the build fails, naming the path). A copy is limited to 64
 MiB, and is read through the guest's exec in pieces, so it is slow for
-large trees. [Checked on KVM](benchmarks/2026-10-28/hm-multistage-kvm/README.md):
+large trees. [Checked on KVM](benchmarks/2026-10-28/ih-multistage-kvm/README.md):
 5 cases on 3 runs.

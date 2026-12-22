@@ -1,16 +1,16 @@
 # gRPC API
 
-HyperMachine provides a high-performance gRPC API for low-latency operations.
+IronHypervisor provides a high-performance gRPC API for low-latency operations.
 
 ## Service Definition
 
-The service is defined in `crates/hv2-api/proto/vm.proto`, which is the
+The service is defined in `crates/ih2-api/proto/vm.proto`, which is the
 authority: generate clients from that file rather than from this page.
 
 ```protobuf
 syntax = "proto3";
 
-package hv2.v1;
+package ih2.v1;
 
 service VMService {
   rpc CreateVM(CreateVMRequest) returns (CreateVMResponse);
@@ -34,7 +34,7 @@ suspends a running vCPU, the same reason their REST equivalents return 500.
 
 ### What an earlier version of this page described
 
-A `HyperMachine` service in package `hypermachine.v1`, with `CreateVm`,
+A `IronHypervisor` service in package `ironhypervisor.v1`, with `CreateVm`,
 `GetVm`, `DeleteVm`, `ExecCommand`, `ExecStream`, `UploadFile`,
 `DownloadFile`, `CreateSnapshot`, `RestoreSnapshot`, `ListSnapshots` and
 `ConsoleStream`, plus its own message definitions.
@@ -50,12 +50,12 @@ REST instead -- see `docs/src/api/rest.md`.
 
 ## Client Usage
 
-Generated from `crates/hv2-api/proto/vm.proto` by `tonic`, so the client type
-is `vm_service_client::VmServiceClient` in package `hv2.v1`.
+Generated from `crates/ih2-api/proto/vm.proto` by `tonic`, so the client type
+is `vm_service_client::VmServiceClient` in package `ih2.v1`.
 
 ```rust
 use tonic::transport::Channel;
-// from tonic::include_proto!("hv2.v1")
+// from tonic::include_proto!("ih2.v1")
 use proto::vm_service_client::VmServiceClient;
 use proto::{CreateVmRequest, StreamEventsRequest, VmConfig};
 
@@ -97,7 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 their own language, and the wire names are the proto's.
 
 Clients in other languages generate from the same file. Point `protoc` at
-`crates/hv2-api/proto/vm.proto` rather than transcribing a definition from
+`crates/ih2-api/proto/vm.proto` rather than transcribing a definition from
 documentation, which is how this page came to describe a service that does not
 exist.
 
@@ -121,7 +121,7 @@ The gRPC server takes one setting, its port:
 grpc_port = 50051
 ```
 
-`HV2_GRPC_PORT` sets the same thing from the environment.
+`IH2_GRPC_PORT` sets the same thing from the environment.
 
 Nothing else about it is configurable. `grpc::serve` is handed an address and
 nothing more, so there is no maximum message size, no keepalive interval, and

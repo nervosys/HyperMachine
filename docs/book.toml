@@ -1,5 +1,5 @@
 [book]
-title = "HyperMachine Documentation"
+title = "IronHypervisor Documentation"
 authors = ["NERVOSYS, LLC"]
 description = "Agentic hypervisors for autonomous AI systems"
 language = "en"
@@ -12,9 +12,9 @@ create-missing = true
 [output.html]
 default-theme = "rust"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/nervosys/HyperMachine"
-edit-url-template = "https://github.com/nervosys/HyperMachine/edit/master/docs/{path}"
-site-url = "/HyperMachine/"
+git-repository-url = "https://github.com/nervosys/IronHypervisor"
+edit-url-template = "https://github.com/nervosys/IronHypervisor/edit/master/docs/{path}"
+site-url = "/IronHypervisor/"
 additional-css = ["theme/custom.css"]
 
 [output.html.print]

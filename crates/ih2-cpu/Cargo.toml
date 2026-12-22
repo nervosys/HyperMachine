@@ -1,0 +1,26 @@
+[package]
+name = "ih2-cpu"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "IronHypervisor CPU virtualization and instruction decoding"
+
+[dependencies]
+ih2-core = { path = "../ih2-core", version = "1.2.0" }
+
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "instruction_test"
+path = "examples/instruction_test.rs"

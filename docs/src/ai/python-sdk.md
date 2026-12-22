@@ -1,23 +1,23 @@
 # Python SDK
 
-The HyperMachine Python SDK provides a high-level interface for managing virtual machines.
+The IronHypervisor Python SDK provides a high-level interface for managing virtual machines.
 
 ## Installation
 
 ```bash
-pip install hypermachine
+pip install ironhypervisor
 ```
 
 ## Quick Start
 
 ```python
-from hypermachine import HyperMachine
+from ironhypervisor import IronHypervisor
 
-# Connect to HyperMachine
-hm = HyperMachine("http://localhost:8080", api_key="your-api-key")
+# Connect to IronHypervisor
+ih = IronHypervisor("http://localhost:8080", api_key="your-api-key")
 
 # Create a VM
-vm = hm.create_vm(
+vm = ih.create_vm(
     name="my-sandbox",
     cpu=4,
     memory="8G",
@@ -36,18 +36,18 @@ vm.stop()
 vm.delete()
 ```
 
-## HyperMachine Client
+## IronHypervisor Client
 
 ### Connection
 
 ```python
-from hypermachine import HyperMachine
+from ironhypervisor import IronHypervisor
 
 # Basic connection
-hm = HyperMachine("http://localhost:8080", api_key="your-key")
+ih = IronHypervisor("http://localhost:8080", api_key="your-key")
 
 # With TLS
-hm = HyperMachine(
+ih = IronHypervisor(
     "https://localhost:8443",
     api_key="your-key",
     verify_ssl=True,
@@ -56,9 +56,9 @@ hm = HyperMachine(
 
 # From environment
 import os
-hm = HyperMachine(
-    os.environ["HM_URL"],
-    api_key=os.environ["HM_API_KEY"]
+ih = IronHypervisor(
+    os.environ["IH_URL"],
+    api_key=os.environ["IH_API_KEY"]
 )
 ```
 
@@ -66,7 +66,7 @@ hm = HyperMachine(
 
 ```python
 # Create VM with all options
-vm = hm.create_vm(
+vm = ih.create_vm(
     name="ml-workstation",
     cpu=8,
     memory="32G",
@@ -78,15 +78,15 @@ vm = hm.create_vm(
 )
 
 # List VMs
-vms = hm.list_vms()
+vms = ih.list_vms()
 for vm in vms:
     print(f"{vm.name}: {vm.status}")
 
 # Get specific VM
-vm = hm.get_vm("my-sandbox")
+vm = ih.get_vm("my-sandbox")
 
 # Find VM by name
-vm = hm.find_vm(name="my-sandbox")
+vm = ih.find_vm(name="my-sandbox")
 ```
 
 ## VM Object
@@ -252,7 +252,7 @@ ws_url = vm.console_websocket()
 
 ```python
 # Automatic cleanup
-with hm.create_vm("temp-sandbox", cpu=2, memory="4G") as vm:
+with ih.create_vm("temp-sandbox", cpu=2, memory="4G") as vm:
     vm.start()
     result = vm.exec("python -c 'print(1+1)'")
     print(result.stdout)  # 2
@@ -263,16 +263,16 @@ with hm.create_vm("temp-sandbox", cpu=2, memory="4G") as vm:
 
 ```python
 import asyncio
-from hypermachine import AsyncHyperMachine
+from ironhypervisor import AsyncIronHypervisor
 
 async def main():
-    hm = AsyncHyperMachine("http://localhost:8080", api_key="your-key")
+    ih = AsyncIronHypervisor("http://localhost:8080", api_key="your-key")
     
     # Create VMs in parallel
     vms = await asyncio.gather(
-        hm.create_vm("vm-1", cpu=2, memory="4G"),
-        hm.create_vm("vm-2", cpu=2, memory="4G"),
-        hm.create_vm("vm-3", cpu=2, memory="4G"),
+        ih.create_vm("vm-1", cpu=2, memory="4G"),
+        ih.create_vm("vm-2", cpu=2, memory="4G"),
+        ih.create_vm("vm-3", cpu=2, memory="4G"),
     )
     
     # Start all VMs
@@ -292,15 +292,15 @@ asyncio.run(main())
 ## Error Handling
 
 ```python
-from hypermachine import (
-    HyperMachineError,
+from ironhypervisor import (
+    IronHypervisorError,
     VMNotFoundError,
     VMAlreadyRunningError,
     QuotaExceededError,
 )
 
 try:
-    vm = hm.get_vm("nonexistent")
+    vm = ih.get_vm("nonexistent")
 except VMNotFoundError:
     print("VM not found")
 
@@ -310,7 +310,7 @@ except VMAlreadyRunningError:
     print("VM is already running")
 
 try:
-    hm.create_vm("test", cpu=1000, memory="1TB")
+    ih.create_vm("test", cpu=1000, memory="1TB")
 except QuotaExceededError as e:
     print(f"Quota exceeded: {e.message}")
 ```
@@ -318,7 +318,7 @@ except QuotaExceededError as e:
 ## Configuration
 
 ```python
-from hypermachine import HyperMachine, Config
+from ironhypervisor import IronHypervisor, Config
 
 config = Config(
     timeout=60,
@@ -327,7 +327,7 @@ config = Config(
     verify_ssl=True,
 )
 
-hm = HyperMachine(
+ih = IronHypervisor(
     "https://localhost:8443",
     api_key="your-key",
     config=config

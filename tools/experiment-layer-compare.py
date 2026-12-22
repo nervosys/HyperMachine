@@ -15,7 +15,7 @@ def generate(root, context, patch):
         path=(root/name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
             raise ValueError('accepted source differs: '+name)
-    name='crates/hv2-core/src/vm.rs'
+    name='crates/ih2-core/src/vm.rs'
     original=(root/name).read_bytes().decode('utf-8')
     start=original.index('        } else if let Some(base) = &snapshot.header.memory_base {')
     end=original.index('        } else {\n            let page_size = snapshot_file::PAGE_SIZE;',start)
