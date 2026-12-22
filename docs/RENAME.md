@@ -152,6 +152,7 @@ during the upgrade: request it again.
    "IronHypervisor sandbox egress CA". A CA loaded from a file is used as it
    is.
 
-The repository moves from `github.com/nervosys/HyperMachine` to
+The repository moved from `github.com/nervosys/HyperMachine` to
 `github.com/nervosys/IronHypervisor`. GitHub redirects the old URL for
-clones, fetches and links.
+clones, fetches and links, but update pinned URLs anyway: the redirect
+breaks if a new repository ever takes the old name.

@@ -3232,8 +3232,8 @@ did not break and use nightly for different tooling.
 - **CI/CD**: Build, test, security audit, coverage, benchmarks, release, and deploy workflows
 - **Security**: `cargo-deny` configuration, Dependabot, seccomp filtering, capability-based access
 
-[Unreleased]: https://github.com/nervosys/HyperMachine/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/nervosys/HyperMachine/compare/v0.3.0...v1.0.0
-[0.3.0]: https://github.com/nervosys/HyperMachine/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/nervosys/HyperMachine/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/nervosys/HyperMachine/releases/tag/v0.1.0
+[Unreleased]: https://github.com/nervosys/IronHypervisor/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/nervosys/IronHypervisor/compare/v0.3.0...v1.0.0
+[0.3.0]: https://github.com/nervosys/IronHypervisor/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/nervosys/IronHypervisor/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/nervosys/IronHypervisor/releases/tag/v0.1.0
