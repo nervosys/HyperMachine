@@ -29,9 +29,10 @@ fn errno() -> Errno {
 }
 
 /// The directory under the backing root the server keeps for itself, hidden
-/// from the sandbox.
-pub const PRIVATE_DIR: &str = ".ih2";
-const PRIVATE_NAME: &[u8] = b".hv2";
+/// from the sandbox. Its name predates the IronHypervisor rename and is kept,
+/// because disks written before it already hold this directory.
+pub const PRIVATE_DIR: &str = ".hv2";
+const PRIVATE_NAME: &[u8] = PRIVATE_DIR.as_bytes();
 
 /// A name the kernel sent, checked and made ready for a syscall.
 fn component(name: &[u8]) -> R<CString> {
@@ -341,7 +342,7 @@ impl Fs {
         }
     }
 
-    /// The name `.ih2` in the root is the server's own.
+    /// The name [`PRIVATE_DIR`] in the root is the server's own.
     fn hidden(parent: u64, name: &[u8]) -> bool {
         parent == abi::ROOT_ID && name == PRIVATE_NAME
     }

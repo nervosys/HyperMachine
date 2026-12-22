@@ -57,7 +57,7 @@ def main():
         with response: return response.status
 
     def reference(target):
-        return hmac.new(key, b"IronHypervisor access resource v1\0sandbox\0" + target.encode(), hashlib.sha256).hexdigest()
+        return hmac.new(key, b"HyperMachine access resource v1\0sandbox\0" + target.encode(), hashlib.sha256).hexdigest()
 
     try:
         for setting in ["bad", "TRUE", "1", "true"]:
@@ -124,7 +124,7 @@ def main():
                         record["prev"] = previous.hex()
                         source = record["source"].encode()
                         canonical = json.dumps(record["event"], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-                        message = b"IronHypervisor audit chain v1\0" + struct.pack(">QQI", record["seq"], record["timestamp_ms"], len(source)) + source + previous + canonical
+                        message = b"HyperMachine audit chain v1\0" + struct.pack(">QQI", record["seq"], record["timestamp_ms"], len(source)) + source + previous + canonical
                         previous = hmac.new(key, message, hashlib.sha256).digest()
                         record["mac"] = previous.hex()
                         lines.append(json.dumps(record).encode())

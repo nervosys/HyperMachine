@@ -574,8 +574,8 @@ fn the_servers_own_names_and_attributes_are_out_of_reach() {
         &format!(
             "cd {mnt}
             ls -A | tr '\\n' ' '; echo
-            if mkdir .ih2 2>/dev/null; then echo made; fi
-            if ls .ih2 >/dev/null 2>&1; then echo seen; fi
+            if mkdir .hv2 2>/dev/null; then echo made; fi
+            if ls .hv2 >/dev/null 2>&1; then echo seen; fi
             "
         ),
     )

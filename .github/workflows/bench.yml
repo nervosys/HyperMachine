@@ -236,7 +236,11 @@ jobs:
       - name: Run baseline benchmarks
         working-directory: baseline
         run: |
-          cargo bench -p ih2-core --bench crypto_bench -- --noplot --save-baseline baseline
+          # The base branch may predate the IronHypervisor rename, when this
+          # crate was hv2-core; Criterion keys results by benchmark name, so
+          # either package's results compare with this branch's.
+          $package = if (Test-Path crates/ih2-core) { 'ih2-core' } else { 'hv2-core' }
+          cargo bench -p $package --bench crypto_bench -- --noplot --save-baseline baseline
 
       - name: Copy baseline results to PR directory
         run: |

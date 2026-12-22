@@ -37,7 +37,7 @@ export IH2_ACCESS_AUDIT_RESOURCES=true
 
 Protected routes containing `/sandboxes/{id}` (including the `/v2` variants)
 then add `sandbox_ref` to both admission and completion records. This is lowercase
-HMAC-SHA256 over `IronHypervisor access resource v1\0sandbox\0` followed by the
+HMAC-SHA256 over `HyperMachine access resource v1\0sandbox\0` followed by the
 UTF-8 decoded ID, under the audit key. The reference is stable across restart and
 instances using the same key; key rotation changes it. Raw IDs, checkpoint names,
 domains, queries and bodies remain excluded. The retained attribution key is

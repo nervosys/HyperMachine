@@ -1312,7 +1312,7 @@ rm -f "$file"
                         events = [json.loads(line)["event"] for line in raw.splitlines()]
                         refs = [e for e in events if "sandbox_ref" in e]
                         assert refs, "no sandbox references recorded"
-                        target = hmac.new(bytes.fromhex("42" * 32), b"IronHypervisor access resource v1\0sandbox\0" + id.encode(), hashlib.sha256).hexdigest()
+                        target = hmac.new(bytes.fromhex("42" * 32), b"HyperMachine access resource v1\0sandbox\0" + id.encode(), hashlib.sha256).hexdigest()
                         target_events = [e for e in refs if e["sandbox_ref"] == target]
                         assert len(target_events) >= 4, "guest target not correlated across operations"
                         assert id.encode() not in raw, "raw sandbox ID recorded"

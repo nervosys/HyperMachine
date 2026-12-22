@@ -27,7 +27,7 @@ def verify(data, key, sandbox_id=None):
     if sandbox_id is not None:
         encoded = sandbox_id.encode()
         require(0 < len(encoded) <= 256, "sandbox ID must contain 1 to 256 UTF-8 bytes")
-        target = hmac.new(key, b"IronHypervisor access resource v1\0sandbox\0" + encoded, hashlib.sha256).hexdigest()
+        target = hmac.new(key, b"HyperMachine access resource v1\0sandbox\0" + encoded, hashlib.sha256).hexdigest()
     previous = bytes(32)
     pending = {}
     statuses = {}
@@ -50,7 +50,7 @@ def verify(data, key, sandbox_id=None):
         source = record["source"].encode()
         canonical = json.dumps(record["event"], sort_keys=True, ensure_ascii=False,
             separators=(",", ":"), allow_nan=False).encode()
-        message = (b"IronHypervisor audit chain v1\0" + struct.pack(">QQI", record["seq"],
+        message = (b"HyperMachine audit chain v1\0" + struct.pack(">QQI", record["seq"],
             record["timestamp_ms"], len(source)) + source + previous + canonical)
         calculated = hmac.new(key, message, hashlib.sha256).digest()
         require(hmac.compare_digest(calculated, bytes.fromhex(record["mac"])), "audit MAC mismatch")
