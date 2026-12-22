@@ -7,7 +7,7 @@ observer), or by a named `preset` that expands to both (read-only, developer,
 machines, admin). The first cases treat each scope as the nearest thing to a
 preset; the "named preset" cases then use the real presets, and a policy file
 with an unknown preset (at start and at SIGHUP reload). It runs an owned Redis,
-one hv2-sandboxd node and hv2-control-plane over verified TLS and node mTLS,
+one ih2-sandboxd node and ih2-control-plane over verified TLS and node mTLS,
 issues one key per scope and per role, and then, through the control plane's
 public API only, checks for each key one operation it must be allowed and
 operations it must be refused (403), plus 401 for an unknown and an expired key.
@@ -119,7 +119,7 @@ def main():
                     raise
                 time.sleep(0.2)
 
-    with tempfile.TemporaryDirectory(prefix="hm-keyroles-kvm-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-keyroles-kvm-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -213,14 +213,14 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             control_proc = start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": keys["legacy_admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["legacy_admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -448,7 +448,7 @@ def main():
                 refused = subprocess.run(
                     [str(args.control), "--store", store, "--namespace", namespace + "-bad", "--port", str(port()),
                      "--proxy-port", str(port()), "--api-keys-file", str(bad_file)],
-                    env={**env, "HV2_CLUSTER_TOKEN": keys["token"]}, stdin=subprocess.DEVNULL,
+                    env={**env, "IH2_CLUSTER_TOKEN": keys["token"]}, stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
                 out = refused.stdout.decode("utf-8", "replace")
                 extra("a policy file with an unknown preset: the control plane refuses to start",
@@ -471,7 +471,7 @@ def main():
                     refused = subprocess.run(
                         [str(args.control), "--store", store, "--namespace", namespace + "-bad", "--port", str(port()),
                          "--proxy-port", str(port()), "--api-keys-file", str(bad_file)],
-                        env={**env, "HV2_CLUSTER_TOKEN": keys["token"]}, stdin=subprocess.DEVNULL,
+                        env={**env, "IH2_CLUSTER_TOKEN": keys["token"]}, stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
                     out = refused.stdout.decode("utf-8", "replace")
                     extra(f"a policy file with a {label}: the control plane refuses to start",

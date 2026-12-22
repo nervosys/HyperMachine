@@ -1,22 +1,22 @@
 # Jobs: a durable queue of sandboxed host work
 
-`hm jobs` queues programs and runs them on workers. Each job runs under the process sandbox,
-with the same limits, network and filesystem policy as `hm sandbox run` (see
+`ih jobs` queues programs and runs them on workers. Each job runs under the process sandbox,
+with the same limits, network and filesystem policy as `ih sandbox run` (see
 [SANDBOXES.md](SANDBOXES.md)). There is no VM, no daemon and no database. The queue is a
 directory, and every client and worker that names the same directory shares it, across
 processes, users and restarts.
 
 ```
-hm jobs [--store DIR] submit SPEC.json|-        # prints the job's ID
-hm jobs [--store DIR] list [--state S] [--json]
-hm jobs [--store DIR] status ID [--json]         # --json adds the spec
-hm jobs [--store DIR] logs ID [--follow] [--stderr]
-hm jobs [--store DIR] cancel ID
-hm jobs [--store DIR] worker [--labels gpu,cpu] [--concurrency N] [--lease-secs 30]
-hm jobs [--store DIR] serve [--addr 127.0.0.1:7878] [--token T]   # REST, below
+ih jobs [--store DIR] submit SPEC.json|-        # prints the job's ID
+ih jobs [--store DIR] list [--state S] [--json]
+ih jobs [--store DIR] status ID [--json]         # --json adds the spec
+ih jobs [--store DIR] logs ID [--follow] [--stderr]
+ih jobs [--store DIR] cancel ID
+ih jobs [--store DIR] worker [--labels gpu,cpu] [--concurrency N] [--lease-secs 30]
+ih jobs [--store DIR] serve [--addr 127.0.0.1:7878] [--token T]   # REST, below
 ```
 
-The store is `--store DIR`, then `$HM_JOBS_DIR`, then `~/.hypermachine/jobs`.
+The store is `--store DIR`, then `$IH_JOBS_DIR`, then `~/.ironhypervisor/jobs`.
 
 ## A job spec
 
@@ -38,7 +38,7 @@ The store is `--store DIR`, then `$HM_JOBS_DIR`, then `~/.hypermachine/jobs`.
 **Fields:**
 - **`command`** runs directly, not through a shell.
 - **`not_before_ms`** optionally sets the earliest start as an unsigned Unix epoch
-  timestamp in milliseconds, through both `hm jobs submit` and the REST API.
+  timestamp in milliseconds, through both `ih jobs submit` and the REST API.
   Omit it for immediate eligibility. The timestamp is stored with the job and
   survives worker/client restarts; future jobs remain queued without using an
   attempt or blocking eligible jobs. Workers use their host wall clock and poll
@@ -48,7 +48,7 @@ The store is `--store DIR`, then `$HM_JOBS_DIR`, then `~/.hypermachine/jobs`.
   are not implemented.
 - **`env`** is added over a minimal base (`PATH`, `HOME`, `TEMP` and, on Windows,
   `SystemRoot`). Nothing else crosses from the worker's own environment.
-- **`HM_JOB_ID`** is always set, so a program can record which job produced its output.
+- **`IH_JOB_ID`** is always set, so a program can record which job produced its output.
 - **`labels`**: only a worker that offers every label takes the job.
 - **`max_attempts`** counts starts, including restarts after a worker is lost. It is 1 by
   default, so a program that is not safe to run twice is not run twice unless the spec says so.
@@ -90,7 +90,7 @@ a claim.
 
 **Leases.** A running job's worker renews its lease every 5 seconds. A job whose lease is older
 than `--lease-secs` (at least 15) has lost its worker. The next claim by a worker, or
-a local `hm jobs list`, requeues it or fails it once `max_attempts` is spent. The REST
+a local `ih jobs list`, requeues it or fails it once `max_attempts` is spent. The REST
 listing only reads, so it never does this.
 
 The lease names the attempt. A worker that was only slow, and finds its job requeued, kills
@@ -105,7 +105,7 @@ half of one.
 
 ## REST
 
-`hm jobs serve` mirrors the CLI under `/api/v1/jobs`:
+`ih jobs serve` mirrors the CLI under `/api/v1/jobs`:
 
 | Request | Result |
 |---|---|
@@ -116,36 +116,36 @@ half of one.
 | `POST /api/v1/jobs/{id}/cancel` | `202` with the job's state |
 
 Submitting a job runs a program on the workers' hosts, so the endpoint is remote execution.
-With `--token` (or `HM_JOBS_TOKEN`), every request must carry
+With `--token` (or `IH_JOBS_TOKEN`), every request must carry
 `Authorization: Bearer <token>` or `x-api-key: <token>`, compared in constant time. `serve`
 refuses to listen anywhere but loopback without a token.
 
 ## Shields
 
-`hm jobs serve --shield-dir DIR` keeps the store's shields in `DIR` and serves the `/shields`
-routes hv2-sandboxd serves, behind the same token, so `hm shield --endpoint` works against it.
-`hm jobs worker --shield-dir DIR` (Linux) enforces them on every job it runs: each trapped
+`ih jobs serve --shield-dir DIR` keeps the store's shields in `DIR` and serves the `/shields`
+routes ih2-sandboxd serves, behind the same token, so `ih shield --endpoint` works against it.
+`ih jobs worker --shield-dir DIR` (Linux) enforces them on every job it runs: each trapped
 system call asks the shields in force at that moment, for a sandbox named by the job's id.
 Workers only read the registry, refusing one that rolls its log back, and write their hits to
-`DIR/hits/`. See [SHIELDS.md](SHIELDS.md#system-calls-in-jobs-hm-jobs-worker---shield-dir).
+`DIR/hits/`. See [SHIELDS.md](SHIELDS.md#system-calls-in-jobs-ih-jobs-worker---shield-dir).
 
 A worker run as root with `--run-as USER` (Linux) runs every job as `USER` in a cgroup root
 made, which the job can neither write, divide nor leave, and with `--shield-dir` also puts the
 shields' hook rules (BPF LSM) on each job's cgroup before the job starts. See
-[SHIELDS.md](SHIELDS.md#hooks-in-jobs-hm-jobs-worker---run-as-user---shield-dir).
+[SHIELDS.md](SHIELDS.md#hooks-in-jobs-ih-jobs-worker---run-as-user---shield-dir).
 
 ## VM scheduling implementation requirements
 
 Interval publication is available through the CLI:
 
 ```text
-hm jobs --store DIR schedule create NAME interval.json
-hm jobs --store DIR schedule list --limit 100
-hm jobs --store DIR schedule status NAME
-hm jobs --store DIR schedule publish NAME --limit 100
-hm jobs --store DIR schedule watch NAME --limit 100 --poll-ms 1000
-hm jobs --store DIR schedule cancel NAME
-hm jobs --store DIR schedule occurrences NAME --after-ms 1234567890000 --limit 100
+ih jobs --store DIR schedule create NAME interval.json
+ih jobs --store DIR schedule list --limit 100
+ih jobs --store DIR schedule status NAME
+ih jobs --store DIR schedule publish NAME --limit 100
+ih jobs --store DIR schedule watch NAME --limit 100 --poll-ms 1000
+ih jobs --store DIR schedule cancel NAME
+ih jobs --store DIR schedule occurrences NAME --after-ms 1234567890000 --limit 100
 ```
 
 An interval spec contains `first_ms`, `every_ms`, optional `missed_policy`
@@ -154,7 +154,7 @@ An interval spec contains `first_ms`, `every_ms`, optional `missed_policy`
 clock; `--now-ms` supplies an explicit Unix millisecond horizon for replay or
 testing. Limits must be 1-1024. Names are immutable: duplicate creation fails.
 Publication stores occurrence records and does not enqueue or execute jobs.
-The existing `hm jobs worker` does not consume these records.
+The existing `ih jobs worker` does not consume these records.
 
 An optional `vm` target is preserved in the schedule and each occurrence:
 
@@ -178,10 +178,10 @@ OS. VM targets reject host sandbox settings and host graceful-stop files rather
 than ignoring them. Existing schedules without `vm` retain their schema behavior.
 
 Operator profiles can be checked with
-`hm jobs schedule profile-check profiles.json local`. A profile file contains:
+`ih jobs schedule profile-check profiles.json local`. A profile file contains:
 
 ```json
-{"profiles":{"local":{"endpoint":"https://node.example","api_key_env":"HV2_API_KEY","ca":"node-ca.pem","request_timeout_secs":120}}}
+{"profiles":{"local":{"endpoint":"https://node.example","api_key_env":"IH2_API_KEY","ca":"node-ca.pem","request_timeout_secs":120}}}
 ```
 
 `api_key_env` and `ca` are optional; configured key variables must be set and
@@ -211,7 +211,7 @@ reused. Interrupted publishers may leave uncommitted records, which committed
 occurrence reads exclude. Under sustained competing commits, cancellation can
 return a conflict after 32 attempts and must be retried.
 
-The same publication operations are served by `hm jobs serve`, with its existing
+The same publication operations are served by `ih jobs serve`, with its existing
 bearer-token requirement applied to every schedule route:
 
 | Request | Result |
@@ -254,19 +254,19 @@ job execution or schedule update yet. Automatic publication
 currently runs through `schedule watch`.
 
 Full VM scheduling remains incomplete. Inspection on 2026-10-01 found that
-`hv2-jobs/src/worker.rs::run_job` launches a local `ProcessSandbox`; its
+`ih2-jobs/src/worker.rs::run_job` launches a local `ProcessSandbox`; its
 cancellation and lease-loss watcher controls that local process. Launching
-`hm sandbox vm exec` from this worker would not transfer those guarantees to
+`ih sandbox vm exec` from this worker would not transfer those guarantees to
 the guest. The daemon's `/exec` response contains output, exit status and a
 timeout flag, but no process handle for later reconciliation.
 
-The existing `hv2-api/src/envd_process.rs` service offers guest process start,
+The existing `ih2-api/src/envd_process.rs` service offers guest process start,
 connection, PID/tag selection and SIGTERM/SIGKILL. Its running-process registry
 is host memory and removes processes after exit. A scheduler must therefore
 add durable reconciliation and completion records rather than treating this
 registry as persistent job state.
 
-The `hv2-jobs::dispatch` library now provides durable claims and immutable guest
+The `ih2-jobs::dispatch` library now provides durable claims and immutable guest
 completion receipts. `claim_vm_occurrence` accepts only committed occurrences
 with VM targets and grants one exclusive claim. `vm_dispatch_state` recovers the
 claim and optional result; `complete_vm_occurrence` checks its claim token and
@@ -281,13 +281,13 @@ schedules targeting one VM are not mutually excluded. It does not establish that
 background descendants or external side effects have stopped after a command exits.
 
 ```text
-hm jobs --store DIR schedule dispatch NAME SCHEDULED_MS --profiles profiles.json --worker operator
+ih jobs --store DIR schedule dispatch NAME SCHEDULED_MS --profiles profiles.json --worker operator
 ```
 
 For automatic publication and dispatch:
 
 ```text
-hm jobs --store DIR schedule worker NAME --profiles profiles.json --worker operator --limit 100 --poll-ms 1000
+ih jobs --store DIR schedule worker NAME --profiles profiles.json --worker operator --limit 100 --poll-ms 1000
 ```
 
 The worker requires a VM target and validates the profile deadline before
@@ -322,7 +322,7 @@ configuration and requires the HTTP deadline to exceed the guest timeout before
 claiming, then connects (resuming a paused VM through the existing API), extending
 the sandbox lifetime to guest timeout plus 60 seconds, and sends `/exec` once.
 Arguments, environment assignments and the working directory are shell-quoted;
-`HM_JOB_ID` is set to the schedule name and scheduled time. Results are JSON with
+`IH_JOB_ID` is set to the schedule name and scheduled time. Results are JSON with
 guest stdout/stderr, exit code and timeout status. A completed API operation exits
 successfully even for a nonzero guest exit; inspect the recorded guest result.
 
@@ -331,7 +331,7 @@ leave it unresolved and a second dispatch is rejected. Server error bodies and
 connection descriptor tokens are not returned. Completion status is durable;
 Receipts retain up to 65536 bytes of UTF-8 stdout and stderr per stream, with
 explicit truncation flags and character-safe boundaries. Read them using
-`hm jobs --store DIR schedule receipt NAME SCHEDULED_MS`. Legacy receipts report
+`ih jobs --store DIR schedule receipt NAME SCHEDULED_MS`. Legacy receipts report
 missing output as null. Persisted completions are validated on recovery as well
 as publication: invalid exit codes or oversized stored output produce a
 corruption error and block selection and claiming of later work. This detects
@@ -348,7 +348,7 @@ also verified paused-guest resume, literal environment values, exit code 7,
 durable stdout recovery, duplicate refusal and preserved history after cancellation.
 The Linux shell regression runs a literal executable containing `=` from a
 directory containing spaces, with quotes and command-substitution text in its
-environment and argument. It verifies unchanged literal values, `HM_JOB_ID` and
+environment and argument. It verifies unchanged literal values, `IH_JOB_ID` and
 exit code 7. The command uses an explicit `/bin/sh` under `env` so an executable
 containing `=` cannot be consumed as another environment assignment. This is a
 host shell test; it does not establish real guest or KVM behavior.
@@ -357,7 +357,7 @@ An operator can record an independently verified completion without executing
 or retrying the guest command:
 
 ```text
-hm jobs --store DIR schedule record-result NAME SCHEDULED_MS verified-result.json
+ih jobs --store DIR schedule record-result NAME SCHEDULED_MS verified-result.json
 ```
 
 The JSON uses the completion receipt schema, including the exact `claim_token`
@@ -394,7 +394,7 @@ remain unimplemented. Operator-recorded completion is the limited interface abov
 execution or external side effects. Schedule cancellation preserves previously
 committed occurrences and does not revoke their dispatch claims.
 
-The `hv2-jobs::schedule` module now provides immutable interval schedules and
+The `ih2-jobs::schedule` module now provides immutable interval schedules and
 stable occurrence records keyed by schedule ID and scheduled Unix milliseconds.
 `Store::create_interval_schedule`, `interval_schedule` and
 `record_interval_occurrence` are library APIs; the CLI supports explicit bounded
@@ -475,7 +475,7 @@ these acceptance criteria.
 
 ## Existing host-job verification
 
-`cargo test -p hm-cli --test jobs_schedule` passes on Windows and Linux.
+`cargo test -p ih-cli --test jobs_schedule` passes on Windows and Linux.
 It invokes the shipped binary in separate processes to verify schedule creation,
 duplicate rejection, bounded publication, persisted status, occurrence pages,
 invalid-limit/path rejection, and an empty runnable job queue.
@@ -497,7 +497,7 @@ after an execution API failure. It is a protocol fixture, not a guest execution 
 
 **`tools/e2e-jobs.sh`** passes 18 of 18 checks on Windows (Git Bash) and on Linux as an
 unprivileged user:
-- A job runs; its stdout, stderr and `HM_JOB_ID` are kept.
+- A job runs; its stdout, stderr and `IH_JOB_ID` are kept.
 - A failing job records its exit code.
 - A `gpu` job waits until a worker offering `gpu` takes it.
 - A graceful stop creates its file, the program exits by itself, and the job is `cancelled`.
@@ -505,7 +505,7 @@ unprivileged user:
 - The REST mirror submits, lists, cancels, streams logs, and refuses requests without its
   token.
 
-**`hv2-jobs`** has 39 unit tests, passing on Windows and Linux, including:
+**`ih2-jobs`** has 39 unit tests, passing on Windows and Linux, including:
 - interval boundary/overflow checks and competing schedule/occurrence publishers,
   with immutable records preserved after reopening the store;
 - bounded missed-occurrence batches, coalescing, restart planning with an
@@ -537,7 +537,7 @@ unprivileged user:
 
 ### Calendar scheduling implementation status
 
-`hv2_jobs::cron::CronExpression` now parses a bounded numeric five-field
+`ih2_jobs::cron::CronExpression` now parses a bounded numeric five-field
 expression: minute (0-59), hour (0-23), day of month (1-31), month (1-12),
 and day of week (0-6, Sunday 0). The field order and numeric ranges follow the
 [POSIX crontab format](https://pubs.opengroup.org/onlinepubs/9699919799/utilities/crontab.html).

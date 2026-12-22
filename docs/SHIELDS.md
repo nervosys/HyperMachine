@@ -20,10 +20,10 @@ Every shield is:
   event in a hash-chained log. The node signs the log's register over a
   verifier's nonce.
 
-The crate is `hv2-shield`. Two services keep shields, with the same code
-(`hv2_shield::node`) and the same `/shields` routes: `hv2-sandboxd`, over its
-microVM sandboxes, and `hm jobs serve`, over a jobs store whose workers run
-each job in a process sandbox. The operator's tool, `hm shield`, speaks to
+The crate is `ih2-shield`. Two services keep shields, with the same code
+(`ih2_shield::node`) and the same `/shields` routes: `ih2-sandboxd`, over its
+microVM sandboxes, and `ih jobs serve`, over a jobs store whose workers run
+each job in a process sandbox. The operator's tool, `ih shield`, speaks to
 either.
 
 ## What a shield looks like
@@ -58,7 +58,7 @@ either.
   range and by protocol. A rule with several fields matches only when all of
   them match.
 - A hook rule names a Linux security (LSM) hook, one of
-  `hv2_shield_bpf::HOOKS` such as `sb_mount` or `socket_create`, and an
+  `ih2_shield_bpf::HOOKS` such as `sb_mount` or `socket_create`, and an
   `errno` (1 to 4095). It refuses that kernel operation whichever system call
   leads to it, and tests no arguments. See "Kernel hooks" below.
 - The JSON is checked strictly. An unknown field, a bad name, an argument
@@ -69,7 +69,7 @@ either.
 
 ### System calls, in process sandboxes
 
-`hv2-sandbox`'s Linux backend has a new control, `Control::SyscallShield`.
+`ih2-sandbox`'s Linux backend has a new control, `Control::SyscallShield`.
 When a `SandboxSpec` carries a `SyscallShield`, the child installs a seccomp
 filter as the very last step before `exec`, and it does so with
 no-new-privileges set. The filter returns `SECCOMP_RET_USER_NOTIF` for the
@@ -78,32 +78,32 @@ A supervisor thread in the parent answers each trapped call by asking a
 `SyscallGate`. Because the gate is asked at the moment of the call, a rule
 loaded later applies to the workload already running.
 
-`hv2_shield::live::SandboxGate` (feature `sandbox`) is the gate that asks a
+`ih2_shield::live::SandboxGate` (feature `sandbox`) is the gate that asks a
 node's registry. `SandboxGate::shield` traps every call this host can trap,
 so a shield loaded later always finds its call trapped.
 
 Only these calls can be trapped: 56 calls that are rarely made and that
 advisories name. They include `ptrace`, `bpf`, the `io_uring_*` calls,
 `unshare`, `setns`, `mount`, `keyctl`, `userfaultfd`, `perf_event_open`,
-`process_vm_*` and `memfd_create`. See `hv2_sandbox::trappable_syscalls()`.
+`process_vm_*` and `memfd_create`. See `ih2_sandbox::trappable_syscalls()`.
 A call that is not trapped never leaves the kernel, so no shield can refuse
 it.
 
 The trapped set is fixed when the workload starts. Which calls are refused is
 not fixed.
 
-### System calls, in jobs (`hm jobs worker --shield-dir`)
+### System calls, in jobs (`ih jobs worker --shield-dir`)
 
 A jobs store has no daemon: workers and clients share a directory. Its shields
-live in a shield directory of their own, which one `hm jobs serve
---shield-dir DIR` writes and every `hm jobs worker --shield-dir DIR` reads.
+live in a shield directory of their own, which one `ih jobs serve
+--shield-dir DIR` writes and every `ih jobs worker --shield-dir DIR` reads.
 
 - The worker runs every job with `SandboxGate::shield`: the trappable calls
   are trapped, and each one asks the shields in force at that moment for a
   sandbox named by the **job's id**. A shield scoped to
   `{"kind": "sandboxes", "ids": [...]}` names job ids.
 - The worker never writes the registry. Every two seconds it reads
-  `registry.json` again through `hv2_shield::dir::Follower`, which checks it
+  `registry.json` again through `ih2_shield::dir::Follower`, which checks it
   as the writer does on start (the log replays, each entry is what the log
   says, each signature verifies against the keyring) and also refuses:
   - a registry whose log does not begin with the log it last accepted. An
@@ -123,11 +123,11 @@ live in a shield directory of their own, which one `hm jobs serve
 - System-call rules apply to every job. Hook rules apply to the jobs of a
   worker run as root with `--run-as USER`, on a kernel with BPF LSM (below).
   Network rules are accepted and do nothing to a job.
-- Trapping needs Linux. `hm jobs worker --shield-dir` refuses to start
+- Trapping needs Linux. `ih jobs worker --shield-dir` refuses to start
   elsewhere, and a job on a kernel without seccomp user-notify lists the
   control as not enforced (or, with `strict`, does not start).
 
-### Hooks, in jobs (`hm jobs worker --run-as USER --shield-dir`)
+### Hooks, in jobs (`ih jobs worker --run-as USER --shield-dir`)
 
 A worker run as root with `--run-as USER` runs every job as `USER` (its uid
 and primary group, no supplementary groups; root is refused) and holds a BPF
@@ -138,7 +138,7 @@ no setuid program gives root back. The job then cannot write its cgroup, make
 one under it, or leave it, and it holds no capability to touch BPF with.
 
 - The engine puts a shield's hook rules on the job's own cgroup **before the
-  job starts** (`hv2_sandbox::CgroupWatch`), so the job's first instruction
+  job starts** (`ih2_sandbox::CgroupWatch`), so the job's first instruction
   runs under them, and takes them off when it ends. A rule is scoped to that
   one cgroup (`Scope::Cgroup`), never to the whole host: the worker and every
   other process are untouched. Each rule carries its shield's expiry, which
@@ -162,7 +162,7 @@ one under it, or leave it, and it holds no capability to touch BPF with.
 
 A VM sandbox's guest makes its calls to its own kernel. On a node run with
 `--shield-guests`, the node sends the syscall rules in force for each sandbox
-and machine to its guest agent (`hv2-guest-agentd`), as soon as the guest
+and machine to its guest agent (`ih2-guest-agentd`), as soon as the guest
 answers, at once when a shield changes, and every 5 seconds. From the first
 list on, the agent installs the same seccomp user-notify filter on every
 program it starts (`exec`, `start`, and so every command an SDK runs) and
@@ -188,15 +188,15 @@ trip to the agent, whatever the rules say. Its limits:
   an unprivileged process; it is not a barrier against guest root.
 - `io_uring_enter`, `splice`, `tee` and `vmsplice` are trapped only in
   programs started while a rule names them.
-- In a guest, `HV2_SHIELDS=off` in the agent's environment turns it off, and
-  `HV2_SHIELD_SKIP=a,b` leaves more calls untrapped. Both are the guest
+- In a guest, `IH2_SHIELDS=off` in the agent's environment turns it off, and
+  `IH2_SHIELD_SKIP=a,b` leaves more calls untrapped. Both are the guest
   image's to set.
 - An agent from before this release does not know the operation; its sandbox
   is listed as `unsupported`, and it still starts.
 
 ### Network, in VM sandboxes
 
-Every sandbox's gateway (`hv2-net`) consults a `ConnectionShield` after its
+Every sandbox's gateway (`ih2-net`) consults a `ConnectionShield` after its
 own policy allows something. It does so at four points:
 
 - each DNS question, so a refused name does not resolve;
@@ -208,7 +208,7 @@ own policy allows something. It does so at four points:
 When a shield has a rule about names, connections are read for their name
 before they are relayed. A connection that starts naming something and never
 finishes is refused. When no shield in force for a sandbox has a name rule,
-connections are not read. `hv2-sandboxd` installs the shield on every
+connections are not read. `ih2-sandboxd` installs the shield on every
 sandbox's and machine's gateway when it starts, and the gateway asks the
 node's registry live.
 
@@ -216,10 +216,10 @@ node's registry live.
 
 A `hooks` rule refuses a kernel operation at a Linux security (LSM) hook, such
 as `socket_create`, `sb_mount` or `ptrace_traceme`, whichever system call
-leads there. It is a BPF LSM program, and the engine is `hv2-shield-bpf`:
+leads there. It is a BPF LSM program, and the engine is `ih2-shield-bpf`:
 
 - The programs are assembled by hand in that crate, one per hook, with no BPF
-  compiler or libbpf. `hv2_shield_bpf::HOOKS` lists the hooks a shield may
+  compiler or libbpf. `ih2_shield_bpf::HOOKS` lists the hooks a shield may
   name. Each returns `int`, and none needs its arguments read, so a hook rule
   tests nothing but the hook. Its action is an `errno` (1 to 4095). A hook
   cannot kill.
@@ -246,7 +246,7 @@ leads there. It is a BPF LSM program, and the engine is `hv2-shield-bpf`:
   one. The agent also drops a rule on its own at its expiry, on the guest's
   clock, if the host has stopped talking.
 - The rules outlive the agent. Its maps and links are pinned in
-  `/sys/fs/bpf/hv2-shield` (bpffs, mounted by the agent if init did not), so
+  `/sys/fs/bpf/ih2-shield` (bpffs, mounted by the agent if init did not), so
   a crash, an out-of-memory kill or `kill -9` of the agent leaves them in
   force. They still end at their expiry: each rule carries its deadline on
   the kernel's boot clock, and the program itself ignores a rule past it,
@@ -266,7 +266,7 @@ What it needs, and where it stops:
   patching the no-op it leaves at each function's entry, and without it the
   attach fails as busy), and a root caller. Without them the rule is not
   applied, and the guest is listed as `unsupported` with the reason.
-- The stock guest kernel configuration (`tools/guest-image/hv2-guest.defconfig`)
+- The stock guest kernel configuration (`tools/guest-image/ih2-guest.defconfig`)
   has none of these, so guests built from it answer unsupported.
   `tools/guest-image/build-kernel.sh --shields` appends `shields.fragment`,
   which turns them all on (building BTF needs `pahole` on the build host).
@@ -292,10 +292,10 @@ What it needs, and where it stops:
 ### The node
 
 ```
-hv2-sandboxd --network --shield-dir /var/lib/hv2/shields [--shield-min-monitor 3600] [--shield-two-keys] [--shield-guests]
+ih2-sandboxd --network --shield-dir /var/lib/ih2/shields [--shield-min-monitor 3600] [--shield-two-keys] [--shield-guests]
 ```
 
-The shield directory holds these files (`hv2_shield::dir`):
+The shield directory holds these files (`ih2_shield::dir`):
 
 - `keyring.json`: the trusted signers, revoked signers and revoked shields.
   The operator writes this file, and `POST /shields/keyring` makes the node
@@ -306,7 +306,7 @@ The shield directory holds these files (`hv2_shield::dir`):
   0600.
 - `registry.json`: the shields and their log, rewritten after every change.
 - `lock`: held, locked, by the one process that writes the registry, for as
-  long as it runs. A second `hv2-sandboxd` or `hm jobs serve` on the same
+  long as it runs. A second `ih2-sandboxd` or `ih jobs serve` on the same
   directory refuses to start. The operating system releases the lock when
   the process ends, however it ends.
 - `hits/`: in a jobs store's directory, each worker's hits.
@@ -324,16 +324,16 @@ nothing can be loaded.
 ### A jobs store
 
 ```
-hm jobs serve  --store S --shield-dir /var/lib/hv2/job-shields [--token T] \
+ih jobs serve  --store S --shield-dir /var/lib/ih2/job-shields [--token T] \
                [--shield-min-monitor 3600] [--shield-two-keys]
-hm jobs worker --store S --shield-dir /var/lib/hv2/job-shields     # Linux
-sudo hm jobs worker --store S --shield-dir /var/lib/hv2/job-shields --run-as hmjobs
+ih jobs worker --store S --shield-dir /var/lib/ih2/job-shields     # Linux
+sudo ih jobs worker --store S --shield-dir /var/lib/ih2/job-shields --run-as hmjobs
                                           # Linux, root: hook rules too
-hm shield --endpoint http://127.0.0.1:7878 ...                     # HV2_API_KEY=T
+ih shield --endpoint http://127.0.0.1:7878 ...                     # IH2_API_KEY=T
 ```
 
-The routes sit behind the jobs token, which `hm shield` sends as `x-api-key`
-(`HV2_API_KEY`); the jobs routes take it that way as well as `Authorization:
+The routes sit behind the jobs token, which `ih shield` sends as `x-api-key`
+(`IH2_API_KEY`); the jobs routes take it that way as well as `Authorization:
 Bearer`. The server writes the directory and the workers only read the
 registry, so the workers need read access to it and write access to `hits/`.
 On several hosts, every worker needs the same directory, on a shared
@@ -342,17 +342,17 @@ filesystem.
 ### The operator
 
 ```
-hm shield keygen --out alice.key            # prints the public key for keyrings
-hm shield check io-uring.json               # validates, prints the digest
-hm shield propose io-uring.json --by agent  # anyone may propose; it does nothing
-hm shield load --key alice.key io-uring.json   # signed, loaded in monitor mode
-hm shield hits                              # what it matched while monitored
-hm shield enforce --key bob.key <digest>    # a signed directive; with --shield-two-keys,
+ih shield keygen --out alice.key            # prints the public key for keyrings
+ih shield check io-uring.json               # validates, prints the digest
+ih shield propose io-uring.json --by agent  # anyone may propose; it does nothing
+ih shield load --key alice.key io-uring.json   # signed, loaded in monitor mode
+ih shield hits                              # what it matched while monitored
+ih shield enforce --key bob.key <digest>    # a signed directive; with --shield-two-keys,
                                             # bob's key must not be alice's
-hm shield monitor --key bob.key <digest>
-hm shield remove  --key alice.key <digest>
-hm shield attest --node-key <hex>           # fresh nonce, signature, replay: checked
-hm shield sign / direct / apply             # sign offline, send from elsewhere
+ih shield monitor --key bob.key <digest>
+ih shield remove  --key alice.key <digest>
+ih shield attest --node-key <hex>           # fresh nonce, signature, replay: checked
+ih shield sign / direct / apply             # sign offline, send from elsewhere
 ```
 
 A directive names its shield by the full 64-digit digest and is valid for ten
@@ -382,7 +382,7 @@ header is refused, because shields cover every tenant's sandboxes.
 "upatches" into a patched kernel, measures them into TPM PCR 9, and is driven
 by a CLI.
 
-| | Shirudo | HyperMachine shields |
+| | Shirudo | IronHypervisor shields |
 | --- | --- | --- |
 | Signature | ML-DSA-87 | ML-DSA-87 (IronCrypto) |
 | Kernel | patched bpf-next, systemd 256 | syscall and network rules: any Linux ≥ 5.5 (seccomp user-notify), host or guest, none for network. Hook rules: a kernel with `bpf` in its active LSMs and BTF; the stock guest kernel has neither |
@@ -393,7 +393,7 @@ by a CLI.
 | Revocation | signed unload | keyring revokes signers and shields; the node retires them, measured |
 | Replay of an old instruction | unload is bound to the payload | directives expire after 10 minutes and are refused if seen again |
 | Measurement | TPM NV index in PCR 9, event log | hash-chained log, register signed by the node key |
-| Attestation | `shirudo attest` | `hm shield attest`: nonce, signature and replay are checked |
+| Attestation | `shirudo attest` | `ih shield attest`: nonce, signature and replay are checked |
 | Interface | CLI | CLI, HTTP API, agents can propose |
 | Scope | the host | per sandbox or job, or all |
 | Network rules | no | yes |

@@ -82,14 +82,14 @@ def main():
     thread.start()
     rows = []
     try:
-        with tempfile.TemporaryDirectory(prefix='hm-volume-streaming-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='ih-volume-streaming-') as temporary:
             root = Path(temporary)
             source = root / 'source.bin'
             destination = root / 'download.bin'
             with source.open('wb') as output:
                 for _ in range(payload_size // len(block)):
                     output.write(block)
-            environment = dict(os.environ, HV2_VOLUME_TOKEN=token, HV2_API_KEY='ignored-platform-key')
+            environment = dict(os.environ, IH2_VOLUME_TOKEN=token, IH2_API_KEY='ignored-platform-key')
             for direction, path in [('upload', source), ('download', destination)]:
                 command = [str(cli), 'sandbox', 'vm', '--endpoint', f'http://127.0.0.1:{server.server_port}',
                     '--request-timeout', '120', 'volume', direction, 'vol-owned', str(path), '--path', '/large.bin']

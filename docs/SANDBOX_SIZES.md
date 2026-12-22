@@ -1,7 +1,7 @@
 # Sandbox sizes
 
 A sandbox is its template's size unless it asks for another: `cpuCount`
-and `memoryMB` on a create (`hm sandbox vm create --cpus --memory-mb`),
+and `memoryMB` on a create (`ih sandbox vm create --cpus --memory-mb`),
 from 1 vCPU to this host's (at most 32), and 256 MiB to 64 GiB in even
 numbers. A sandbox can change size later, running, on resume, or on a
 fork; see [changing its size](REBOOT.md#changing-its-size).

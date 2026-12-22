@@ -3,7 +3,7 @@
 //
 // node tools/check-typescript-sdk-kvm.mjs --daemon D --kernel K --initrd I --output DIR
 //
-// Runs an owned hv2-sandboxd and drives it with nothing but the client: a
+// Runs an owned ih2-sandboxd and drives it with nothing but the client: a
 // machine made, a command run, a run followed, a file in and out, a port
 // published and fetched, the machine stopped, resized, snapshotted, read
 // without booting, restored and downloaded, an environment applied to a
@@ -50,20 +50,20 @@ const report = {
   cases: [],
 };
 report.input_sha256.driver = digest(fileURLToPath(import.meta.url));
-const work = mkdtempSync('/var/tmp/hm-ts-sdk-check-');
+const work = mkdtempSync('/var/tmp/ih-ts-sdk-check-');
 const api = await freePort();
 const log = createWriteStream(join(args.output, 'daemon.log'));
 const daemon = spawn(
   args.daemon,
   ['--port', String(api), '--proxy-port', String(await freePort()), '--machine-dir', join(work, 'machines'),
    '--machine-ports', '33110-33119', '--memory-mb', '256', '--cpu-cores', '1', '--capacity', '4'],
-  { env: { ...process.env, HV2_KERNEL: args.kernel, HV2_INITRD: args.initrd, RUST_LOG: 'info' }, stdio: ['ignore', 'pipe', 'pipe'] },
+  { env: { ...process.env, IH2_KERNEL: args.kernel, IH2_INITRD: args.initrd, RUST_LOG: 'info' }, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 daemon.stdout.pipe(log);
 daemon.stderr.pipe(log);
 let exited = false;
 daemon.on('exit', () => (exited = true));
-const hm = new Client({ endpoint: `http://127.0.0.1:${api}`, timeoutMs: 300_000 });
+const ih = new Client({ endpoint: `http://127.0.0.1:${api}`, timeoutMs: 300_000 });
 
 async function step(name, action) {
   const row = { name, success: false };
@@ -80,7 +80,7 @@ try {
   for (;;) {
     assert(!exited, 'the daemon exited');
     try {
-      await hm.machines.list();
+      await ih.machines.list();
       break;
     } catch {
       assert(Date.now() < deadline, 'daemon readiness');
@@ -89,7 +89,7 @@ try {
   }
 
   await step('a machine is made, a command run, a run followed', async () => {
-    const web = await hm.machines.create('ts-01', { diskGiB: 1, memoryMB: 512, cpuCount: 1 });
+    const web = await ih.machines.create('ts-01', { diskGiB: 1, memoryMB: 512, cpuCount: 1 });
     assert(web.state === 'running', web.info);
     state.web = web;
     const result = await web.exec('echo hello; echo oops >&2; exit 4');
@@ -144,26 +144,26 @@ try {
   });
 
   await step('an environment starts a sandbox, and its usage is read', async () => {
-    await hm.putEnvironment('ts-env', { envVars: { GREETING: 'hi' }, files: { '/etc/sdk/flag': Buffer.from([0, 1, 115, 101, 116]) } });
-    assert((await hm.environments()).some((e) => e.name === 'ts-env'), 'environment listed');
-    const { sandboxID } = await hm.call('POST', '/sandboxes', { templateID: 'base', environment: 'ts-env' });
-    const out = await hm.call('POST', `/sandboxes/${sandboxID}/exec`, { cmd: 'echo "$GREETING"; base64 /etc/sdk/flag' });
+    await ih.putEnvironment('ts-env', { envVars: { GREETING: 'hi' }, files: { '/etc/sdk/flag': Buffer.from([0, 1, 115, 101, 116]) } });
+    assert((await ih.environments()).some((e) => e.name === 'ts-env'), 'environment listed');
+    const { sandboxID } = await ih.call('POST', '/sandboxes', { templateID: 'base', environment: 'ts-env' });
+    const out = await ih.call('POST', `/sandboxes/${sandboxID}/exec`, { cmd: 'echo "$GREETING"; base64 /etc/sdk/flag' });
     // b"\x00\x01set", exactly.
     assert(out.stdout === 'hi\nAAFzZXQ=\n', out);
     await sleep(1000);
-    const usage = await hm.usage({ by: 'sandbox' });
+    const usage = await ih.usage({ by: 'sandbox' });
     const mine = usage.groups.find((g) => g.key === sandboxID);
     assert(mine && mine.runningSeconds > 0, usage);
-    await hm.call('DELETE', `/sandboxes/${sandboxID}`);
-    await hm.deleteEnvironment('ts-env');
+    await ih.call('DELETE', `/sandboxes/${sandboxID}`);
+    await ih.deleteEnvironment('ts-env');
     return { usage_seconds: mine.runningSeconds };
   });
 
   await step('refusals are thrown as ApiError with the node\'s words', async () => {
     const results = {};
     for (const [label, action, status] of [
-      ['a machine that is not there', () => hm.machines.get('absent-99'), 404],
-      ['a second machine of one name', () => hm.machines.create('ts-01', { diskGiB: 1 }), 409],
+      ['a machine that is not there', () => ih.machines.get('absent-99'), 404],
+      ['a second machine of one name', () => ih.machines.create('ts-01', { diskGiB: 1 }), 409],
       ['a disk that would shrink', async () => { await state.web.stop(); await state.web.resize({ diskGiB: 0 }); }, 400],
     ]) {
       try {

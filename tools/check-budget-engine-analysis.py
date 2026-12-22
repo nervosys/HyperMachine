@@ -17,7 +17,7 @@ def main():
     report = json.loads(args.report.read_text())
     analysis.require(analysis.analyze(report)["cohort_success"], "requires a passing real report")
     mutations = [
-        ("deadline", lambda r: r["guest_readiness_timeout_s"].update(hypermachine=20)),
+        ("deadline", lambda r: r["guest_readiness_timeout_s"].update(ironhypervisor=20)),
         ("budget", lambda r: r.update(cold_start_concurrency=4)),
         ("attempts", lambda r: r["batches"][0]["samples"].pop()),
         ("order", lambda r: r["batches"].reverse()),

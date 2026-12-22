@@ -1,6 +1,6 @@
 # Encrypted offline snapshot-store backups
 
-`tools/backup-snapshot-store.py` backs up an offline HyperMachine snapshot store
+`tools/backup-snapshot-store.py` backs up an offline IronHypervisor snapshot store
 through S3 and restores it into a new local directory. This is an operator tool
 for Linux, Python 3.11 or newer, and nodes built with the snapshot-store backup
 lock protocol. Install its pinned dependencies into a dedicated environment:
@@ -41,7 +41,7 @@ arguments. A minimal operator example, after pausing guests and stopping nodes:
 umask 077
 openssl rand -hex 32 > /secure/operator/backup.key
 python3 tools/backup-snapshot-store.py backup \
-  --store /srv/hypermachine/snapshots \
+  --store /srv/ironhypervisor/snapshots \
   --bucket operator-backups --object cluster-a/2026-10-02-unique.hmb \
   --key-file /secure/operator/backup.key > /secure/operator/backup-receipt.json
 ```
@@ -98,7 +98,7 @@ it the digest from the independently retained backup receipt:
 
 ```sh
 python3 tools/backup-snapshot-store.py restore \
-  --destination /srv/hypermachine/recovered-snapshots \
+  --destination /srv/ironhypervisor/recovered-snapshots \
   --bucket operator-backups --object cluster-a/2026-10-02-unique.hmb \
   --key-file /secure/operator/backup.key --sha256 RECEIPT_SHA256
 ```
@@ -167,7 +167,7 @@ outside the store; never put the key bytes or credentials in configuration:
 {
   "start_at": "2026-10-02T00:00:00Z",
   "interval_seconds": 86400,
-  "store": "/srv/hypermachine/snapshots",
+  "store": "/srv/ironhypervisor/snapshots",
   "bucket": "operator-backups",
   "prefix": "cluster-a/",
   "key_file": "/secure/operator/backup.key",
@@ -185,10 +185,10 @@ mixing buckets, prefixes or schedules. Keep old state and receipts independently
 ```sh
 python3 tools/schedule-object-backups.py run \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups
+  --state /var/lib/ironhypervisor-backups
 python3 tools/schedule-object-backups.py status \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups
+  --state /var/lib/ironhypervisor-backups
 ```
 
 The state directory's parent must already exist. The runner creates a private,
@@ -214,7 +214,7 @@ version against the independently journaled ciphertext identity:
 ```sh
 python3 tools/schedule-object-backups.py confirm \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups --version-id VERIFIED_VERSION_ID
+  --state /var/lib/ironhypervisor-backups --version-id VERIFIED_VERSION_ID
 ```
 
 Confirmation downloads that version and verifies its response ID, full byte count
@@ -224,7 +224,7 @@ the object cannot be reconciled, an operator may explicitly advance the cursor:
 ```sh
 python3 tools/schedule-object-backups.py skip \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups --attempt-sha256 REVIEWED_ATTEMPT_SHA256 \
+  --state /var/lib/ironhypervisor-backups --attempt-sha256 REVIEWED_ATTEMPT_SHA256 \
   --reason backup_unrecoverable
 ```
 
@@ -240,7 +240,7 @@ after journal commit. Do not edit the derived catalog. Manage pins durably:
 ```sh
 python3 tools/schedule-object-backups.py pin \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups --object RECEIPT_OBJECT \
+  --state /var/lib/ironhypervisor-backups --object RECEIPT_OBJECT \
   --version-id RECEIPT_VERSION_ID
 # The same exact identity with the unpin command explicitly removes its pin.
 ```
@@ -253,7 +253,7 @@ and deletion. Planning is offline; deletion requires explicit `--apply`.
 ```sh
 python3 tools/schedule-object-backups.py retain \
   --config /secure/operator/backup-schedule.json \
-  --state /var/lib/hypermachine-backups \
+  --state /var/lib/ironhypervisor-backups \
   --keep-newest 7 --older-than-days 30 --as-of 2026-10-02T00:00:00Z
 # Review the plan, then repeat the options with:
 # --apply --plan-sha256 PLAN_SHA256

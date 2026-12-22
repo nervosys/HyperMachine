@@ -1,8 +1,8 @@
-// HyperMachine's process sandbox, from Node.
+// IronHypervisor's process sandbox, from Node.
 //
-// This is a client of `hm sandbox exec`: it writes one JSON request to the
+// This is a client of `ih sandbox exec`: it writes one JSON request to the
 // program's standard input and reads one JSON response from its standard
-// output. Nothing is contained by this file. The `hm` binary does that, and
+// output. Nothing is contained by this file. The `ih` binary does that, and
 // reports what it could and could not enforce; this passes the report on.
 
 import { spawn } from 'node:child_process';
@@ -10,10 +10,10 @@ import { spawn } from 'node:child_process';
 /** The request format this client writes. */
 export const VERSION = 1;
 
-/** What `hm sandbox exec` exits with when the run did not happen. */
+/** What `ih sandbox exec` exits with when the run did not happen. */
 const REFUSED = 2;
 
-/** `hm` could not be run, or did not answer as `hm sandbox exec` does. */
+/** `ih` could not be run, or did not answer as `ih sandbox exec` does. */
 export class SandboxError extends Error {
   constructor(message, options) {
     super(message, options);
@@ -42,21 +42,21 @@ export class SandboxRefused extends SandboxError {
  * A workload that exits non-zero, or is killed at its deadline, is a run
  * that happened: the promise resolves, and `exitCode` and `killedBy` say so.
  * It rejects with `SandboxRefused` when the run did not happen, and with
- * `SandboxError` when `hm` itself could not be used.
+ * `SandboxError` when `ih` itself could not be used.
  *
- * `options.hm` is the `hm` binary: by default `HM_BIN`, then `hm` on `PATH`.
+ * `options.ih` is the `ih` binary: by default `IH_BIN`, then `ih` on `PATH`.
  */
 export function run(request, options = {}) {
-  const hm = options.hm ?? process.env.HM_BIN ?? 'hm';
+  const ih = options.ih ?? process.env.IH_BIN ?? 'ih';
   const body = JSON.stringify({ version: VERSION, ...request });
   return new Promise((resolve, reject) => {
     let child;
     try {
-      // The environment is passed through for `hm` itself. The workload gets
+      // The environment is passed through for `ih` itself. The workload gets
       // none of it: its environment is exactly the request's `env`.
-      child = spawn(hm, ['sandbox', 'exec'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(ih, ['sandbox', 'exec'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (cause) {
-      reject(new SandboxError(`could not start ${hm}: ${cause.message}`, { cause }));
+      reject(new SandboxError(`could not start ${ih}: ${cause.message}`, { cause }));
       return;
     }
     const out = [];
@@ -64,9 +64,9 @@ export function run(request, options = {}) {
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));
     child.on('error', (cause) => {
-      reject(new SandboxError(`could not start ${hm}: ${cause.message}`, { cause }));
+      reject(new SandboxError(`could not start ${ih}: ${cause.message}`, { cause }));
     });
-    // `hm` reads the whole request before it answers, so a write that fails
+    // `ih` reads the whole request before it answers, so a write that fails
     // is one the `error` or `close` handler already explains.
     child.stdin.on('error', () => {});
     child.stdin.end(body);
@@ -77,7 +77,7 @@ export function run(request, options = {}) {
         response = JSON.parse(text);
       } catch {
         const said = Buffer.concat(err).toString('utf8').trim() || text.trim() || 'nothing';
-        reject(new SandboxError(`${hm} sandbox exec exited ${code} without a response: ${said}`));
+        reject(new SandboxError(`${ih} sandbox exec exited ${code} without a response: ${said}`));
         return;
       }
       if (code === REFUSED && response?.error) {
@@ -85,7 +85,7 @@ export function run(request, options = {}) {
         return;
       }
       if (code !== 0 || response === null || typeof response !== 'object' || response.error) {
-        reject(new SandboxError(`${hm} sandbox exec exited ${code} with an unexpected response: ${text.trim()}`));
+        reject(new SandboxError(`${ih} sandbox exec exited ${code} with an unexpected response: ${text.trim()}`));
         return;
       }
       resolve(resultOf(response));

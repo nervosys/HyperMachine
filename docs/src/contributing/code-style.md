@@ -1,6 +1,6 @@
 # Code Style
 
-HyperMachine follows standard Rust conventions with some project-specific guidelines.
+IronHypervisor follows standard Rust conventions with some project-specific guidelines.
 
 ## Formatting
 
@@ -26,7 +26,7 @@ cargo clippy --fix
 
 | Element   | Convention        | Example          |
 | --------- | ----------------- | ---------------- |
-| Crates    | `kebab-case`      | `hv2-core`       |
+| Crates    | `kebab-case`      | `ih2-core`       |
 | Modules   | `snake_case`      | `memory_manager` |
 | Types     | `PascalCase`      | `VirtualMachine` |
 | Functions | `snake_case`      | `create_vm`      |

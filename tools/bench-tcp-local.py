@@ -2,7 +2,7 @@
 """Compare native TCP forwarding transactions on matched, already-ready guests.
 
 Requires Linux KVM and an initrd containing the explicit tcp-fixture service.
-HyperMachine uses its authenticated HTTP upgrade; Firecracker uses its native
+IronHypervisor uses its authenticated HTTP upgrade; Firecracker uses its native
 Unix vsock socket and the same guest Forward operation. No CLI, TLS, cluster,
 managed competitor or sustained fleet capacity is measured. Optional concurrent
 streams are synchronized client bursts, not sustained-arrival capacity.
@@ -41,13 +41,13 @@ def line(stream, limit):
     raise RuntimeError("handshake line exceeded limit")
 
 
-def hm_forward(address, sandbox, key, port=18082):
+def ih_forward(address, sandbox, key, port=18082):
     stream = socket.create_connection(address, timeout=10)
     try:
         stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         request = (f"GET /sandboxes/{sandbox}/ports/{port}/tcp HTTP/1.1\r\n"
                    f"Host: {address[0]}:{address[1]}\r\nConnection: Upgrade\r\n"
-                   f"Upgrade: hv2-tcp/1\r\nx-hv2-cluster-token: {key}\r\n\r\n")
+                   f"Upgrade: ih2-tcp/1\r\nx-ih2-cluster-token: {key}\r\n\r\n")
         stream.sendall(request.encode("ascii"))
         status = line(stream, 256)
         if status.split()[1:2] != [b"101"]:
@@ -60,7 +60,7 @@ def hm_forward(address, sandbox, key, port=18082):
                 break
             name, value = header.split(b":", 1)
             headers[name.strip().lower()] = value.strip()
-        if headers.get(b"upgrade") != b"hv2-tcp/1":
+        if headers.get(b"upgrade") != b"ih2-tcp/1":
             raise RuntimeError("node selected an unsupported tunnel protocol")
         return stream
     except Exception:
@@ -188,7 +188,7 @@ def main():
     token = uuid.uuid4().hex
     payloads = {size: bytes(range(256)) * (size // 256) for size in [4096, 1048576]}
     process = None
-    with tempfile.TemporaryDirectory(prefix="hm-tcp-bench-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-tcp-bench-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
         port, proxy = engines.free_port(), engines.free_port()
         while proxy == port:
@@ -200,7 +200,7 @@ def main():
                     return None
             data = None if body is None else json.dumps(body).encode()
             message = urllib.request.Request(url + path, data=data, method=method,
-                headers={"content-type": "application/json", "x-hv2-cluster-token": token})
+                headers={"content-type": "application/json", "x-ih2-cluster-token": token})
             opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
             with opener.open(message, timeout=30) as response:
                 raw = response.read(1048577)
@@ -209,11 +209,11 @@ def main():
                 return json.loads(raw) if raw else None
         try:
             with (directory / "node.log").open("wb") as log:
-                process = subprocess.Popen([str(args.hypermachine), "--port", str(port), "--proxy-port", str(proxy),
+                process = subprocess.Popen([str(args.ironhypervisor), "--port", str(port), "--proxy-port", str(proxy),
                     "--no-template", "--memory-mb", "1024", "--cpu-cores", "1", "--capacity", "2",
                     "--volume-dir", str(directory / "volumes"), "--snapshot-store", str(directory / "snapshots")],
-                    env={"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "HV2_CLUSTER_TOKEN": token,
-                         "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd)},
+                    env={"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "IH2_CLUSTER_TOKEN": token,
+                         "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd)},
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
                 deadline = time.monotonic() + 30
                 while True:
@@ -241,7 +241,7 @@ def main():
                                     result = request("POST", f"/sandboxes/{guest_id}/exec", {"cmd": cmd, "timeout_secs": 10})
                                     assert result["exit_code"] == 0 and not result.get("timed_out") and not result.get("truncated")
                                     return result["stdout"]
-                                connect = lambda: hm_forward(address, guest_id, token)
+                                connect = lambda: ih_forward(address, guest_id, token)
                             else:
                                 api_path, vsock = directory / "fc-api.sock", directory / "fc-vsock.sock"
                                 for name in [api_path, vsock]:

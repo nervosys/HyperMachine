@@ -4,13 +4,13 @@ By default the control plane refuses a create at once (503) when no live
 node has room for it, and the client decides when to try again. Under load,
 the sandboxes then go to whoever retries fastest.
 
-`hv2-control-plane --admission-wait SECS` makes such a create wait in line
+`ih2-control-plane --admission-wait SECS` makes such a create wait in line
 instead. When room appears, the oldest waiting create tries the nodes first.
 Nothing changes while there is room: with nobody in line, a create goes
 straight to the nodes as it does without a queue.
 
 ```text
-hv2-control-plane ... \
+ih2-control-plane ... \
     --admission-wait 30 \            # how long one request waits (1 to 600 s)
     [--admission-queue-max 1024] \   # tickets held at once
     [--admission-ticket-ttl 60]      # how long a ticket keeps its place
@@ -19,12 +19,12 @@ hv2-control-plane ... \
 It applies to every create the control plane places: E2B `POST /sandboxes`
 and `POST /v2/sandboxes`, and Daytona 0.x (`POST /api/sandbox`) and 2.x
 (`POST /api/v2/sandboxes`) creates, which all go through the same path and
-honor `x-hm-queue-ticket`.
+honor `x-ih-queue-ticket`.
 
 ## CPU units, budgets and impossible requests
 
 Each node advertises its sandbox slot limit (`capacity`, `running`) and,
-when configured (`HV2_NODE_CPU_BUDGET` or a Slurm pilot's
+when configured (`IH2_NODE_CPU_BUDGET` or a Slurm pilot's
 `SLURM_CPUS_PER_TASK`), its allocatable core budget (`allocatable_cores`,
 `cores_used`). Admission enforces both limits simultaneously.
 
@@ -37,7 +37,7 @@ when configured (`HV2_NODE_CPU_BUDGET` or a Slurm pilot's
 Before entering the queue or issuing a ticket, `preflight_admission` rejects
 malformed or impossible requests at once so they can never stall the line:
 
-- Invalid `cpuCount` or invalid `metadata["hm.name"]`: **400**.
+- Invalid `cpuCount` or invalid `metadata["ih.name"]`: **400**.
 - Unknown or unoffered template: **404**.
 - `cpuCount` exceeding every active (`capacity > 0`) offering node's
   `max_request_cores()` (for example requesting 8 cores on a 4-core Slurm
@@ -54,13 +54,13 @@ malformed or impossible requests at once so they can never stall the line:
   ```json
   {
     "code": 503,
-    "message": "no node has room; this create is number 3 in line. Send x-hm-queue-ticket back to keep its place",
+    "message": "no node has room; this create is number 3 in line. Send x-ih-queue-ticket back to keep its place",
     "queueTicket": "6d1f0c2e-...",
     "queuePosition": 3
   }
   ```
 
-  The ticket is also in the `x-hm-queue-ticket` response header, with
+  The ticket is also in the `x-ih-queue-ticket` response header, with
   `Retry-After: 1` (including on Daytona 0.x and 2.x creates). Retrying the
   same create with that header resumes the place, ahead of every create that
   arrived after it. Without the header, the retry joins at the back.
@@ -85,7 +85,7 @@ gives up first never sees the ticket, and its place lapses after
 - The line is strict. The oldest waiting create goes first even when it asks
   for more cores (or a template) than currently free while a younger create
   could fit. That is the cost of an order clients can rely on.
-- A named create (`metadata["hm.name"]`) waits like any other until a node
+- A named create (`metadata["ih.name"]`) waits like any other until a node
   takes it. A node that refuses a named create still ends it at once, as
   without a queue, because its outcome must be reconciled, not retried.
 
@@ -93,7 +93,7 @@ gives up first never sees the ticket, and its place lapses after
 
 With a Redis store, replicas in the same namespace share ticket order,
 ownership, expiry and atomic per-node capacity reservations via a single
-Lua script (`crates/hv2-cluster/src/admission/shared.lua`). Enable admission
+Lua script (`crates/ih2-cluster/src/admission/shared.lua`). Enable admission
 on each replica with matching limits. A retry can present its ticket to any
 replica.
 
@@ -103,7 +103,7 @@ replica.
   `(free_cores - reserved_cores >= cpuCount)`.
 - **Lease renewal and reconciliation:** While the node creates the sandbox,
   the replica renews its placement lease every `lease / 3` (default lease
-  15 s; configurable via `HV2_ADMISSION_LEASE_MS` between 500 and 60,000 ms).
+  15 s; configurable via `IH2_ADMISSION_LEASE_MS` between 500 and 60,000 ms).
   - On create success or definitive refusal, the replica immediately
     releases the reservation (`finish`) so placed cores are never
     double-charged.
@@ -132,7 +132,7 @@ replica, or run one control plane.
   object format. Run matching `--admission-wait`, `--admission-queue-max`
   and `--admission-ticket-ttl` flags across replicas, and ensure per-role
   Redis ACLs are updated from `tools/redis-acl.py` (which grants
-  `hv2-control-plane` access to `admission:v1` and `+time`).
+  `ih2-control-plane` access to `admission:v1` and `+time`).
 - **Rollback:** Disabling `--admission-wait` immediately restores direct
   503-on-full placement without touching Redis. If rolling back to an older
   control-plane binary that expects the legacy array format, clear the
@@ -140,7 +140,7 @@ replica, or run one control plane.
   replicas.
 - **Shared-store outage:** Admission fails closed when Redis is unreachable:
   queued creates return `503` instead of admitting uncoordinated bursts,
-  and `/metrics` omits the shared `hv2_control_admission_*` gauges until
+  and `/metrics` omits the shared `ih2_control_admission_*` gauges until
   Redis responds again.
 
 ## Metrics
@@ -149,27 +149,27 @@ With the queue on, `/metrics` adds:
 
 | Metric | Meaning |
 | --- | --- |
-| `hv2_control_creates_queued_total{result="queued"}` | Creates that waited in this instance's line, whatever came of it |
-| `hv2_control_admission_waiting` | Creates actively waiting in the line now |
-| `hv2_control_admission_tickets` | Tickets held, waiting or kept for a retry |
-| `hv2_control_admission_oldest_seconds` | Age in seconds of the oldest actively waiting ticket |
-| `hv2_control_admission_reserved_cores` | Cores currently held by in-flight placement reservations |
-| `hv2_control_admission_expired_total{reason="ttl"}` | Tickets that lapsed past `--admission-ticket-ttl` |
+| `ih2_control_creates_queued_total{result="queued"}` | Creates that waited in this instance's line, whatever came of it |
+| `ih2_control_admission_waiting` | Creates actively waiting in the line now |
+| `ih2_control_admission_tickets` | Tickets held, waiting or kept for a retry |
+| `ih2_control_admission_oldest_seconds` | Age in seconds of the oldest actively waiting ticket |
+| `ih2_control_admission_reserved_cores` | Cores currently held by in-flight placement reservations |
+| `ih2_control_admission_expired_total{reason="ttl"}` | Tickets that lapsed past `--admission-ticket-ttl` |
 
 A create that waited and still found no room counts in
-`hv2_control_creates_total{result="full"}`, as before.
+`ih2_control_creates_total{result="full"}`, as before.
 
 ## Code and tests
 
-`crates/hv2-cluster/src/admission.rs` (local queue and stats),
-`crates/hv2-cluster/src/admission/shared.rs` and `shared.lua` (Redis FIFO
+`crates/ih2-cluster/src/admission.rs` (local queue and stats),
+`crates/ih2-cluster/src/admission/shared.rs` and `shared.lua` (Redis FIFO
 and atomic reservations), and `preflight_admission`, `create_with_ticket`
-and `admitted_shared` in `crates/hv2-cluster/src/control.rs` (plus ticket
-forwarding in `crates/hv2-cluster/src/control/daytona_api.rs`).
+and `admitted_shared` in `crates/ih2-cluster/src/control.rs` (plus ticket
+forwarding in `crates/ih2-cluster/src/control/daytona_api.rs`).
 
 Tests: unit tests in `admission.rs` and `admission/shared.rs` (including
 live-Redis crash/node-loss/expiry verification), integration tests in
-`crates/hv2-cluster/tests/control_plane.rs`
+`crates/ih2-cluster/tests/control_plane.rs`
 (`creates_past_capacity_wait_in_line_and_land_oldest_first`,
 `a_create_out_of_waiting_time_keeps_its_place_with_its_ticket`,
 `a_full_admission_queue_refuses_at_once_with_no_ticket`,

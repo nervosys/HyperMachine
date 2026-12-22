@@ -11,14 +11,14 @@ Set these environment variables before submission.
 
 | Variable | Value |
 | --- | --- |
-| `HV2_SLURM_PILOT` | Absolute path to `pilot.sh` on the compute nodes |
-| `HV2_SLURM_DAEMON` | Path to `hv2-sandboxd` if it is outside `PATH` |
-| `HV2_SLURM_AGENT` | Path to the guest agent binary |
-| `HV2_SLURM_ROOTFS` | Path to the base guest filesystem |
-| `HV2_SLURM_STORE` | Redis URL reachable from the compute nodes |
-| `HV2_SLURM_NAMESPACE` | Control-plane namespace, default `default` |
-| `HV2_CLUSTER_TOKEN` | Same token used by the control plane |
-| `HV2_SLURM_IMAGE_CACHE` | Optional trusted shared directory for unpacked images |
+| `IH2_SLURM_PILOT` | Absolute path to `pilot.sh` on the compute nodes |
+| `IH2_SLURM_DAEMON` | Path to `ih2-sandboxd` if it is outside `PATH` |
+| `IH2_SLURM_AGENT` | Path to the guest agent binary |
+| `IH2_SLURM_ROOTFS` | Path to the base guest filesystem |
+| `IH2_SLURM_STORE` | Redis URL reachable from the compute nodes |
+| `IH2_SLURM_NAMESPACE` | Control-plane namespace, default `default` |
+| `IH2_CLUSTER_TOKEN` | Same token used by the control plane |
+| `IH2_SLURM_IMAGE_CACHE` | Optional trusted shared directory for unpacked images |
 
 ```sh
 sbatch deploy/slurm/pilot.sbatch
@@ -26,14 +26,14 @@ sbatch deploy/slurm/pilot.sbatch
 
 The control plane must be able to reach the advertised node API and proxy
 ports. The pilot resolves the Slurm hostname to IPv4. Set
-`HV2_SLURM_ADVERTISE_IP` per node when that address differs from the
+`IH2_SLURM_ADVERTISE_IP` per node when that address differs from the
 control-plane route. Defaults are 3980 for the API and 3981 for the proxy.
-Set `HV2_SLURM_API_PORT` and `HV2_SLURM_PROXY_PORT` if other jobs use those
+Set `IH2_SLURM_API_PORT` and `IH2_SLURM_PROXY_PORT` if other jobs use those
 ports on the same host.
 
 The cache publishes unpacked OCI images keyed strictly by the verified
 `sha256:<hex>` SHA-256 digest of the fetched platform manifest bytes, using
-a completion marker (`etc/hv2/.image-complete`), cross-process lock files
+a completion marker (`etc/ih2/.image-complete`), cross-process lock files
 (`.lock-<key>`) with periodic lock/staging heartbeats and inode-verified
 cleanup to coordinate concurrent unpacks, clock-skew-safe recovery of stale
 locks or interrupted staging directories, and atomic directory renames.
@@ -63,7 +63,7 @@ allocation starts with a new node ID after requeue.
   JobId=<id> StartTime=now`).
 - `scontrol reconfigure` preserves running pilots and active sandboxes; set
   an adequate `MessageTimeout` if `slurmd` runs foregrounded.
-- For shared `HV2_SLURM_IMAGE_CACHE` across multiple physical compute
+- For shared `IH2_SLURM_IMAGE_CACHE` across multiple physical compute
   hosts, verify the site's parallel filesystem (NFS/Lustre/GPFS) supports
   atomic directory renames and cross-host `O_CREAT|O_EXCL` lock files
   under a common trusted writer identity (our live two-node Slurm 24.11.5

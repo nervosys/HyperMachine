@@ -22,7 +22,7 @@ async def check(args):
     events = []
     errors = []
     cancellation = None
-    key = os.environ.get("HV2_API_KEY", "")
+    key = os.environ.get("IH2_API_KEY", "")
     command = ["sandbox", "vm", "--endpoint", args.api_url, "mcp"]
     if args.api_ca:
         command.extend(["--api-ca-cert",str(args.api_ca)])
@@ -30,7 +30,7 @@ async def check(args):
         command.extend(["--envd-endpoint", args.envd_proxy, "--envd-domain", "sandbox.local"])
     params = StdioServerParameters(command=str(args.binary.resolve()),
         args=command,
-        env={"HV2_API_KEY": key})
+        env={"IH2_API_KEY": key})
     @asynccontextmanager
     async def connection():
         if args.http_url:
@@ -39,7 +39,7 @@ async def check(args):
             context = ssl.create_default_context(cafile=str(args.http_ca))
             def factory(headers=None, timeout=None, auth=None):
                 return httpx.AsyncClient(headers=headers, timeout=timeout, auth=auth, verify=context, follow_redirects=False)
-            async with streamablehttp_client(args.http_url, headers={"Authorization":"Bearer "+os.environ["HM_MCP_TOKEN"]}, httpx_client_factory=factory) as (read, write, _):
+            async with streamablehttp_client(args.http_url, headers={"Authorization":"Bearer "+os.environ["IH_MCP_TOKEN"]}, httpx_client_factory=factory) as (read, write, _):
                 yield read, write
         else:
             async with stdio_client(params) as streams:
@@ -80,7 +80,7 @@ async def check(args):
                 if len(tools.tools) != expected_tools:
                     raise RuntimeError(f"expected {expected_tools} shipped tools")
                 parent = (await call("sandbox_create"))["sandboxID"]
-                marker = "hm-mcp-" + uuid.uuid4().hex
+                marker = "ih-mcp-" + uuid.uuid4().hex
                 path = "/tmp/" + marker
                 async def command(id, program, expected=None, failed=False):
                     value = await call("sandbox_exec", {"id":id,"command":["/bin/sh","-c",program]}, failed)

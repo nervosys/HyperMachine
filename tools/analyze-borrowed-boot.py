@@ -21,7 +21,7 @@ def analyze(report, directory):
             and report['managed_competitor_win_established'] is False, 'input/claim differs')
     require(report['intervention'] == 'borrowed_linux_raw_boot_regions', 'intervention differs')
     require(len(report['runs']) == report['pairs'] * 2, 'planned outer run missing')
-    expected_sources = {'crates/hv2-core/src/boot/linux.rs', 'crates/hv2-core/src/boot/source.rs', 'crates/hv2-core/src/backends/kvm.rs'}
+    expected_sources = {'crates/ih2-core/src/boot/linux.rs', 'crates/ih2-core/src/boot/source.rs', 'crates/ih2-core/src/backends/kvm.rs'}
     require(set(report['candidate_source_sha256']) == expected_sources
             and all(re.fullmatch('[0-9a-f]{64}', sha) for sha in report['candidate_source_sha256'].values()), 'source binding differs')
     require(report['success'] == all(row['success'] for row in report['runs']), 'outer success inconsistent')

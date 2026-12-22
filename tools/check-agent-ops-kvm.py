@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Node-initiated guest commands through the guest agent's file operations, on real KVM.
 
-Runs an owned hv2-sandboxd with a template, a --machine-dir and one --git-remote
+Runs an owned ih2-sandboxd with a template, a --machine-dir and one --git-remote
 (a repository served over plain HTTP on loopback), its node initrd being the image
 under test, and checks through the API:
 
@@ -17,7 +17,7 @@ d. GET .../archive of /etc/app: 200 and a tar holding config.toml with its bytes
    read_file and read_link (an old agent: the shell's tar).
 e. GET .../archive of the repository /srv/app, which holds two symlinks (one to a file, one
    to a directory): the tar holds both as symlink entries with the right targets, the
-   x-hv2-archive-skipped header is present, and the checkpoint's `files` listing names
+   x-ih2-archive-skipped header is present, and the checkpoint's `files` listing names
    them symlinks (the unpack made them with make_symlink; an old agent: the shell's tar).
 f. The checkpoint reader's freeze: a long-running process is started (`setsid sleep 4321`,
    images with a shell only), a checkpoint is read, and the daemon log must show the freeze
@@ -69,7 +69,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-agent-ops-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-agent-ops-check-", dir="/var/tmp"))
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
     identity = ["-c", "user.name=check", "-c", "user.email=check@example.invalid"]
 
@@ -109,13 +109,13 @@ def main():
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon-log.txt"
     log = log_path.open("wb")
-    rust_log = ("info,hv2_sandboxd::processes=debug,hv2_sandboxd::checkpoint_files=debug,"
-                "hv2_sandboxd::env_vars=debug,hv2_sandboxd::machines::desktop=debug")
+    rust_log = ("info,ih2_sandboxd::processes=debug,ih2_sandboxd::checkpoint_files=debug,"
+                "ih2_sandboxd::env_vars=debug,ih2_sandboxd::machines::desktop=debug")
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()),
          "--machine-dir", str(work / "machines"), "--git-remote", remote,
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "6"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG=rust_log),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG=rust_log),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, raw=False):
@@ -161,7 +161,7 @@ def main():
         assert init and init[0]["ppid"] == 0, init
         # With a shell the agent is a process of its own; with none it is PID 1,
         # which the image names /init.
-        agents = [p for p in listed if "hv2-guest-agentd" in p["args"]]
+        agents = [p for p in listed if "ih2-guest-agentd" in p["args"]]
         if not has_shell:
             agents = [p for p in listed if p["pid"] == 1 and p["args"] == "/init"]
         assert agents, [p["args"] for p in listed]
@@ -279,7 +279,7 @@ def main():
                 assert query(sandbox, "one", "file", f"/srv/app/{rel}") == (src / rel).read_bytes(), rel
             # No archive left behind.
             tmp = [e["name"] for e in json.loads(query(sandbox, "one", "files", "/tmp"))["entries"]]
-            assert not [n for n in tmp if "hm-repository" in n], tmp
+            assert not [n for n in tmp if "ih-repository" in n], tmp
             return {"tree_owner": sorted(owners), "git_entries": len(git_dir), "tracked": tracked,
                     "symlinks_listed": {n: names[n]["type"] for n in sorted(links)}}
         case("an environment's Git repository is unpacked, one owner, modes kept, no archive left", repository)
@@ -307,8 +307,8 @@ def main():
             assert members["config.toml"].isfile(), members["config.toml"]
             assert tar.extractfile(members["config.toml"]).read() == b"port = 9090\n"
             assert headers.get("content-type") == "application/gzip", headers
-            assert headers.get("x-hv2-archive-skipped") is not None, dict(headers)
-            return {"status": 200, "entries": sorted(members), "skipped_header": headers["x-hv2-archive-skipped"]}
+            assert headers.get("x-ih2-archive-skipped") is not None, dict(headers)
+            return {"status": 200, "entries": sorted(members), "skipped_header": headers["x-ih2-archive-skipped"]}
         case("the archive route: 200 on every image, config.toml with its bytes", archive)
 
         def repository_archive():
@@ -326,7 +326,7 @@ def main():
             listed = {e["name"]: e for e in json.loads(query(sandbox, "one", "files", "/srv/app"))["entries"]}
             assert listed["link-to-readme"]["type"] == "symlink", listed["link-to-readme"]
             assert listed["link-to-src"]["type"] == "symlink", listed["link-to-src"]
-            skipped = headers.get("x-hv2-archive-skipped")
+            skipped = headers.get("x-ih2-archive-skipped")
             assert skipped is not None, dict(headers)
             return {"status": 200, "members": len(members),
                     "symlinks": {n: members[n].linkname for n in ("link-to-readme", "link-to-src")},

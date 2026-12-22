@@ -80,7 +80,7 @@ jobs:
             ${{ runner.os }}-cargo-deploy-
             ${{ runner.os }}-cargo-
 
-      # hv2-api's build script shells out to protoc, and this job builds the
+      # ih2-api's build script shells out to protoc, and this job builds the
       # whole workspace. Without this it fails with "Could not find `protoc`"
       # before a single test runs -- which is how this job had been failing,
       # unnoticed, since the envd protos were added. ci.yml and bench.yml
@@ -98,7 +98,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: hypermachine-${{ steps.version.outputs.version }}-windows
+          name: ironhypervisor-${{ steps.version.outputs.version }}-windows
           path: |
             target/release/*.exe
             target/release/*.dll
@@ -154,7 +154,7 @@ jobs:
     if: github.ref == 'refs/heads/main' || inputs.environment == 'staging'
     environment:
       name: staging
-      url: https://staging.hypermachine.nervosys.ai
+      url: https://staging.ironhypervisor.nervosys.ai
 
     steps:
       - name: Checkout repository
@@ -173,28 +173,28 @@ jobs:
 
       - name: Deploy with Helm
         run: |
-          helm upgrade --install hypermachine ./deploy/helm/hypermachine \
-            --namespace hypermachine \
+          helm upgrade --install ironhypervisor ./deploy/helm/ironhypervisor \
+            --namespace ironhypervisor \
             --create-namespace \
             --set image.tag=sha-${GITHUB_SHA::7} \
             --set environment=staging \
-            --values ./deploy/helm/hypermachine/values.yaml \
-            --values ./deploy/helm/hypermachine/values-staging.yaml \
+            --values ./deploy/helm/ironhypervisor/values.yaml \
+            --values ./deploy/helm/ironhypervisor/values-staging.yaml \
             --wait \
             --timeout 10m
 
       - name: Verify deployment
         run: |
-          kubectl rollout status deployment/hypermachine-hypermachine -n hypermachine --timeout=5m
-          kubectl get pods -n hypermachine -l app.kubernetes.io/name=hypermachine
+          kubectl rollout status deployment/ironhypervisor-ironhypervisor -n ironhypervisor --timeout=5m
+          kubectl get pods -n ironhypervisor -l app.kubernetes.io/name=ironhypervisor
 
       - name: Run smoke tests
         run: |
           kubectl wait --for=condition=ready pod \
-            -l app.kubernetes.io/name=hypermachine \
-            -n hypermachine --timeout=2m
+            -l app.kubernetes.io/name=ironhypervisor \
+            -n ironhypervisor --timeout=2m
 
-          kubectl port-forward svc/hypermachine-hypermachine 8080:80 -n hypermachine &
+          kubectl port-forward svc/ironhypervisor-ironhypervisor 8080:80 -n ironhypervisor &
           PF_PID=$!
           sleep 3
 
@@ -209,7 +209,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.environment == 'production'
     environment:
       name: production
-      url: https://hypermachine.nervosys.ai
+      url: https://ironhypervisor.nervosys.ai
 
     steps:
       - name: Checkout repository
@@ -228,27 +228,27 @@ jobs:
 
       - name: Deploy with Helm
         run: |
-          helm upgrade --install hypermachine ./deploy/helm/hypermachine \
-            --namespace hypermachine \
+          helm upgrade --install ironhypervisor ./deploy/helm/ironhypervisor \
+            --namespace ironhypervisor \
             --set image.tag=sha-${GITHUB_SHA::7} \
             --set environment=production \
             --set replicaCount=3 \
-            --values ./deploy/helm/hypermachine/values.yaml \
-            --values ./deploy/helm/hypermachine/values-production.yaml \
+            --values ./deploy/helm/ironhypervisor/values.yaml \
+            --values ./deploy/helm/ironhypervisor/values-production.yaml \
             --wait \
             --timeout 15m
 
       - name: Verify deployment
         run: |
-          kubectl rollout status deployment/hypermachine-hypermachine -n hypermachine --timeout=10m
+          kubectl rollout status deployment/ironhypervisor-ironhypervisor -n ironhypervisor --timeout=10m
 
       - name: Run production tests
         run: |
           kubectl wait --for=condition=ready pod \
-            -l app.kubernetes.io/name=hypermachine \
-            -n hypermachine --timeout=5m
+            -l app.kubernetes.io/name=ironhypervisor \
+            -n ironhypervisor --timeout=5m
 
-          kubectl port-forward svc/hypermachine-hypermachine 8080:80 -n hypermachine &
+          kubectl port-forward svc/ironhypervisor-ironhypervisor 8080:80 -n ironhypervisor &
           PF_PID=$!
           sleep 3
 
@@ -332,13 +332,13 @@ jobs:
           webhook-type: incoming-webhook
           payload: |
             {
-              "text": "HyperMachine Deployment ${{ job.status }}",
+              "text": "IronHypervisor Deployment ${{ job.status }}",
               "blocks": [
                 {
                   "type": "section",
                   "text": {
                     "type": "mrkdwn",
-                    "text": "*HyperMachine Deployment*\n*Status:* ${{ job.status }}\n*Version:* ${{ needs.build-binaries.outputs.version }}\n*Environment:* ${{ inputs.environment || 'staging' }}\n*Actor:* ${{ github.actor }}"
+                    "text": "*IronHypervisor Deployment*\n*Status:* ${{ job.status }}\n*Version:* ${{ needs.build-binaries.outputs.version }}\n*Environment:* ${{ inputs.environment || 'staging' }}\n*Actor:* ${{ github.actor }}"
                   }
                 },
                 {

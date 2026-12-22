@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A sandbox's commands kept and read again, on real KVM.
 
-Runs two owned hv2-sandboxd nodes sharing a --snapshot-store, and drives
+Runs two owned ih2-sandboxd nodes sharing a --snapshot-store, and drives
 one sandbox on the first through its API and through the E2B Python SDK
 (2.51.0), whose commands.run starts each command through envd's
 process.Process/Start. Checks:
@@ -52,8 +52,8 @@ def main():
               "e2b_sdk": importlib.metadata.version("e2b"),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-sandbox-history-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-sandbox-history-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     nodes = {}
     daemons = []
 
@@ -124,7 +124,7 @@ def main():
     try:
         start_daemon("a")
         start_daemon("b")
-        sdk = Sandbox.create(template="base", timeout=600, api_key="hm-local", api_url=nodes["a"][0],
+        sdk = Sandbox.create(template="base", timeout=600, api_key="ih-local", api_url=nodes["a"][0],
                              sandbox_url=nodes["a"][1], request_timeout=120)
         sandbox = sdk.sandbox_id
         state = {}

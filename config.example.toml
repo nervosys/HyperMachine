@@ -1,4 +1,4 @@
-# HV2 Configuration Example
+# IH2 Configuration Example
 
 [server]
 # REST/MCP API port
@@ -45,7 +45,7 @@ script_timeout_seconds = 300
 max_memory_mb = 512
 
 # No [observability] section: nothing in this repository loads this file into
-# hv2-core's Config, and no shipped binary turns on its `remote-telemetry`
+# ih2-core's Config, and no shipped binary turns on its `remote-telemetry`
 # exporter, so those settings were read by nothing. A node and the control
 # plane export OTLP metrics from OTEL_EXPORTER_OTLP_ENDPOINT,
 # OTEL_EXPORTER_OTLP_HEADERS, OTEL_METRIC_EXPORT_INTERVAL and

@@ -1,13 +1,13 @@
 # Durable control-plane access records
 
 Enable synced, tamper-evident records for the protected API in
-`hv2-control-plane` by setting both variables before startup:
+`ih2-control-plane` by setting both variables before startup:
 
 ```sh
-export HV2_ACCESS_AUDIT=/var/lib/hypermachine/control-1-access.jsonl
-export HV2_ACCESS_AUDIT_KEY_FILE=/etc/hypermachine/access-audit.key
-export HV2_API_KEY=...   # or --api-keys-file: a control plane with no key will not start
-hv2-control-plane --store redis://127.0.0.1:6379
+export IH2_ACCESS_AUDIT=/var/lib/ironhypervisor/control-1-access.jsonl
+export IH2_ACCESS_AUDIT_KEY_FILE=/etc/ironhypervisor/access-audit.key
+export IH2_API_KEY=...   # or --api-keys-file: a control plane with no key will not start
+ih2-control-plane --store redis://127.0.0.1:6379
 ```
 
 The key file contains a randomly generated 32-byte key encoded as 64 hexadecimal
@@ -32,7 +32,7 @@ By default, this privacy choice records an operation class rather than a specifi
 For opt-in sandbox target attribution, also set:
 
 ```sh
-export HV2_ACCESS_AUDIT_RESOURCES=true
+export IH2_ACCESS_AUDIT_RESOURCES=true
 ```
 
 Protected routes containing `/sandboxes/{id}` (including the `/v2` variants)
@@ -58,8 +58,8 @@ existing meaning.
 To independently verify the log and count requests for a known target:
 
 ```sh
-python3 tools/verify-access-audit.py /var/lib/hypermachine/control-1-access.jsonl \
-  --key-file /etc/hypermachine/access-audit.key --sandbox-id sbx-example
+python3 tools/verify-access-audit.py /var/lib/ironhypervisor/control-1-access.jsonl \
+  --key-file /etc/ironhypervisor/access-audit.key --sandbox-id sbx-example
 ```
 
 The optional output includes the reference, admission/completion counts and
@@ -90,15 +90,15 @@ or automatic repair. Startup reads at most one bounded record at a time.
 Verify a stopped instance's log independently:
 
 ```sh
-python3 tools/verify-access-audit.py /var/lib/hypermachine/control-1-access.jsonl \
-  --key-file /etc/hypermachine/access-audit.key
+python3 tools/verify-access-audit.py /var/lib/ironhypervisor/control-1-access.jsonl \
+  --key-file /etc/ironhypervisor/access-audit.key
 ```
 
 The verifier checks HMAC-SHA256, sequence, predecessor and correlated admission/
 completion identities. It reports unfinished admissions separately. A crash or
 cancelled request can leave an admission without completion; this is an unknown
 outcome, not evidence that a mutation failed. The verifier targets this protected
-API schema. Other HyperMachine audit sources may use different event schemas.
+API schema. Other IronHypervisor audit sources may use different event schemas.
 
 This feature covers protected control-plane API requests and HTTP upgrade
 handshakes. Completion marks response headers, not streaming body delivery or

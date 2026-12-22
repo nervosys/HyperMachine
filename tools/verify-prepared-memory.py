@@ -17,7 +17,7 @@ def verify(root):
         path=(root/name).resolve();require(path.is_relative_to(root),'archive path escapes root')
         require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,'hash mismatch: '+name)
     context=json.loads((root/'build-context.json').read_text())
-    require(context['daemon_sha256']==manifest['inputs']['hypermachine'] and context['compiled_overlays']['crates/hv2-sandboxd/src/main.rs']==hashes['compiled-main.rs'],'accepted build differs')
+    require(context['daemon_sha256']==manifest['inputs']['hypermachine'] and context['compiled_overlays']['crates/ih2-sandboxd/src/main.rs']==hashes['compiled-main.rs'],'accepted build differs')
     spec=importlib.util.spec_from_file_location('frozen_diagnostic',root/'analyze-prepared-memory.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     attempts=0
     for cohort in manifest['cohorts']:

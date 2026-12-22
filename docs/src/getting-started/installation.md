@@ -1,6 +1,6 @@
 # Installation
 
-This guide covers installing HyperMachine on various platforms.
+This guide covers installing IronHypervisor on various platforms.
 
 ## Requirements
 
@@ -32,50 +32,50 @@ This guide covers installing HyperMachine on various platforms.
 
 ```bash
 # Clone the repository
-git clone https://github.com/nervosys/HyperMachine
-cd HyperMachine
+git clone https://github.com/nervosys/IronHypervisor
+cd IronHypervisor
 
 # Build release binaries
 cargo build --release
 
 # Install to system path
-cargo install --path crates/hm-cli
+cargo install --path crates/ih-cli
 ```
 
 ### Pre-built Binaries
 
-Download from [GitHub Releases](https://github.com/nervosys/HyperMachine/releases):
+Download from [GitHub Releases](https://github.com/nervosys/IronHypervisor/releases):
 
 ```bash
 # Linux
-curl -LO https://github.com/nervosys/HyperMachine/releases/latest/download/hm-linux-x86_64.tar.gz
-tar xzf hm-linux-x86_64.tar.gz
-sudo mv hm /usr/local/bin/
+curl -LO https://github.com/nervosys/IronHypervisor/releases/latest/download/ih-linux-x86_64.tar.gz
+tar xzf ih-linux-x86_64.tar.gz
+sudo mv ih /usr/local/bin/
 
 # macOS
-curl -LO https://github.com/nervosys/HyperMachine/releases/latest/download/hm-darwin-arm64.tar.gz
-tar xzf hm-darwin-arm64.tar.gz
-sudo mv hm /usr/local/bin/
+curl -LO https://github.com/nervosys/IronHypervisor/releases/latest/download/ih-darwin-arm64.tar.gz
+tar xzf ih-darwin-arm64.tar.gz
+sudo mv ih /usr/local/bin/
 
 # Windows (PowerShell)
-Invoke-WebRequest -Uri "https://github.com/nervosys/HyperMachine/releases/latest/download/hm-windows-x86_64.zip" -OutFile hm.zip
-Expand-Archive hm.zip -DestinationPath C:\Program Files\HyperMachine
+Invoke-WebRequest -Uri "https://github.com/nervosys/IronHypervisor/releases/latest/download/ih-windows-x86_64.zip" -OutFile ih.zip
+Expand-Archive ih.zip -DestinationPath C:\Program Files\IronHypervisor
 ```
 
 ### Cargo Install
 
 ```bash
-cargo install hypermachine
+cargo install ironhypervisor
 ```
 
 ## Verify Installation
 
 ```bash
 # Check version
-hm --version
+ih --version
 
 # Verify hypervisor support
-hm doctor
+ih doctor
 
 # Expected output:
 # ✓ Hypervisor support: KVM
@@ -111,10 +111,10 @@ Restart-Computer
 For development builds, you may need to sign with hypervisor entitlements:
 
 ```bash
-codesign --entitlements entitlements.plist --force -s - ./target/release/hm
+codesign --entitlements entitlements.plist --force -s - ./target/release/ih
 ```
 
 ## Next Steps
 
 - [Quick Start](./quick-start.md) - Create your first VM
-- [Configuration](./configuration.md) - Configure HyperMachine settings
+- [Configuration](./configuration.md) - Configure IronHypervisor settings

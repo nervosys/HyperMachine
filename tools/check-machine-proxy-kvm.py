@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A machine's port by name through the node's proxy, over TLS, on real KVM.
 
-Runs an owned hv2-sandboxd with a self-signed certificate for `*.hm.test`,
+Runs an owned ih2-sandboxd with a self-signed certificate for `*.ih.test`,
 so its sandbox proxy speaks TLS, and one machine from the base template
 serving a directory over HTTP on its port 8080. Then checks:
 
 1. A port published with `proxy` is reached over HTTPS at
-   `8080-{machineID}.hm.test`, by SNI and Host, with the certificate
+   `8080-{machineID}.ih.test`, by SNI and Host, with the certificate
    verified; and by E2B's `e2b-sandbox-id` / `e2b-sandbox-port` headers.
 2. A port published without `proxy`, and a port not published, are not
    reached through the proxy.
@@ -21,7 +21,7 @@ import urllib.error, urllib.request
 from pathlib import Path
 
 NAME = "proxied-01"
-DOMAIN = "hm.test"
+DOMAIN = "ih.test"
 
 
 def port():
@@ -46,14 +46,14 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-proxy-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-proxy-check-", dir="/var/tmp"))
     cert, key = work / "cert.pem", work / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
                     "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "2", "-subj", f"/CN=*.{DOMAIN}",
                     "-addext", f"subjectAltName=DNS:*.{DOMAIN},DNS:localhost,IP:127.0.0.1"],
                    check=True, capture_output=True)
     trust = ssl.create_default_context(cafile=str(cert))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api, proxy = port(), port()
     log = (args.output / "daemon.log").open("wb")
     daemon = subprocess.Popen(

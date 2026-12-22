@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A sandbox whose first process is systemd, from a distribution's root, on real KVM.
 
-Runs an owned hv2-sandboxd whose `base` template is the initramfs that
+Runs an owned ih2-sandboxd whose `base` template is the initramfs that
 tools/guest-image/build-tools-image.sh makes with tools/guest-image/init-systemd
 as its init and systemd in its package list (Ubuntu 24.04), and checks through
 its API:
@@ -22,7 +22,7 @@ import urllib.error, urllib.request
 from pathlib import Path
 
 UNIT = """[Unit]
-Description=hv2 probe
+Description=ih2 probe
 [Service]
 ExecStart=/bin/sh -c 'echo probe-started; touch /run/probe-up; exec sleep 3600'
 [Install]
@@ -54,7 +54,7 @@ def main():
               "initrd_bytes": args.initrd.stat().st_size, "memory_mb": args.memory_mb,
               "host_cpus": os.cpu_count(), "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -144,19 +144,19 @@ def main():
 
         def unit():
             sandbox = state["sandbox"]
-            sh(sandbox, "cat > /etc/systemd/system/hv2-probe.service <<'EOF'\n" + UNIT + "EOF\n"
-                        "systemctl daemon-reload && systemctl start hv2-probe")
-            assert sh(sandbox, "systemctl is-active hv2-probe") == "active"
+            sh(sandbox, "cat > /etc/systemd/system/ih2-probe.service <<'EOF'\n" + UNIT + "EOF\n"
+                        "systemctl daemon-reload && systemctl start ih2-probe")
+            assert sh(sandbox, "systemctl is-active ih2-probe") == "active"
             assert sh(sandbox, "test -e /run/probe-up && echo up") == "up"
             # journald takes a moment to hear the unit's first line.
             for _ in range(20):
-                if "probe-started" in sh(sandbox, "journalctl --sync; journalctl -u hv2-probe --no-pager -o cat | tail -3",
+                if "probe-started" in sh(sandbox, "journalctl --sync; journalctl -u ih2-probe --no-pager -o cat | tail -3",
                                          30, ok=False):
                     break
                 time.sleep(0.5)
             else:
                 raise AssertionError("the unit's line never reached the journal")
-            assert "sleep 3600" in sh(sandbox, "systemctl status hv2-probe --no-pager | grep -E 'CGroup|sleep'")
+            assert "sleep 3600" in sh(sandbox, "systemctl status ih2-probe --no-pager | grep -E 'CGroup|sleep'")
             return {"unit": "active"}
         case("a unit written into the guest starts, runs and logs to the journal", unit)
 
@@ -167,7 +167,7 @@ def main():
             child = made[0]["sandbox"]["sandboxID"]
             try:
                 assert sh(child, "cat /proc/1/comm") == "systemd"
-                assert sh(child, "systemctl is-active hv2-probe") == "active"
+                assert sh(child, "systemctl is-active ih2-probe") == "active"
                 after = sh(child, "systemctl is-system-running; true", ok=False)
             finally:
                 request("DELETE", f"/sandboxes/{child}")
@@ -178,11 +178,11 @@ def main():
             sandbox = state["sandbox"]
             status, made = request("POST", f"/sandboxes/{sandbox}/checkpoints", {"name": "before"})
             assert status in (200, 201), (status, made)
-            sh(sandbox, "touch /root/after-checkpoint; systemctl stop hv2-probe")
+            sh(sandbox, "touch /root/after-checkpoint; systemctl stop ih2-probe")
             status, back = request("POST", f"/sandboxes/{sandbox}/checkpoints/before/restore")
             assert status in (200, 201, 204), (status, back)
             assert sh(sandbox, "cat /proc/1/comm") == "systemd"
-            assert sh(sandbox, "systemctl is-active hv2-probe") == "active"
+            assert sh(sandbox, "systemctl is-active ih2-probe") == "active"
             assert sh(sandbox, "test -e /root/after-checkpoint && echo there || echo gone") == "gone"
             return {"restored": "systemd, the unit active, the later file gone"}
         case("a checkpoint restores systemd and the unit, and drops what came after it", restored)

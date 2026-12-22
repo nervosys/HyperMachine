@@ -1,0 +1,76 @@
+[package]
+name = "ih-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "IronHypervisor CLI - Unified hypervisor management for Type 1 and Type 2 modes"
+
+[lib]
+name = "ih_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ih"
+path = "src/main.rs"
+
+[[example]]
+name = "agent_vm_workflow"
+path = "examples/agent_vm_workflow.rs"
+
+[features]
+fips = ["ih2-tls/fips"]
+
+[dependencies]
+ih2-core = { path = "../ih2-core", version = "1.2.0" }
+ih2-tls = { path = "../ih2-tls", version = "1.2.0" }
+ih2-agent = { path = "../ih2-agent", version = "1.2.0" }
+ih2-sandbox = { path = "../ih2-sandbox", version = "1.2.0" }
+ih2-shield = { path = "../ih2-shield", version = "1.2.0", features = ["node"] }
+ih2-jobs = { path = "../ih2-jobs", version = "1.2.0" }
+# The proxy a sandboxed process is kept to under `--allow-host`, and the
+# egress policy it asks.
+ih2-net = { path = "../ih2-net", version = "1.2.0" }
+ih2-dockerfile = { path = "../ih2-dockerfile", version = "1.2.0" }
+# ih2-api = { path = "../ih2-api" }  # Requires protoc - enable when needed
+
+tokio = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+colored = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+serde_yaml_ng = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+dirs = "7.0"
+reqwest = { workspace = true, features = ["stream"] }
+
+# MCP HTTP server
+axum = { workspace = true }
+tower-http = { version = "0.7", features = ["cors"] }
+
+# Shell completions
+clap_complete = "4.5"
+tempfile = "3.10"
+base64 = "0.22"
+# `ih sandbox vm build` packs the context a Dockerfile's COPY reads.
+tar = { version = "0.4", default-features = false }
+sha2 = "0.11"
+uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+
+[lints]
+workspace = true

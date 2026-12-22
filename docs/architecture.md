@@ -163,24 +163,24 @@ Command-line interface:
 
 - **Memory**: mmap-backed zero-copy guest memory
 - **CPU**: Hot path optimization, SIMD instructions (AVX2/AVX-512 dispatch in
-  `hv2-infer`)
+  `ih2-infer`)
 - **I/O**: synchronous `std::fs` (`devices/disk_image.rs`). This line claimed
   io_uring; `io_uring` appears nowhere in the workspace, and neither does
   `tokio::fs` — there is no asynchronous file I/O of any kind.
 - **Network**: Kernel bypass with AF_XDP (planned; no implementation)
-- **GPU**: Direct GPU memory access, shader caching (`hv2-gpu`'s vGPU caches
+- **GPU**: Direct GPU memory access, shader caching (`ih2-gpu`'s vGPU caches
   render pipelines by shader id)
 
 ## Future Roadmap
 
-- [x] Snapshot/restore functionality — `hv2-core`'s `SnapshotManager`, exposed
-      over REST by `hv2-api`'s `snapshot_routes`
-- [x] Multi-VM orchestration — `hv2-runtime::fleet` and
-      `hv2-agent::orchestration`. In-process: it tracks per-host state rather
+- [x] Snapshot/restore functionality — `ih2-core`'s `SnapshotManager`, exposed
+      over REST by `ih2-api`'s `snapshot_routes`
+- [x] Multi-VM orchestration — `ih2-runtime::fleet` and
+      `ih2-agent::orchestration`. In-process: it tracks per-host state rather
       than dispatching across a network, as the README's note says.
 - [ ] JIT compilation for hot code paths — nothing implements a CPU JIT, and
       the README records that the claim was removed rather than deferred
-- [ ] Live migration support — `hv2-core::migration` exists and is tested in
+- [ ] Live migration support — `ih2-core::migration` exists and is tested in
       isolation, but nothing outside that module calls it, so no VM migrates
 - [x] Suspend and resume a running guest — `VM::pause` kicks every vCPU out
       of `KVM_RUN` and parks it; verified against a guest that cannot answer

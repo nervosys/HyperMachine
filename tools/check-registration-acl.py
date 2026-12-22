@@ -20,7 +20,7 @@ def main():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    with tempfile.TemporaryDirectory(prefix="hm-acl-redis-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-acl-redis-") as temporary:
         with args.output.with_suffix(".redis.log").open("wb") as log:
             server = subprocess.Popen(["redis-server", "--bind", "127.0.0.1", "--port", str(port),
                                        "--save", "", "--appendonly", "no", "--dir", temporary],
@@ -31,10 +31,10 @@ def main():
                                      stderr=subprocess.PIPE).stdout.strip() != b"PONG":
                     assert server.poll() is None and time.monotonic() < deadline
                     time.sleep(.05)
-                environment = dict(os.environ, CARGO_TARGET_DIR="/var/tmp/hm-competitive-target",
-                                   HV2_TEST_REDIS=f"redis://127.0.0.1:{port}",
-                                   HV2_TEST_REDIS_ACL=f"redis://127.0.0.1:{port}")
-                command = ["cargo", "test", "-p", "hv2-cluster", "--lib"]
+                environment = dict(os.environ, CARGO_TARGET_DIR="/var/tmp/ih-competitive-target",
+                                   IH2_TEST_REDIS=f"redis://127.0.0.1:{port}",
+                                   IH2_TEST_REDIS_ACL=f"redis://127.0.0.1:{port}")
+                command = ["cargo", "test", "-p", "ih2-cluster", "--lib"]
                 if args.filter:
                     command.append(args.filter)
                 with args.output.with_suffix(".tests.log").open("wb") as tests:

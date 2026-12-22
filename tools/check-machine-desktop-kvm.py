@@ -3,7 +3,7 @@
 
 A machine from a distribution's image is created with `guestAgent`, both
 coding agents and `desktop`. Its first boot installs a virtual display with a
-window manager and a terminal, noVNC for a browser, and `hv2-computer`,
+window manager and a terminal, noVNC for a browser, and `ih2-computer`,
 which acts on the display and is given to each agent as an MCP server. This
 reaches the Internet (the distribution's archive and npm), so it is for a
 run by hand.
@@ -98,10 +98,10 @@ def main():
                                for k in ["daemon", "kernel", "initrd", "firmware", "image", "guest-agent"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-desktop-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-desktop-check-", dir="/var/tmp"))
     (work / "images").mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(work / "images" / "distro.raw")], check=True)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -208,17 +208,17 @@ def main():
             assert status == 201 and made["desktop"] == {"width": 1280, "height": 800}, (status, made)
             started = time.monotonic()
             value = until_ready(1800)
-            (args.output / "desktop-install.log").write_text(out("cat /var/log/hv2-desktop.log", 30))
+            (args.output / "desktop-install.log").write_text(out("cat /var/log/ih2-desktop.log", 30))
             (args.output / "desktop-journal.log").write_text(
-                out("journalctl -u 'hv2-desktop*' --no-pager -n 200", 30))
-            units = out("systemctl is-active hv2-desktop hv2-desktop-wm hv2-desktop-terminal "
-                        "hv2-desktop-vnc hv2-desktop-web").split()
+                out("journalctl -u 'ih2-desktop*' --no-pager -n 200", 30))
+            units = out("systemctl is-active ih2-desktop ih2-desktop-wm ih2-desktop-terminal "
+                        "ih2-desktop-vnc ih2-desktop-web").split()
             assert units == ["active"] * 5, units
             # The terminal is on the screen, and has stayed there.
             time.sleep(5)
             windows = out("DISPLAY=:1 xdotool search --class xterm").split()
             assert len(windows) == 1, windows
-            restarts = out("systemctl show -p NRestarts --value hv2-desktop-terminal")
+            restarts = out("systemctl show -p NRestarts --value ih2-desktop-terminal")
             assert restarts == "0", restarts
             assert (value["width"], value["height"], value["webPort"]) == (1280, 800, 6080), value
             return {"seconds_until_ready": round(time.monotonic() - started), "units": units, "desktop": value}
@@ -287,11 +287,11 @@ def main():
             for who in ["root", USER]:
                 listed = out(f"su - {who} -c 'claude mcp list' 2>&1", 120)
                 line = next((l for l in listed.splitlines() if l.startswith("computer:")), "")
-                assert "/usr/local/bin/hv2-computer mcp" in line and "Connected" in line, listed
+                assert "/usr/local/bin/ih2-computer mcp" in line and "Connected" in line, listed
                 found[f"claude, {who}"] = line
                 listed = out(f"su - {who} -c 'codex mcp list' 2>&1", 60)
                 line = next((l for l in listed.splitlines() if l.startswith("computer ")), "")
-                assert "/usr/local/bin/hv2-computer" in line, listed
+                assert "/usr/local/bin/ih2-computer" in line, listed
                 found[f"codex, {who}"] = " ".join(line.split())
             # The server itself, as the default user: its tools, and a picture.
             lines = "\n".join(json.dumps(m) for m in [
@@ -302,7 +302,7 @@ def main():
                  "params": {"name": "screenshot", "arguments": {}}},
             ]) + "\n"
             status, run = request("POST", f"/machines/{NAME}/runs",
-                                  {"cmd": "/usr/local/bin/hv2-computer mcp", "user": USER, "stdin": lines})
+                                  {"cmd": "/usr/local/bin/ih2-computer mcp", "user": USER, "stdin": lines})
             assert status == 201, (status, run)
             deadline = time.monotonic() + 60
             while True:

@@ -31,7 +31,7 @@ def analyze(report):
     prep=report['preparation'];base=prep['hypermachine']['base_template']
     if 'named_capture_ms' in prep['hypermachine']:
         require(number(prep['hypermachine']['named_capture_ms']) and prep['hypermachine']['named_capture_ms']>=0,'invalid named capture time')
-    require(base['snapshot'] is True and base['cpuCount']==1 and base['memoryMB']==1024,'HM base not prepared at matching resources')
+    require(base['snapshot'] is True and base['cpuCount']==1 and base['memoryMB']==1024,'IH base not prepared at matching resources')
     require(prep['hypermachine']['offering']['snapshotID']=='warm-benchmark:default','named snapshot differs')
     require(prep['firecracker']['snapshot_type']=='Full' and prep['firecracker']['memory_bytes']==1024*1024*1024 and prep['firecracker']['source_parent_stopped'] is True,'FC source not a stopped full snapshot')
     require(all(p['source_unchanged'] is True for p in prep.values()),'prepared source changed')
@@ -59,7 +59,7 @@ def analyze(report):
                 if contract is not None:
                     require(sample.get('clock_rng_resynchronised') is True,'guest clock/RNG maintenance missing')
                     notice=sample['restored_notice'];require(notice['entropy_bytes']==64,'restore entropy size differs')
-                    if row['engine']=='hypermachine':require(notice.get('acknowledged_via_create') is True,'HM restore notice unverified')
+                    if row['engine']=='hypermachine':require(notice.get('acknowledged_via_create') is True,'IH restore notice unverified')
                     else:
                         require(notice.get('acknowledged') is True,'FC restore notice not acknowledged')
                         require(isinstance(notice['unix_time_ns'],int) and not isinstance(notice['unix_time_ns'],bool) and 0<notice['unix_time_ns']<2**64,'invalid restored clock time')
@@ -78,14 +78,14 @@ def analyze(report):
         runs=[r for r in report['runs'] if r['engine']==engine];samples=[s for r in runs for s in r['samples']];values=[s['ready_ms'] for s in samples if s['success'] and s['cleanup_success']];complete=[r for r in runs if r['success']]
         result['engines'][engine]={'planned':report['pairs']*report['concurrency'],'attempted':len(samples),'passed':len(values),'failed':len(samples)-len(values),'successful_p50_ms':percentile(values,.5),'successful_p95_ms':percentile(values,.95),'successful_p99_ms':percentile(values,.99),'median_held_pss_mib':statistics.median(r['held_process_memory_kib']['Pss_kib']/1024 for r in complete) if complete else None,'median_incremental_pss_mib':statistics.median(r['incremental_process_memory_kib']['Pss_kib']/1024 for r in complete) if complete else None}
     for pair in range(report['pairs']):
-        runs=report['runs'][pair*2:pair*2+2];complete=all(r['success'] for r in runs);row={'pair':pair,'complete_successful_pair':complete,'hypermachine_mean_reduction_ms':None,'hypermachine_p99_reduction_ms':None,'hypermachine_held_pss_reduction_mib':None}
+        runs=report['runs'][pair*2:pair*2+2];complete=all(r['success'] for r in runs);row={'pair':pair,'complete_successful_pair':complete,'ironhypervisor_mean_reduction_ms':None,'ironhypervisor_p99_reduction_ms':None,'ironhypervisor_held_pss_reduction_mib':None}
         if complete:
             by={r['engine']:r for r in runs};h,f=by['hypermachine'],by['firecracker'];hv=[s['ready_ms'] for s in h['samples']];fv=[s['ready_ms'] for s in f['samples']]
-            row.update(hypermachine_mean_reduction_ms=statistics.mean(fv)-statistics.mean(hv),hypermachine_p99_reduction_ms=percentile(fv,.99)-percentile(hv,.99),hypermachine_held_pss_reduction_mib=(f['held_process_memory_kib']['Pss_kib']-h['held_process_memory_kib']['Pss_kib'])/1024)
+            row.update(ironhypervisor_mean_reduction_ms=statistics.mean(fv)-statistics.mean(hv),ironhypervisor_p99_reduction_ms=percentile(fv,.99)-percentile(hv,.99),ironhypervisor_held_pss_reduction_mib=(f['held_process_memory_kib']['Pss_kib']-h['held_process_memory_kib']['Pss_kib'])/1024)
         result['pairs'].append(row)
     result['cleanup_verified']=not report['cleanup_errors'] and report.get('remaining_sandboxes')==0 and report.get('owned_node_stopped') is True and report.get('owned_node_exit_code')==0 and all(s['cleanup_success'] for r in report['runs'] for s in r['samples'])
     if 'owned_firecracker_processes' in report:result['cleanup_verified']=result['cleanup_verified'] and bool(report['owned_firecracker_processes']) and all(isinstance(p['exit_code'],int) for p in report['owned_firecracker_processes'])
-    result['hypermachine_faster_complete_pairs']=sum(p['hypermachine_mean_reduction_ms'] is not None and p['hypermachine_mean_reduction_ms']>0 for p in result['pairs'])
+    result['ironhypervisor_faster_complete_pairs']=sum(p['ironhypervisor_mean_reduction_ms'] is not None and p['ironhypervisor_mean_reduction_ms']>0 for p in result['pairs'])
     if contract is not None:
         require(len(entropy_hashes)==len(set(entropy_hashes)),'restored children reused entropy')
         result['matched_guest_restore_contract']=True

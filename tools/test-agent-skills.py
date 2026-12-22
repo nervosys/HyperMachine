@@ -65,7 +65,7 @@ class AgentNativeRepoTests(unittest.TestCase):
     def test_claude_md_references_agents_md_and_skills(self) -> None:
         text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertIn("AGENTS.md", text)
-        self.assertIn(".agents/skills/deploy-hypermachine-node/SKILL.md", text)
+        self.assertIn(".agents/skills/deploy-ironhypervisor-node/SKILL.md", text)
         self.assertIn(".agents/skills/connect-agent-harness/SKILL.md", text)
 
     def test_skills_have_valid_frontmatter_links_and_lf(self) -> None:
@@ -74,7 +74,7 @@ class AgentNativeRepoTests(unittest.TestCase):
         self.assertGreaterEqual(
             len(skill_files),
             2,
-            "expected at least deploy-hypermachine-node and connect-agent-harness skills",
+            "expected at least deploy-ironhypervisor-node and connect-agent-harness skills",
         )
         names = set()
         for skill_md in skill_files:
@@ -91,7 +91,7 @@ class AgentNativeRepoTests(unittest.TestCase):
             self.assertGreaterEqual(len(meta["description"]), 20)
             names.add(meta["name"])
             self.assertEqual([], check_relative_links(skill_md))
-        self.assertIn("deploy-hypermachine-node", names)
+        self.assertIn("deploy-ironhypervisor-node", names)
         self.assertIn("connect-agent-harness", names)
 
 

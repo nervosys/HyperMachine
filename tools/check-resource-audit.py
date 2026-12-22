@@ -34,7 +34,7 @@ def main():
     spec = importlib.util.spec_from_file_location("verifier", Path(__file__).with_name("verify-access-audit.py"))
     verifier = importlib.util.module_from_spec(spec); spec.loader.exec_module(verifier)
     identity = hashlib.sha256(binary.read_bytes()).hexdigest()
-    base_env = {"PATH": "/usr/bin:/bin", "RUST_LOG": "warn", "HV2_API_KEY": credential}
+    base_env = {"PATH": "/usr/bin:/bin", "RUST_LOG": "warn", "IH2_API_KEY": credential}
     processes = []
     report = {"success": False, "checks": [], "cleanup_errors": [], "control_plane_sha256": identity,
         "coordinator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -61,7 +61,7 @@ def main():
 
     try:
         for setting in ["bad", "TRUE", "1", "true"]:
-            env = dict(base_env, HV2_ACCESS_AUDIT_RESOURCES=setting)
+            env = dict(base_env, IH2_ACCESS_AUDIT_RESOURCES=setting)
             result = subprocess.run([str(binary)], env=env, capture_output=True, timeout=10)
             require(result.returncode != 0, "invalid/unaudited attribution accepted")
             require(credential.encode() not in result.stdout + result.stderr, "credential leaked")
@@ -71,8 +71,8 @@ def main():
             label = "default" if setting is None else setting
             log_path = args.output / (label + ".jsonl")
             for restart in range(2):
-                env = dict(base_env, HV2_ACCESS_AUDIT=str(log_path), HV2_ACCESS_AUDIT_KEY_FILE=str(key_file))
-                if setting is not None: env["HV2_ACCESS_AUDIT_RESOURCES"] = setting
+                env = dict(base_env, IH2_ACCESS_AUDIT=str(log_path), IH2_ACCESS_AUDIT_KEY_FILE=str(key_file))
+                if setting is not None: env["IH2_ACCESS_AUDIT_RESOURCES"] = setting
                 api, proxy = port(), port()
                 while proxy == api: proxy = port()
                 with (args.output / (label + "-" + str(restart) + ".log")).open("wb") as log:

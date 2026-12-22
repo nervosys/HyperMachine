@@ -1,6 +1,6 @@
 # GUI Automation
 
-HyperMachine includes a desktop GUI with a **semantic automation API** that enables AI agents to control the application programmatically.
+IronHypervisor includes a desktop GUI with a **semantic automation API** that enables AI agents to control the application programmatically.
 
 ## Why Semantic Automation?
 
@@ -10,9 +10,9 @@ Traditional GUI automation (screen-based) has problems:
 | --------------------------------------- | ------------- | ---- | ------------------ |
 | Screen capture (Anthropic Computer Use) | ❌             | ❌    | ❌                  |
 | DOM scraping                            | ⚠️             | ⚠️    | ❌                  |
-| **Semantic API (HyperMachine)**         | ✅             | ✅    | ✅                  |
+| **Semantic API (IronHypervisor)**         | ✅             | ✅    | ✅                  |
 
-HyperMachine's semantic API provides:
+IronHypervisor's semantic API provides:
 
 - **Deterministic execution** - Commands always produce the same result
 - **Fast response** - No image processing or screen capture
@@ -62,7 +62,7 @@ HyperMachine's semantic API provides:
 ### Basic Usage
 
 ```rust
-use hm_gui::{AutomationHandle, GuiCommand, DialogType, FormType};
+use ih_gui::{AutomationHandle, GuiCommand, DialogType, FormType};
 
 // Create automation handle
 let (handle, receiver) = AutomationHandle::new();
@@ -78,7 +78,7 @@ handle.execute(GuiCommand::SubmitDialog(DialogType::CreateVm))?;
 ### Complete Example
 
 ```rust
-use hm_gui::{App, AutomationHandle, GuiCommand};
+use ih_gui::{App, AutomationHandle, GuiCommand};
 use std::thread;
 
 fn main() {
@@ -89,7 +89,7 @@ fn main() {
     let gui_handle = handle.clone();
     thread::spawn(move || {
         let app = App::new_with_automation(receiver);
-        eframe::run_native("HyperMachine", options, Box::new(|_| Ok(Box::new(app))));
+        eframe::run_native("IronHypervisor", options, Box::new(|_| Ok(Box::new(app))));
     });
     
     // AI agent thread
@@ -201,7 +201,7 @@ Response:
   "type": "function",
   "function": {
     "name": "gui_navigate",
-    "description": "Navigate to a view in the HyperMachine GUI",
+    "description": "Navigate to a view in the IronHypervisor GUI",
     "parameters": {
       "type": "object",
       "properties": {

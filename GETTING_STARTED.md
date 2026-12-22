@@ -1,32 +1,32 @@
-# Getting Started with HyperMachine
+# Getting Started with IronHypervisor
 
-Welcome to HyperMachine! This guide will help you get started with the high-performance hypervisor framework designed for AI agents.
+Welcome to IronHypervisor! This guide will help you get started with the high-performance hypervisor framework designed for AI agents.
 
 ## Installation
 
 ### From Source
 
 ```bash
-git clone https://github.com/nervosys/HyperMachine
-cd HyperMachine
+git clone https://github.com/nervosys/IronHypervisor
+cd IronHypervisor
 cargo build --release
-cargo install --path crates/hm-cli
+cargo install --path crates/ih-cli
 ```
 
 ### Using Cargo
 
 ```bash
-cargo install hm-cli
+cargo install ih-cli
 ```
 
 ## Quick Start
 
-HyperMachine uses the `hm` command with `t1` (Type 1 bare-metal) or `t2` (Type 2 hosted) subcommands.
+IronHypervisor uses the `ih` command with `t1` (Type 1 bare-metal) or `t2` (Type 2 hosted) subcommands.
 
 ### 1. Create Your First VM (Type 2)
 
 ```bash
-hm t2 create \
+ih t2 create \
   --name my-first-vm \
   --cpu 2 \
   --memory 4 \
@@ -37,25 +37,25 @@ hm t2 create \
 ### 2. Start the VM
 
 ```bash
-hm t2 start my-first-vm
+ih t2 start my-first-vm
 ```
 
 ### 3. Check Status
 
 ```bash
-hm t2 status my-first-vm
+ih t2 status my-first-vm
 ```
 
 ### 4. Stop the VM
 
 ```bash
-hm t2 stop my-first-vm
+ih t2 stop my-first-vm
 ```
 
 ### 5. List All VMs
 
 ```bash
-hm t2 list
+ih t2 list
 ```
 
 ## Using the API
@@ -63,10 +63,10 @@ hm t2 list
 ### Start API Servers
 
 ```bash
-hm serve --rest-port 8080
+ih serve --rest-port 8080
 
 # gRPC is disabled in this build: --grpc-port is accepted and ignored.
-# `hm serve` starts the REST/MCP HTTP server (--rest-port, default 8080).
+# `ih serve` starts the REST/MCP HTTP server (--rest-port, default 8080).
 ```
 
 ### REST API Examples
@@ -97,20 +97,20 @@ curl -X POST http://localhost:8080/api/v1/vms/{vm_id}/start
 ### Basic Script Execution
 
 ```bash
-hm t2 script my-vm --script "vm_state"
+ih t2 script my-vm --script "vm_state"
 ```
 
 ### From File
 
 ```bash
 echo 'print("VM: " + vm_name); vm_state' > script.rhai
-hm t2 script my-vm --script script.rhai
+ih t2 script my-vm --script script.rhai
 ```
 
 ### Programmatic Usage
 
 ```rust
-use hv2_agent::AgentVM;
+use ih2_agent::AgentVM;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -175,23 +175,23 @@ metrics = true
 Load configuration:
 
 ```rust
-use hv2_core::Config;
+use ih2_core::Config;
 
 let config = Config::from_file("config.toml")?;
 ```
 
 This file is read by *your* code, at the call above, and by nothing else: no
-HyperMachine binary loads it on startup. It is also a different schema from the
-API server's — `hv2 serve` reads `hv2.toml` with `[server]`, `[runtime]` and
+IronHypervisor binary loads it on startup. It is also a different schema from the
+API server's — `ih2 serve` reads `ih2.toml` with `[server]`, `[runtime]` and
 `[middleware]`, documented in `docs/src/getting-started/configuration.md`. The
-two do not share keys, and `hv2 config check` understands only the second.
+two do not share keys, and `ih2 config check` understands only the second.
 
 ## Advanced Features
 
 ### GPU Passthrough (Type 2)
 
 ```bash
-hm t2 create \
+ih t2 create \
   --name gpu-vm \
   --gpu
 ```
@@ -199,7 +199,7 @@ hm t2 create \
 ### GPU Passthrough (Type 1 - Planned)
 
 ```bash
-hm t1 create \
+ih t1 create \
   --name gpu-vm \
   --gpu  # Will use direct VFIO passthrough
 ```
@@ -207,7 +207,7 @@ hm t1 create \
 ### Network Configuration
 
 ```bash
-hm t2 create \
+ih t2 create \
   --name net-vm \
   --network
 ```
@@ -215,7 +215,7 @@ hm t2 create \
 ### Custom Script Timeout
 
 ```bash
-hm t2 script my-vm \
+ih t2 script my-vm \
   --script "long_running_task()" \
   --timeout 600
 ```
@@ -245,20 +245,20 @@ otlp_endpoint = "http://localhost:4317"
 ### View Logs
 
 ```bash
-export RUST_LOG=hm=debug
-hm t2 start my-vm
+export RUST_LOG=ih=debug
+ih t2 start my-vm
 ```
 
 ## Examples
 
-HyperMachine includes several examples:
+IronHypervisor includes several examples:
 
 ```bash
 # Basic VM management
-cargo run -p hv2-agent --example basic
+cargo run -p ih2-agent --example basic
 
 # AI agent scripting
-cargo run -p hv2-agent --example agent_script
+cargo run -p ih2-agent --example agent_script
 ```
 
 ## Troubleshooting
@@ -268,7 +268,7 @@ cargo run -p hv2-agent --example agent_script
 - Check virtualization is enabled in BIOS
 - Verify KVM/WHPX is available
 - Check memory availability
-- Review logs: `RUST_LOG=debug hm t2 start my-vm`
+- Review logs: `RUST_LOG=debug ih t2 start my-vm`
 
 ### Script Timeout
 
@@ -297,8 +297,8 @@ cargo run -p hv2-agent --example agent_script
 
 ## Resources
 
-- [GitHub Repository](https://github.com/nervosys/HyperMachine)
-- [API Documentation](https://docs.rs/hv2-core)
+- [GitHub Repository](https://github.com/nervosys/IronHypervisor)
+- [API Documentation](https://docs.rs/ih2-core)
 - [Examples](examples/)
 - [Contributing Guide](CONTRIBUTING.md)
 

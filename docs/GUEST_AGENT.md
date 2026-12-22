@@ -3,19 +3,19 @@
 `execute_script` evaluates a Rhai script **on the host** against a read-only
 view of a VM. It has never run anything inside a guest, and the module that
 implements it now says so. This document describes the mechanism that does:
-`hv2-guest-agentd`, a small program that runs in the guest and answers the host
+`ih2-guest-agentd`, a small program that runs in the guest and answers the host
 over virtio-vsock.
 
 ## What this is made of
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| `GuestQueue` | `hv2-core/src/devices/virtio_queue.rs` | Split virtqueues read out of guest memory, so a real driver and the device see the same bytes |
-| `VirtioMmioTransport` | `hv2-core/src/devices/virtio_mmio.rs` | The virtio-mmio v2 register file a guest driver probes |
-| `VsockDevice` | `hv2-core/src/devices/virtio_vsock.rs` | The socket device: connections, credit, packet encoding |
-| `hv2-guest-agent` | `crates/hv2-guest-agent` | The wire protocol, plus the in-guest binary |
-| `GuestAgent` | `hv2-agent/src/guest_agent.rs` | The host-side client |
-| `AgentVM::exec_in_guest` | `hv2-agent/src/agent_vm.rs` | The operation an agent calls |
+| `GuestQueue` | `ih2-core/src/devices/virtio_queue.rs` | Split virtqueues read out of guest memory, so a real driver and the device see the same bytes |
+| `VirtioMmioTransport` | `ih2-core/src/devices/virtio_mmio.rs` | The virtio-mmio v2 register file a guest driver probes |
+| `VsockDevice` | `ih2-core/src/devices/virtio_vsock.rs` | The socket device: connections, credit, packet encoding |
+| `ih2-guest-agent` | `crates/ih2-guest-agent` | The wire protocol, plus the in-guest binary |
+| `GuestAgent` | `ih2-agent/src/guest_agent.rs` | The host-side client |
+| `AgentVM::exec_in_guest` | `ih2-agent/src/agent_vm.rs` | The operation an agent calls |
 
 ## Four things have to be true
 
@@ -32,7 +32,7 @@ fails differently on purpose:
    mapped and no driver ever reads it.
 3. **The guest is running.** The device only moves bytes when the guest driver
    kicks a queue.
-4. **`hv2-guest-agentd` is running inside it.** A running guest with no agent
+4. **`ih2-guest-agentd` is running inside it.** A running guest with no agent
    looks exactly like a running guest with one, until something asks — which is
    what `AgentVM::ping_guest` is for.
 
@@ -43,9 +43,9 @@ cross-compiles from any host with the Linux target installed:
 
 ```sh
 rustup target add x86_64-unknown-linux-gnu     # once
-cargo build --release -p hv2-guest-agent \
+cargo build --release -p ih2-guest-agent \
     --target x86_64-unknown-linux-gnu
-# target/x86_64-unknown-linux-gnu/release/hv2-guest-agentd
+# target/x86_64-unknown-linux-gnu/release/ih2-guest-agentd
 ```
 
 For a guest with a different libc, or no libc at all, build against musl and
@@ -53,7 +53,7 @@ get a static binary that runs in any userspace including a bare initramfs:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
-cargo build --release -p hv2-guest-agent \
+cargo build --release -p ih2-guest-agent \
     --target x86_64-unknown-linux-musl
 ```
 
@@ -70,11 +70,11 @@ A systemd unit:
 
 ```ini
 [Unit]
-Description=HyperMachine guest agent
+Description=IronHypervisor guest agent
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/hv2-guest-agentd
+ExecStart=/usr/local/bin/ih2-guest-agentd
 Restart=always
 
 [Install]
@@ -84,19 +84,19 @@ WantedBy=multi-user.target
 For an initramfs with no init system, one line in the init script is enough:
 
 ```sh
-/usr/local/bin/hv2-guest-agentd &
+/usr/local/bin/ih2-guest-agentd &
 ```
 
 ### As the guest's init
 
-`hv2-guest-agentd` can also be the guest's PID 1, so an image needs no shell and no init script
-(`tools/guest-image/build.sh --no-busybox --init hv2-guest-agentd`, `docs/URL_TRACING.md`). When its
+`ih2-guest-agentd` can also be the guest's PID 1, so an image needs no shell and no init script
+(`tools/guest-image/build.sh --no-busybox --init ih2-guest-agentd`, `docs/URL_TRACING.md`). When its
 process id is 1, before it serves it mounts `proc` on `/proc`, `sysfs` on `/sys`, `devtmpfs` on
 `/dev` (already mounted is fine), `devpts` on `/dev/pts` and a `tmpfs` on `/tmp`, creating the mount
 points if absent; creates `/etc` and, if `/etc/resolv.conf` does not exist, links it to
 `/proc/net/pnp` (where the kernel writes the nameserver it got from `ip=` on the command line, in
 resolv.conf's format); sets `PATH=/bin` and `HOME=/root` for what it runs; and logs
-`hv2-guest-agentd: running as PID 1 (init)` to the console. Each step's failure is logged and does
+`ih2-guest-agentd: running as PID 1 (init)` to the console. Each step's failure is logged and does
 not stop the others. If serving ever fails it stays alive rather than exit, because PID 1 exiting
 panics the kernel. If the kernel gave it no standard streams it opens `/dev/console` once `/dev`
 exists. Not done: it does not bring up `lo`, remount the root larger, or reap orphans (a
@@ -189,7 +189,7 @@ as for `write_file`. Optional fields are omitted from the frame when unset.
 
 A guest image built before these existed cannot answer them: its agent fails
 to parse the request and drops the connection. The host reports that as
-`hv2_agent::is_unsupported_op(&err)` (the message starts
+`ih2_agent::is_unsupported_op(&err)` (the message starts
 `this guest agent does not support <op>`), but only after a ping on a fresh
 connection is answered, so a guest that simply died is not mistaken for an old
 one. A caller that must work on old images falls back to its shell path on
@@ -224,7 +224,7 @@ mismatch, or an agent that is not answering:
 
 ```sh
 sudo modprobe vsock_loopback      # only for a local run
-./hv2-guest-agentd &
+./ih2-guest-agentd &
 python3 tools/vsock_probe.py 1
 ```
 

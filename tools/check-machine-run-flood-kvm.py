@@ -5,7 +5,7 @@ The guest agent holds at most 1 MiB of a started program's output between
 the node's polls. Before this check's change it dropped the oldest beyond
 that without saying so, and a run's byte count and `dropped` were wrong.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine, and checks
+Runs an owned ih2-sandboxd with a --machine-dir and one machine, and checks
 through its API:
 
 1. A run printing 9 MiB as fast as it can, then a last line: every byte is
@@ -46,8 +46,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-run-flood-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-run-flood-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

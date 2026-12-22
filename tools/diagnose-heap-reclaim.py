@@ -30,14 +30,14 @@ def run(args, variant, pair):
     parent.settimeout(15)
     stream = parent.makefile("rb")
     command = b"T" if variant == "trim" else b"N"
-    with tempfile.TemporaryDirectory(prefix="hm-heap-probe-", dir="/var/tmp") as scratch:
+    with tempfile.TemporaryDirectory(prefix="ih-heap-probe-", dir="/var/tmp") as scratch:
         scratch = Path(scratch)
         port, proxy = engines.free_port(), engines.free_port()
         while proxy == port: proxy = engines.free_port()
         url = f"http://127.0.0.1:{port}"
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HV2_KERNEL": str(args.kernel),
-               "HV2_INITRD": str(args.initrd), "RUST_LOG": "warn", "LD_PRELOAD": str(args.helper),
-               "HM_MEMORY_PROBE_FD": str(child.fileno())}
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "IH2_KERNEL": str(args.kernel),
+               "IH2_INITRD": str(args.initrd), "RUST_LOG": "warn", "LD_PRELOAD": str(args.helper),
+               "IH_MEMORY_PROBE_FD": str(child.fileno())}
         argv = [str(args.daemon), "--port", str(port), "--proxy-port", str(proxy),
                 "--cpu-cores", "1", "--memory-mb", "1024", "--capacity", "128", "--no-template",
                 "--cold-start-concurrency", "8", "--volume-dir", str(scratch / "volumes"),

@@ -2,7 +2,7 @@
 # End-to-end check of checkpoints on real KVM guests: save a running
 # sandbox, change it, and roll it back in place.
 #
-#   HV2_KERNEL=bzImage HV2_INITRD=guest.cpio.gz tools/e2e-checkpoints.sh path/to/hv2-sandboxd
+#   IH2_KERNEL=bzImage IH2_INITRD=guest.cpio.gz tools/e2e-checkpoints.sh path/to/ih2-sandboxd
 #
 # Needs /dev/kvm, curl and jq. Exits non-zero if any check fails.
 #
@@ -16,9 +16,9 @@
 #
 # Uses ports 13985/13986, not the daemon's defaults, so it can run beside one.
 set -u
-bin=${1:?usage: $0 path/to/hv2-sandboxd}
-: "${HV2_KERNEL:?set HV2_KERNEL}" "${HV2_INITRD:?set HV2_INITRD}"
-export HV2_KERNEL HV2_INITRD
+bin=${1:?usage: $0 path/to/ih2-sandboxd}
+: "${IH2_KERNEL:?set IH2_KERNEL}" "${IH2_INITRD:?set IH2_INITRD}"
+export IH2_KERNEL IH2_INITRD
 
 api=http://127.0.0.1:13985
 proxy=127.0.0.1:13986

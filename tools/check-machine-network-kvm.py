@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Machine networking on real KVM: one NIC behind the node's egress gateway.
 
-Runs an owned hv2-sandboxd with --network and a --machine-dir, and an HTTP
+Runs an owned ih2-sandboxd with --network and a --machine-dir, and an HTTP
 server on this host's own address standing in for a service a machine may
 reach (the operator grants it with --tenant-reserved-cidr). Then checks,
 through the API:
@@ -43,7 +43,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-net-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-net-check-", dir="/var/tmp"))
     # This host's own address: private, so reserved unless the operator grants it.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.connect(("192.0.2.1", 9))
@@ -68,7 +68,7 @@ def main():
             assert time.monotonic() < deadline, "the stand-in service never listened"
             time.sleep(0.1)
     machines = work / "machines"
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     state = {"daemon": None, "base": None}
 
     def case(name, action):
@@ -142,7 +142,7 @@ def main():
         # And it must be the node's CA, not the image's own last entry: had the
         # node appended nothing, that one would also be held exactly once.
         body = "".join(last.split("-----")[2].split())
-        assert b"HyperMachine sandbox egress CA" in base64.b64decode(body), "the bundle's last certificate is not the node's egress CA"
+        assert b"IronHypervisor sandbox egress CA" in base64.b64decode(body), "the bundle's last certificate is not the node's egress CA"
         return text.count(last.strip())
 
     def eventually(action, seconds=120):

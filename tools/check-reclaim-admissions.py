@@ -20,7 +20,7 @@ def main():
         "unmatched cold release": "cold boot admission released vm=sbx-test\n" + raw,
         "unmatched reclaim release": "heap reclamation released\n" + raw,
         "duplicate reclaim admission": "heap reclamation admitted\nheap reclamation admitted\n" + raw,
-        "missing worker summary": raw.replace("HV2_HEAP_RECLAIM_EXPERIMENT", "summary-hidden"),
+        "missing worker summary": raw.replace("IH2_HEAP_RECLAIM_EXPERIMENT", "summary-hidden"),
     }
     for name, invalid in cases.items():
         try:

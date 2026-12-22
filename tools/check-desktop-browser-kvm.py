@@ -91,10 +91,10 @@ def main():
     report["input_sha256"]["driver"] = digest(__file__)
     if args.browser_path:
         report["input_sha256"]["browser"] = digest(args.browser_path)
-    work = Path(tempfile.mkdtemp(prefix="hm-desktop-browser-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-desktop-browser-", dir="/var/tmp"))
     (work / "images").mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(work / "images" / "distro.raw")], check=True)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon.log"
@@ -177,9 +177,9 @@ def main():
             assert status == 201 and made["desktop"] == {"width": W, "height": H}, (status, made)
             value = until_ready(1800)
             timings["desktop_ready"] = round(time.monotonic() - started, 1)
-            (args.output / "desktop-install.log").write_text(out("cat /var/log/hv2-desktop.log", 30))
-            units = out("systemctl is-active hv2-desktop hv2-desktop-wm hv2-desktop-terminal "
-                        "hv2-desktop-vnc hv2-desktop-web").split()
+            (args.output / "desktop-install.log").write_text(out("cat /var/log/ih2-desktop.log", 30))
+            units = out("systemctl is-active ih2-desktop ih2-desktop-wm ih2-desktop-terminal "
+                        "ih2-desktop-vnc ih2-desktop-web").split()
             assert units == ["active"] * 5, units
             time.sleep(5)
             windows = out("DISPLAY=:1 xdotool search --class xterm").split()

@@ -1,4 +1,4 @@
-# HyperMachine Dependency Security Audit — 2026-09-16
+# IronHypervisor Dependency Security Audit — 2026-09-16
 
 **Audit date:** 2026-09-16
 **Supersedes:** `SECURITY_AUDIT.md` (2026-02-02), which is kept as a record of
@@ -48,7 +48,7 @@ gRPC call over HTTPS into a booted microVM, not only rebuilt.
 ### Fixed: RUSTSEC-2025-0134 — rustls-pemfile unmaintained
 
 This one was introduced *by the work being audited*, which is worth stating
-plainly. `crates/hv2-api/Cargo.toml` already carried the line
+plainly. `crates/ih2-api/Cargo.toml` already carried the line
 
 ```toml
 # rustls-pemfile is unmaintained (RUSTSEC-2025-0134); use rustls-pki-types' built-in PEM parser instead.
@@ -71,7 +71,7 @@ upstream since 2023-11-22 with no fixed release. This report first recorded it
 as accepted, with a `deny.toml` ignore reading "tracked for migration once a
 constant-time release ships".
 
-**It is migrated.** `hv2-core` now uses IronCrypto's `ic-rsa`
+**It is migrated.** `ih2-core` now uses IronCrypto's `ic-rsa`
 (github.com/nervosys/IronCrypto, pinned by revision), whose private-key path
 is constant-time in `d`. The `rsa` crate is no longer in `Cargo.lock` at all —
 `cargo tree -i rsa` reports no such package — so the advisory is not

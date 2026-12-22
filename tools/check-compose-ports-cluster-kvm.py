@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Compose `ports:` through a real control plane and native gateway, on KVM.
 
-Runs an owned Redis, one hv2-sandboxd node (with a guest kit, so it pulls
-`alpine:3.20` itself; no Docker anywhere), the hv2-control-plane over verified
-TLS and node mTLS with `--native-port-range`, and hv2-native-gateway. A red
+Runs an owned Redis, one ih2-sandboxd node (with a guest kit, so it pulls
+`alpine:3.20` itself; no Docker anywhere), the ih2-control-plane over verified
+TLS and node mTLS with `--native-port-range`, and ih2-native-gateway. A red
 key and a blue key carry a `principal_id`; the control plane's own
-administrator key does not. Then the shipped `hm sandbox vm compose` is driven
+administrator key does not. Then the shipped `ih sandbox vm compose` is driven
 against the control plane:
 
 1. `up` of a service with `ports: ["9000:8080"]` reserves container port 8080
@@ -19,10 +19,10 @@ against the control plane:
    accepting connections.
 5. `up` with a key that has no principal (so it may not reserve) fails, says
    which port it was publishing, and leaves no sandbox behind.
-6. `hm sandbox vm run -p 9001:8080 alpine:3.20 ...` starts the image detached, keeps the sandbox,
+6. `ih sandbox vm run -p 9001:8080 alpine:3.20 ...` starts the image detached, keeps the sandbox,
    prints the public port, and a TCP client of it is echoed; deleting that sandbox leaves nothing.
 7. `run -p` with a key that has no principal fails naming the port and leaves no sandbox.
-8. No API key or cluster token is in anything `hm` printed.
+8. No API key or cluster token is in anything `ih` printed.
 
 UDP and `protocol: both` through compose are not exercised.
 
@@ -88,7 +88,7 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["daemon", "control", "gateway", "hm", "kernel", "initrd", "kit", "output"]:
+    for name in ["daemon", "control", "gateway", "ih", "kernel", "initrd", "kit", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     require(os.geteuid() == 0 and Path("/dev/kvm").exists(), "root and KVM required")
@@ -96,13 +96,13 @@ def main():
     report = {"success": False, "cases": [],
               "purpose": "functional verification of compose ports: through the control plane and native gateway; no timing claim",
               "input_sha256": {k: digest(getattr(args, k)) for k in
-                               ["daemon", "control", "gateway", "hm", "kernel", "initrd"]}}
+                               ["daemon", "control", "gateway", "ih", "kernel", "initrd"]}}
     report["input_sha256"]["driver"] = digest(__file__)
     keys = {name: uuid.uuid4().hex for name in ["red", "blue", "admin", "token"]}
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "info"}
     processes, handles = [], []
     state = {}
-    printed = []  # everything hm printed
+    printed = []  # everything ih printed
 
     def api(method, path, key="red", status=(200, 201), body=None):
         conn = http.client.HTTPSConnection("127.0.0.1", state["api_port"], context=state["context"], timeout=120)
@@ -117,11 +117,11 @@ def main():
         finally:
             conn.close()
 
-    def hm(key, *argv, timeout=1500):
-        full = [str(args.hm), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
+    def ih(key, *argv, timeout=1500):
+        full = [str(args.ih), "sandbox", "vm", "--endpoint", f"https://127.0.0.1:{state['api_port']}",
                 "--api-ca-cert", str(state["work"] / "ca.pem"), "--request-timeout", "300", *argv]
         done = subprocess.run(full, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env={"PATH": env["PATH"], "HOME": str(args.output), "HV2_API_KEY": keys[key]})
+                              env={"PATH": env["PATH"], "HOME": str(args.output), "IH2_API_KEY": keys[key]})
         printed.extend([done.stdout, done.stderr])
         return done
 
@@ -146,7 +146,7 @@ def main():
                     raise
                 time.sleep(0.2)
 
-    work = Path(tempfile.mkdtemp(prefix="hm-compose-ports-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-compose-ports-", dir="/var/tmp"))
     state["work"] = work
     try:
         def openssl(argv):
@@ -209,8 +209,8 @@ def main():
                        "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                        "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "node.pem"),
                        "--mtls-key", str(work / "node.key")],
-              {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd),
-               "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd),
+               "IH2_CLUSTER_TOKEN": keys["token"]})
         start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                           "--proxy-port", str(proxy_port), "--api-keys-file", str(work / "keys.json"),
                           "--native-port-range", f"{first}-{first + 3}",
@@ -218,12 +218,12 @@ def main():
                           "--tls-cert", str(work / "api.pem"), "--tls-key", str(work / "api.key"),
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test"],
-              {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
         start("gateway", [str(args.gateway), "--bind-ip", "127.0.0.1", "--namespace", namespace,
                           "--mtls-ca", str(work / "ca.pem"), "--mtls-cert", str(work / "control.pem"),
                           "--mtls-key", str(work / "control.key"), "--mtls-node-name", "tcp-node.test",
                           "--poll-ms", "100"],
-              {**env, "HV2_STORE_URL": store, "HV2_CLUSTER_TOKEN": keys["token"]})
+              {**env, "IH2_STORE_URL": store, "IH2_CLUSTER_TOKEN": keys["token"]})
 
         def prepared():
             require(all(child.poll() is None for child in processes), "an owned service exited")
@@ -237,7 +237,7 @@ def main():
         found = {}
 
         def up_publishes():
-            done = hm("red", "compose", "-f", str(compose), "-p", "web", "up")
+            done = ih("red", "compose", "-f", str(compose), "-p", "web", "up")
             require(done.returncode == 0, (done.returncode, done.stdout[-400:], done.stderr[-800:]))
             services = json.loads(done.stdout)["services"]
             require([s["service"] for s in services] == ["echo"], services)
@@ -248,7 +248,7 @@ def main():
             require(first <= found["public"] <= first + 3, (found["public"], first))
             _, rows = api("GET", f"/sandboxes/{found['id']}/public-ports")
             require(rows == [{"machinePort": 8080, "publicPort": found["public"], "protocol": "tcp"}], rows)
-            listed = hm("red", "public-ports", "list", found["id"])
+            listed = ih("red", "public-ports", "list", found["id"])
             require(listed.returncode == 0 and json.loads(listed.stdout) == rows, (listed.stdout, listed.stderr))
             return {"public_port": found["public"], "reservation": rows}
         case("up reserves the container port, and the API and the CLI show the same reservation", up_publishes)
@@ -277,7 +277,7 @@ def main():
         case("another principal's key cannot see the reservation", other_team)
 
         def down_releases():
-            done = hm("red", "compose", "-f", str(compose), "-p", "web", "down")
+            done = ih("red", "compose", "-f", str(compose), "-p", "web", "down")
             require(done.returncode == 0, (done.returncode, done.stdout[-400:], done.stderr[-600:]))
             status, _ = api("GET", f"/sandboxes/{found['id']}/public-ports", status=(404, 410))
 
@@ -292,7 +292,7 @@ def main():
         case("down removes the sandbox and its reservation, and the public port closes", down_releases)
 
         def no_principal_refused():
-            done = hm("admin", "compose", "-f", str(compose), "-p", "nokey", "up")
+            done = ih("admin", "compose", "-f", str(compose), "-p", "nokey", "up")
             require(done.returncode != 0, "up succeeded without a principal")
             require("publishing port 8080" in done.stderr, done.stderr[-600:])
             _, rows = api("GET", "/sandboxes", key="admin")
@@ -301,7 +301,7 @@ def main():
         case("up with a key that has no principal fails naming the port and leaves no sandbox", no_principal_refused)
 
         def run_publishes():
-            done = hm("red", "run", "-p", "9001:8080", "alpine:3.20", "sh", "-c", "nc -ll -p 8080 -e /bin/cat")
+            done = ih("red", "run", "-p", "9001:8080", "alpine:3.20", "sh", "-c", "nc -ll -p 8080 -e /bin/cat")
             require(done.returncode == 0, (done.returncode, done.stdout[-400:], done.stderr[-800:]))
             sandbox = json.loads(done.stdout)["sandboxID"]
             said = re.search(r"container port 8080/tcp is public port (\d+)", done.stderr)
@@ -321,14 +321,14 @@ def main():
         case("`run -p` starts the image detached, keeps the sandbox, and the public port reaches it", run_publishes)
 
         def run_cleanup():
-            gone = hm("red", "delete", found["run_id"])
+            gone = ih("red", "delete", found["run_id"])
             require(gone.returncode == 0, (gone.returncode, gone.stderr[-400:]))
             _, rows = api("GET", "/sandboxes", key="admin")
             require(rows == [], rows)
         case("deleting the `run -p` sandbox leaves nothing behind", run_cleanup)
 
         def run_no_principal():
-            done = hm("admin", "run", "-p", "8080", "alpine:3.20", "sh", "-c", "sleep 60")
+            done = ih("admin", "run", "-p", "8080", "alpine:3.20", "sh", "-c", "sleep 60")
             require(done.returncode != 0, "run -p succeeded without a principal")
             require("publishing port 8080" in done.stderr, done.stderr[-600:])
             _, rows = api("GET", "/sandboxes", key="admin")
@@ -339,9 +339,9 @@ def main():
         def no_secrets():
             text = "\n".join(printed)
             for name, value in keys.items():
-                require(value not in text, f"hm printed the {name} credential")
-            return {"hm_output_bytes": len(text)}
-        case("no API key or cluster token is in anything hm printed", no_secrets)
+                require(value not in text, f"ih printed the {name} credential")
+            return {"ih_output_bytes": len(text)}
+        case("no API key or cluster token is in anything ih printed", no_secrets)
 
         report["success"] = all(row["success"] for row in report["cases"])
     except BaseException as error:

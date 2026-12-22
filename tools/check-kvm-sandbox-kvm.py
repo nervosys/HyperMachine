@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """/dev/kvm inside a sandbox, on real KVM: nested virtualization.
 
-Runs an owned hv2-sandboxd on a kernel built with build-kernel.sh --kvm and a
+Runs an owned ih2-sandboxd on a kernel built with build-kernel.sh --kvm and a
 systemd template with python3 (build-tools-image.sh --systemd --packages
 "... python3"), and checks through its API that a program in the guest can use
 /dev/kvm: the API version, a VM, a vCPU, and a real-mode program that runs to
@@ -70,7 +70,7 @@ def main():
               "initrd_bytes": args.initrd.stat().st_size, "memory_mb": args.memory_mb,
               "host_cpus": os.cpu_count(), "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

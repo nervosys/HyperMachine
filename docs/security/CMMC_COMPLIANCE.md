@@ -4,7 +4,7 @@
 **CMMC Version:** 2.0  
 **Target Level:** Level 2 (Advanced)  
 **Last Updated:** 2026-02-02  
-**Classification:** Public — describes HyperMachine's CMMC 2.0 control mapping and roadmap.  
+**Classification:** Public — describes IronHypervisor's CMMC 2.0 control mapping and roadmap.  
 
 > **Status legend.** ✅ Implemented in the current release. 🔄 In progress —
 > partial coverage; track the linked roadmap items for full conformance.
@@ -17,14 +17,14 @@
 
 ## Executive Summary
 
-This document maps HyperMachine's security controls to the Cybersecurity Maturity Model Certification (CMMC) 2.0 framework, supporting deployments by:
+This document maps IronHypervisor's security controls to the Cybersecurity Maturity Model Certification (CMMC) 2.0 framework, supporting deployments by:
 - Department of Defense (DoD) contractors
 - Defense Industrial Base (DIB) organizations
 - Federal contractors handling CUI
 
 ### CMMC 2.0 Level Targets
 
-| Level   | Name         | Controls       | Contracts         | HyperMachine Status |
+| Level   | Name         | Controls       | Contracts         | IronHypervisor Status |
 | ------- | ------------ | -------------- | ----------------- | ------------------- |
 | Level 1 | Foundational | 17 practices   | FCI only          | ✅ Ready             |
 | Level 2 | Advanced     | 110 practices  | CUI               | 🔄 85% Complete      |
@@ -39,7 +39,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 
 ### Level 1 Practices
 
-| ID           | Practice                                           | HyperMachine Control        | Status        |
+| ID           | Practice                                           | IronHypervisor Control        | Status        |
 | ------------ | -------------------------------------------------- | --------------------------- | ------------- |
 | AC.L1-3.1.1  | Limit system access to authorized users            | RBAC, token authentication  | ✅ Implemented |
 | AC.L1-3.1.2  | Limit system access to authorized functions        | Capability-based access     | ✅ Implemented |
@@ -48,7 +48,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 
 ### Level 2 Practices
 
-| ID           | Practice                                                         | HyperMachine Control             | Status        |
+| ID           | Practice                                                         | IronHypervisor Control             | Status        |
 | ------------ | ---------------------------------------------------------------- | -------------------------------- | ------------- |
 | AC.L2-3.1.3  | Control CUI flow                                                 | Network segmentation, encryption | ✅ Implemented |
 | AC.L2-3.1.4  | Separate duties to reduce risk                                   | Role separation in RBAC          | ✅ Implemented |
@@ -76,13 +76,13 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.2  
 **CMMC Practices:** 3  
 
-| ID          | Practice                             | HyperMachine Control           | Status                    |
+| ID          | Practice                             | IronHypervisor Control           | Status                    |
 | ----------- | ------------------------------------ | ------------------------------ | ------------------------- |
 | AT.L2-3.2.1 | Ensure personnel are trained         | Documentation, training portal | 📋 Customer responsibility |
 | AT.L2-3.2.2 | Ensure personnel understand policies | Operator guide                 | 📋 Customer responsibility |
 | AT.L2-3.2.3 | Provide security awareness training  | Integration with LMS           | 📋 Customer responsibility |
 
-**Note:** Training controls are organizational; HyperMachine provides documentation and integration support.
+**Note:** Training controls are organizational; IronHypervisor provides documentation and integration support.
 
 ---
 
@@ -91,7 +91,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.3  
 **CMMC Practices:** 9  
 
-| ID          | Practice                                      | HyperMachine Control          | Status        |
+| ID          | Practice                                      | IronHypervisor Control          | Status        |
 | ----------- | --------------------------------------------- | ----------------------------- | ------------- |
 | AU.L2-3.3.1 | Create and retain system audit logs           | Structured logging, retention | ✅ Implemented |
 | AU.L2-3.3.2 | Ensure actions are traceable                  | Request IDs, user attribution | ✅ Implemented |
@@ -127,7 +127,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.4  
 **CMMC Practices:** 9  
 
-| ID          | Practice                                                | HyperMachine Control            | Status        |
+| ID          | Practice                                                | IronHypervisor Control            | Status        |
 | ----------- | ------------------------------------------------------- | ------------------------------- | ------------- |
 | CM.L2-3.4.1 | Establish and maintain baseline configurations          | IaC templates, golden images    | ✅ Implemented |
 | CM.L2-3.4.2 | Establish and enforce security configuration settings   | Secure defaults, CIS benchmarks | ✅ Implemented |
@@ -146,7 +146,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.5  
 **CMMC Practices:** 11  
 
-| ID           | Practice                                                      | HyperMachine Control     | Status        |
+| ID           | Practice                                                      | IronHypervisor Control     | Status        |
 | ------------ | ------------------------------------------------------------- | ------------------------ | ------------- |
 | IA.L1-3.5.1  | Identify system users                                         | Unique user IDs          | ✅ Implemented |
 | IA.L1-3.5.2  | Authenticate user identities                                  | Token authentication     | ✅ Implemented |
@@ -170,7 +170,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
          │                       │                       │
          ▼                       ▼                       ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                      HyperMachine API                           │
+│                      IronHypervisor API                           │
 │  ┌─────────────────────────────────────────────────────────┐   │
 │  │              Authentication Middleware                   │   │
 │  │  - Token validation (Ed25519)                           │   │
@@ -196,7 +196,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.6  
 **CMMC Practices:** 3  
 
-| ID          | Practice                                           | HyperMachine Control     | Status                    |
+| ID          | Practice                                           | IronHypervisor Control     | Status                    |
 | ----------- | -------------------------------------------------- | ------------------------ | ------------------------- |
 | IR.L2-3.6.1 | Establish operational incident-handling capability | Incident API, alerting   | ✅ Implemented             |
 | IR.L2-3.6.2 | Track, document, and report incidents              | Incident logging, export | ✅ Implemented             |
@@ -209,7 +209,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.7  
 **CMMC Practices:** 6  
 
-| ID          | Practice                                              | HyperMachine Control       | Status        |
+| ID          | Practice                                              | IronHypervisor Control       | Status        |
 | ----------- | ----------------------------------------------------- | -------------------------- | ------------- |
 | MA.L2-3.7.1 | Perform system maintenance                            | Update API, scheduling     | ✅ Implemented |
 | MA.L2-3.7.2 | Provide controls for maintenance tools                | Secure CLI, signed updates | ✅ Implemented |
@@ -225,7 +225,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.8  
 **CMMC Practices:** 9  
 
-| ID          | Practice                                       | HyperMachine Control | Status        |
+| ID          | Practice                                       | IronHypervisor Control | Status        |
 | ----------- | ---------------------------------------------- | -------------------- | ------------- |
 | MP.L1-3.8.3 | Sanitize or destroy media containing CUI       | Secure VM deletion   | ✅ Implemented |
 | MP.L2-3.8.1 | Protect system media containing CUI            | Encrypted VM disks   | 🔄 Q2 2026     |
@@ -244,7 +244,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.9  
 **CMMC Practices:** 2  
 
-| ID          | Practice                             | HyperMachine Control         | Status                    |
+| ID          | Practice                             | IronHypervisor Control         | Status                    |
 | ----------- | ------------------------------------ | ---------------------------- | ------------------------- |
 | PS.L2-3.9.1 | Screen individuals                   | Background check integration | 📋 Customer responsibility |
 | PS.L2-3.9.2 | Protect CUI during personnel actions | Access revocation API        | ✅ Implemented             |
@@ -256,7 +256,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.10  
 **CMMC Practices:** 6  
 
-| ID           | Practice                                   | HyperMachine Control            | Status        |
+| ID           | Practice                                   | IronHypervisor Control            | Status        |
 | ------------ | ------------------------------------------ | ------------------------------- | ------------- |
 | PE.L1-3.10.1 | Limit physical access                      | N/A - cloud/customer datacenter | N/A           |
 | PE.L1-3.10.3 | Escort visitors                            | N/A - software product          | N/A           |
@@ -274,7 +274,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.11  
 **CMMC Practices:** 3  
 
-| ID           | Practice                  | HyperMachine Control           | Status        |
+| ID           | Practice                  | IronHypervisor Control           | Status        |
 | ------------ | ------------------------- | ------------------------------ | ------------- |
 | RA.L2-3.11.1 | Periodically assess risk  | Security scanning API          | ✅ Implemented |
 | RA.L2-3.11.2 | Scan for vulnerabilities  | `cargo audit`, dependency scan | ✅ Implemented |
@@ -287,7 +287,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.12  
 **CMMC Practices:** 4  
 
-| ID           | Practice                                 | HyperMachine Control        | Status        |
+| ID           | Practice                                 | IronHypervisor Control        | Status        |
 | ------------ | ---------------------------------------- | --------------------------- | ------------- |
 | CA.L2-3.12.1 | Periodically assess security controls    | Automated compliance checks | ✅ Implemented |
 | CA.L2-3.12.2 | Develop and implement action plans       | Remediation tracking        | ✅ Implemented |
@@ -301,7 +301,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.13  
 **CMMC Practices:** 16  
 
-| ID            | Practice                                            | HyperMachine Control           | Status        |
+| ID            | Practice                                            | IronHypervisor Control           | Status        |
 | ------------- | --------------------------------------------------- | ------------------------------ | ------------- |
 | SC.L1-3.13.1  | Monitor communications at boundaries                | API gateway logging            | ✅ Implemented |
 | SC.L1-3.13.5  | Implement subnetworks for public components         | Network isolation              | ✅ Implemented |
@@ -327,7 +327,7 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 **NIST 800-171 Family:** 3.14  
 **CMMC Practices:** 7  
 
-| ID           | Practice                                | HyperMachine Control          | Status        |
+| ID           | Practice                                | IronHypervisor Control          | Status        |
 | ------------ | --------------------------------------- | ----------------------------- | ------------- |
 | SI.L1-3.14.1 | Identify and correct flaws              | Vulnerability management      | ✅ Implemented |
 | SI.L1-3.14.2 | Provide malicious code protection       | Agent sandbox, AV integration | ✅ Implemented |
@@ -377,12 +377,12 @@ This document maps HyperMachine's security controls to the Cybersecurity Maturit
 
 ## Appendix: SSP Template
 
-A System Security Plan (SSP) template for HyperMachine deployments is available at:
+A System Security Plan (SSP) template for IronHypervisor deployments is available at:
 `docs/compliance/SSP_TEMPLATE.md`
 
 ---
 
 **Document Control:**
-- Maintained by: HyperMachine Compliance Maintainers
+- Maintained by: IronHypervisor Compliance Maintainers
 - Next Review: 2026-05-02
-- Feedback: open an issue at <https://github.com/nervosys/HyperMachine/issues>
+- Feedback: open an issue at <https://github.com/nervosys/IronHypervisor/issues>

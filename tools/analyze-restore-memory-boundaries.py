@@ -34,7 +34,7 @@ def analyze(report, directory, context):
     require(report['artifact_sha256']['hypermachine'] == context['binary_sha256'], 'diagnostic binary differs')
     require(report.get('diagnostic_only') is True and report['concurrency'] == 1,
             'requires single-guest diagnostic cohort')
-    require(report.get('boundary_probe_activation') == {'environment': 'HM_RESTORE_MEMORY_DIAGNOSTICS=1',
+    require(report.get('boundary_probe_activation') == {'environment': 'IH_RESTORE_MEMORY_DIAGNOSTICS=1',
             'owned_daemon_count': 1, 'injected_before_launch': True}, 'probe activation unverified')
     spec = importlib.util.spec_from_file_location('boundary_base_analysis', directory / 'analyze-prepared-engines.py')
     base = importlib.util.module_from_spec(spec)
@@ -54,7 +54,7 @@ def analyze(report, directory, context):
         message = 'restore memory boundary diagnostic '
         if message not in line:
             continue
-        require('hv2_core::vm:' in line, 'boundary target differs')
+        require('ih2_core::vm:' in line, 'boundary target differs')
         payload = line.split(message, 1)[1]
         match = trace.fullmatch(payload)
         if match is None:
@@ -91,7 +91,7 @@ def analyze(report, directory, context):
             'cleanup_verified': True, 'attempts': sum(e['attempted'] for e in checked['engines'].values()),
             'counter_profile': profile,
             'restore_stage_profile': stage_profile,
-            'hypermachine_boundary_guests': len(rows), 'auxiliary_events_excluded': auxiliary, 'guests': rows,
+            'ironhypervisor_boundary_guests': len(rows), 'auxiliary_events_excluded': auxiliary, 'guests': rows,
             'limitations': ['Guest/device activity continues during the after-notice and after-exec observations',
                            'Counters describe residency, not every write or its code origin',
                            'Private dirty can include uniquely mapped dirty file-cache pages; Anonymous distinguishes anonymous residency but not the code that wrote it',

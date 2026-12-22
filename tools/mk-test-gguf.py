@@ -14,7 +14,7 @@ them: they check for "Paris" and for the batched replies matching, so they need
 weights that were actually trained.
 
     python3 tools/mk-test-gguf.py /tmp/tiny-llama.gguf
-    cargo run --release -p hv2-infer --example queueing -- /tmp/tiny-llama.gguf
+    cargo run --release -p ih2-infer --example queueing -- /tmp/tiny-llama.gguf
 
 The output is deterministic, so two runs give byte-identical files and a
 difference in a measurement is never the fixture moving underneath it.

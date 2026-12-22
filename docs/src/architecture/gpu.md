@@ -1,6 +1,6 @@
 # GPU Virtualization
 
-HyperMachine provides multiple GPU virtualization modes for different use cases.
+IronHypervisor provides multiple GPU virtualization modes for different use cases.
 
 ## GPU Modes
 
@@ -259,7 +259,7 @@ impl GpuScheduler {
 
 ## Configuration
 
-`hv2_core::Config` can deserialize a `[gpu]` section with three keys:
+`ih2_core::Config` can deserialize a `[gpu]` section with three keys:
 
 ```toml
 [gpu]
@@ -271,7 +271,7 @@ passthrough = false
 **No binary in this repository loads such a file.** `Config::from_file` exists
 and nothing outside its own tests calls it, so these values come from whatever
 constructs `GpuConfig` in code. They are not read from the API server's
-`hv2.toml` either, which has no `[gpu]` section at all.
+`ih2.toml` either, which has no `[gpu]` section at all.
 
 An earlier version of this page documented `mode`, `[gpu.passthrough]` with a
 PCI address and IOMMU group, `[gpu.vgpu]` with vRAM and scheduling policy, and

@@ -1,4 +1,4 @@
-# Commercial License for HyperMachine
+# Commercial License for IronHypervisor
 
 Copyright (c) 2026 NERVOSYS, LLC.
 
@@ -12,10 +12,10 @@ commercial license that removes the AGPL's copyleft obligations.
 
 A commercial license is required if you wish to:
 
-- Use HyperMachine in proprietary software without releasing your source
+- Use IronHypervisor in proprietary software without releasing your source
   code under the AGPL-3.0.
 - Distribute derivative works under your own license terms.
-- Use HyperMachine under terms that are incompatible with the AGPL-3.0.
+- Use IronHypervisor under terms that are incompatible with the AGPL-3.0.
 
 ## What the Commercial License Provides
 

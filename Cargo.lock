@@ -2590,82 +2590,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hm-cli"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "clap_complete",
- "colored",
- "dirs",
- "hv2-agent",
- "hv2-core",
- "hv2-dockerfile",
- "hv2-jobs",
- "hv2-net",
- "hv2-sandbox",
- "hv2-shield",
- "hv2-tls",
- "hyper",
- "hyper-util",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "tar",
- "tempfile",
- "tokio",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "hm-gui"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "chrono",
- "eframe",
- "egui",
- "egui_extras",
- "hv2-tls",
- "image",
- "include_dir",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "hm-tui"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "crossterm",
- "hv2-tls",
- "ratatui",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2718,526 +2642,6 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
-
-[[package]]
-name = "hv1-arm"
-version = "1.2.0"
-dependencies = [
- "aarch64-cpu",
- "bitflags 2.13.2",
- "log",
- "spin 0.12.3",
- "static_assertions",
- "tock-registers 0.10.1",
-]
-
-[[package]]
-name = "hv1-core"
-version = "1.2.0"
-dependencies = [
- "bitflags 2.13.2",
- "bootloader_api",
- "hv1-arm",
- "linked_list_allocator",
- "log",
- "raw-cpuid 11.6.0",
- "spin 0.12.3",
- "static_assertions",
- "x86",
- "x86_64",
-]
-
-[[package]]
-name = "hv2-agent"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "criterion",
- "hv2-context",
- "hv2-core",
- "hv2-guest-agent",
- "hv2-sandbox",
- "libc",
- "parking_lot",
- "proptest",
- "rand 0.10.5",
- "rhai",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "hv2-agent-proto"
-version = "1.2.0"
-
-[[package]]
-name = "hv2-api"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "bytes",
- "chrono",
- "criterion",
- "flate2",
- "form_urlencoded",
- "http-body-util",
- "hv2-agent",
- "hv2-context",
- "hv2-core",
- "hv2-guest-agent",
- "hv2-runtime",
- "hv2-sandbox",
- "hv2-tls",
- "hyper",
- "hyper-util",
- "ic-core",
- "ic-hash",
- "ic-mac",
- "parking_lot",
- "pbjson",
- "pbjson-build",
- "pbjson-types",
- "prost",
- "prost-types",
- "reqwest",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "toml",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
- "tower",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "x509-parser",
-]
-
-[[package]]
-name = "hv2-cli"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "clap",
- "colored",
- "hv2-agent",
- "hv2-api",
- "hv2-core",
- "hv2-runtime",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "hv2-cluster"
-version = "1.2.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "flate2",
- "form_urlencoded",
- "hmac",
- "hv2-api",
- "hv2-core",
- "hv2-dockerfile",
- "hv2-tls",
- "parking_lot",
- "rcgen",
- "redis",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "socket2",
- "subtle",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "hv2-context"
-version = "1.2.0"
-dependencies = [
- "hv2-sandbox",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "hv2-core"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bincode",
- "bitflags 2.13.2",
- "chrono",
- "criterion",
- "hv2-agent-proto",
- "hv2-sandbox",
- "hv2-tls",
- "ic-cipher",
- "ic-core",
- "ic-drbg",
- "ic-ec",
- "ic-fips",
- "ic-hash",
- "ic-kdf",
- "ic-mac",
- "ic-mldsa",
- "ic-mlkem",
- "ic-pkix",
- "ic-rsa",
- "libc",
- "memmap2",
- "ml-dsa",
- "ml-kem",
- "parking_lot",
- "proptest",
- "rand 0.10.5",
- "reqwest",
- "serde",
- "serde_json",
- "slh-dsa",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "hv2-cpu"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "hv2-core",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "hv2-dockerfile"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "serde_json",
-]
-
-[[package]]
-name = "hv2-gpu"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "ash",
- "async-trait",
- "hv2-core",
- "hv2-sandbox",
- "libc",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wgpu",
-]
-
-[[package]]
-name = "hv2-guest-agent"
-version = "1.2.0"
-dependencies = [
- "hv2-sandbox",
- "hv2-shield-bpf",
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hv2-infer"
-version = "1.2.0"
-dependencies = [
- "half",
- "hashbrown 0.15.5",
- "libm",
- "memmap2",
- "rayon",
-]
-
-[[package]]
-name = "hv2-jobs"
-version = "1.2.0"
-dependencies = [
- "axum",
- "chrono",
- "chrono-tz",
- "hv2-sandbox",
- "hv2-shield",
- "hv2-shield-bpf",
- "libc",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tower",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "hv2-net"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "http-body-util",
- "hv2-core",
- "hv2-tls",
- "hyper",
- "hyper-util",
- "libc",
- "memchr",
- "parking_lot",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "smoltcp",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing",
- "webpki-roots",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "hv2-quotafs"
-version = "1.2.0"
-dependencies = [
- "libc",
- "tracing",
-]
-
-[[package]]
-name = "hv2-replay"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "form_urlencoded",
- "hv2-tls",
- "parking_lot",
- "rand 0.10.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "hv2-runtime"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "hv2-agent",
- "hv2-core",
- "hv2-gpu",
- "hv2-sandbox",
- "parking_lot",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "hv2-sandbox"
-version = "1.2.0"
-dependencies = [
- "base64 0.22.1",
- "hv2-tls",
- "libc",
- "rustls",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
- "webpki-roots",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hv2-sandboxd"
-version = "1.2.0"
-dependencies = [
- "async-trait",
- "axum",
- "flate2",
- "form_urlencoded",
- "hv2-agent",
- "hv2-api",
- "hv2-cluster",
- "hv2-core",
- "hv2-guest-agent",
- "hv2-net",
- "hv2-quotafs",
- "hv2-sandbox",
- "hv2-shield",
- "hv2-tls",
- "ic-core",
- "ic-drbg",
- "ic-hash",
- "ic-mac",
- "ic-pkix",
- "ic-rsa",
- "libc",
- "parking_lot",
- "reqwest",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tar",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "hv2-shield"
-version = "1.2.0"
-dependencies = [
- "axum",
- "hv2-sandbox",
- "hv2-shield-bpf",
- "ic-core",
- "ic-drbg",
- "ic-hash",
- "ic-mldsa",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "hv2-shield-bpf"
-version = "1.2.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "hv2-swarm"
-version = "1.2.0"
-dependencies = [
- "hv2-agent-proto",
- "hv2-core",
- "hv2-infer",
- "parking_lot",
- "rayon",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "hv2-tls"
-version = "1.2.0"
-dependencies = [
- "ic-core",
- "ic-drbg",
- "ic-ec",
- "ic-fips",
- "ic-mlkem",
- "ic-pkix",
- "ic-rustls",
- "rcgen",
- "reqwest",
- "rustls",
- "rustls-webpki",
- "webpki-roots",
-]
-
-[[package]]
-name = "hv2-urltrace"
-version = "1.2.0"
-dependencies = [
- "base64 0.22.1",
- "hv2-tls",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "webpki-roots",
- "x509-parser",
-]
 
 [[package]]
 name = "hybrid-array"
@@ -3325,19 +2729,6 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
-]
-
-[[package]]
-name = "hypermachine"
-version = "1.2.0"
-dependencies = [
- "hv2-agent",
- "hv2-api",
- "hv2-core",
- "hv2-cpu",
- "hv2-gpu",
- "hv2-net",
- "hv2-runtime",
 ]
 
 [[package]]
@@ -3735,6 +3126,603 @@ dependencies = [
 ]
 
 [[package]]
+name = "ih-cli"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "colored",
+ "dirs",
+ "hyper",
+ "hyper-util",
+ "ih2-agent",
+ "ih2-core",
+ "ih2-dockerfile",
+ "ih2-jobs",
+ "ih2-net",
+ "ih2-sandbox",
+ "ih2-shield",
+ "ih2-tls",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ih-gui"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "ih2-tls",
+ "image",
+ "include_dir",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ih-tui"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "crossterm",
+ "ih2-tls",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ih1-arm"
+version = "1.2.0"
+dependencies = [
+ "aarch64-cpu",
+ "bitflags 2.13.2",
+ "log",
+ "spin 0.12.3",
+ "static_assertions",
+ "tock-registers 0.10.1",
+]
+
+[[package]]
+name = "ih1-core"
+version = "1.2.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bootloader_api",
+ "ih1-arm",
+ "linked_list_allocator",
+ "log",
+ "raw-cpuid 11.6.0",
+ "spin 0.12.3",
+ "static_assertions",
+ "x86",
+ "x86_64",
+]
+
+[[package]]
+name = "ih2-agent"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "criterion",
+ "ih2-context",
+ "ih2-core",
+ "ih2-guest-agent",
+ "ih2-sandbox",
+ "libc",
+ "parking_lot",
+ "proptest",
+ "rand 0.10.5",
+ "rhai",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ih2-agent-proto"
+version = "1.2.0"
+
+[[package]]
+name = "ih2-api"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "criterion",
+ "flate2",
+ "form_urlencoded",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ic-core",
+ "ic-hash",
+ "ic-mac",
+ "ih2-agent",
+ "ih2-context",
+ "ih2-core",
+ "ih2-guest-agent",
+ "ih2-runtime",
+ "ih2-sandbox",
+ "ih2-tls",
+ "parking_lot",
+ "pbjson",
+ "pbjson-build",
+ "pbjson-types",
+ "prost",
+ "prost-types",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "toml",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
+name = "ih2-cli"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "colored",
+ "ih2-agent",
+ "ih2-api",
+ "ih2-core",
+ "ih2-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ih2-cluster"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "form_urlencoded",
+ "hmac",
+ "ih2-api",
+ "ih2-core",
+ "ih2-dockerfile",
+ "ih2-tls",
+ "parking_lot",
+ "rcgen",
+ "redis",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "subtle",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "ih2-context"
+version = "1.2.0"
+dependencies = [
+ "ih2-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "ih2-core"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "bitflags 2.13.2",
+ "chrono",
+ "criterion",
+ "ic-cipher",
+ "ic-core",
+ "ic-drbg",
+ "ic-ec",
+ "ic-fips",
+ "ic-hash",
+ "ic-kdf",
+ "ic-mac",
+ "ic-mldsa",
+ "ic-mlkem",
+ "ic-pkix",
+ "ic-rsa",
+ "ih2-agent-proto",
+ "ih2-sandbox",
+ "ih2-tls",
+ "libc",
+ "memmap2",
+ "ml-dsa",
+ "ml-kem",
+ "parking_lot",
+ "proptest",
+ "rand 0.10.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "slh-dsa",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "ih2-cpu"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "ih2-core",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "ih2-dockerfile"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "serde_json",
+]
+
+[[package]]
+name = "ih2-gpu"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "async-trait",
+ "ih2-core",
+ "ih2-sandbox",
+ "libc",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
+name = "ih2-guest-agent"
+version = "1.2.0"
+dependencies = [
+ "ih2-sandbox",
+ "ih2-shield-bpf",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ih2-infer"
+version = "1.2.0"
+dependencies = [
+ "half",
+ "hashbrown 0.15.5",
+ "libm",
+ "memmap2",
+ "rayon",
+]
+
+[[package]]
+name = "ih2-jobs"
+version = "1.2.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "chrono-tz",
+ "ih2-sandbox",
+ "ih2-shield",
+ "ih2-shield-bpf",
+ "libc",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ih2-net"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ih2-core",
+ "ih2-tls",
+ "libc",
+ "memchr",
+ "parking_lot",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "smoltcp",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "ih2-quotafs"
+version = "1.2.0"
+dependencies = [
+ "libc",
+ "tracing",
+]
+
+[[package]]
+name = "ih2-replay"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "form_urlencoded",
+ "ih2-tls",
+ "parking_lot",
+ "rand 0.10.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ih2-runtime"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "ih2-agent",
+ "ih2-core",
+ "ih2-gpu",
+ "ih2-sandbox",
+ "parking_lot",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ih2-sandbox"
+version = "1.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "ih2-tls",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "webpki-roots",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ih2-sandboxd"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "flate2",
+ "form_urlencoded",
+ "ic-core",
+ "ic-drbg",
+ "ic-hash",
+ "ic-mac",
+ "ic-pkix",
+ "ic-rsa",
+ "ih2-agent",
+ "ih2-api",
+ "ih2-cluster",
+ "ih2-core",
+ "ih2-guest-agent",
+ "ih2-net",
+ "ih2-quotafs",
+ "ih2-sandbox",
+ "ih2-shield",
+ "ih2-tls",
+ "libc",
+ "parking_lot",
+ "reqwest",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ih2-shield"
+version = "1.2.0"
+dependencies = [
+ "axum",
+ "ic-core",
+ "ic-drbg",
+ "ic-hash",
+ "ic-mldsa",
+ "ih2-sandbox",
+ "ih2-shield-bpf",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "ih2-shield-bpf"
+version = "1.2.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "ih2-swarm"
+version = "1.2.0"
+dependencies = [
+ "ih2-agent-proto",
+ "ih2-core",
+ "ih2-infer",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "ih2-tls"
+version = "1.2.0"
+dependencies = [
+ "ic-core",
+ "ic-drbg",
+ "ic-ec",
+ "ic-fips",
+ "ic-mlkem",
+ "ic-pkix",
+ "ic-rustls",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-webpki",
+ "webpki-roots",
+]
+
+[[package]]
+name = "ih2-urltrace"
+version = "1.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "ih2-tls",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3841,6 +3829,19 @@ name = "ipnet"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a756c3fac73139e83f14c2d742155dd2b78d3ee56597b419a0579b7bdd6dd78"
+
+[[package]]
+name = "ironhypervisor"
+version = "1.2.0"
+dependencies = [
+ "ih2-agent",
+ "ih2-api",
+ "ih2-core",
+ "ih2-cpu",
+ "ih2-gpu",
+ "ih2-net",
+ "ih2-runtime",
+]
 
 [[package]]
 name = "is-terminal"

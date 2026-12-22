@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reading files out of a machine's disk snapshot, without booting it.
 
-Runs an owned hv2-sandboxd and checks, through its API:
+Runs an owned ih2-sandboxd and checks, through its API:
 
 1. A template machine whose guest wrote files, one with a name holding a
    space, quotes and `$(...)`: its snapshot's directories are listed with
@@ -47,11 +47,11 @@ def main():
               "image": args.image.name,
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-snapshot-files-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-snapshot-files-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     os.symlink(args.image, images / args.image.name)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

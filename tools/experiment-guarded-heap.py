@@ -16,7 +16,7 @@ def replace(source, anchor, value):
     return source.replace(anchor, value)
 
 
-CONFIG = r'''    let heap_reclaim_interval: Option<Duration> = match std::env::var("HV2_EXPERIMENT_HEAP_RECLAIM_MS") {
+CONFIG = r'''    let heap_reclaim_interval: Option<Duration> = match std::env::var("IH2_EXPERIMENT_HEAP_RECLAIM_MS") {
         Ok(value) => {
             let interval_ms: u64 = match value.parse() {
                 Ok(value) if (100..=60000).contains(&value) => value,
@@ -78,9 +78,9 @@ def main():
                         busy_skips += 1;
                         continue;
                     };
-                    tracing::debug!(target: "hv2_sandboxd::heap_admission", "heap reclamation admitted");
+                    tracing::debug!(target: "ih2_sandboxd::heap_admission", "heap reclamation admitted");
                     let started = std::time::Instant::now();''')
-    worker = replace(worker, "                    calls += 1;", r'''                    tracing::debug!(target: "hv2_sandboxd::heap_admission", "heap reclamation released");
+    worker = replace(worker, "                    calls += 1;", r'''                    tracing::debug!(target: "ih2_sandboxd::heap_admission", "heap reclamation released");
                     calls += 1;''')
     escaped_quote = chr(92) + chr(34)
     before = "{{" + escaped_quote + "calls" + escaped_quote + ":{calls}"

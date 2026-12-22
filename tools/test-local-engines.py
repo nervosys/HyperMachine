@@ -79,11 +79,11 @@ class Samples(unittest.TestCase):
         with patch.object(engines.uuid,"uuid4",return_value=types.SimpleNamespace(hex="fixture")), \
                 patch.object(engines,"request",side_effect=replies) as request, \
                 patch.object(engines,"memory",side_effect=memory or [{"Pss_kib":100},{"Pss_kib":50}]):
-            row = engines.hm_sample("http://127.0.0.1",0,42)
+            row = engines.ih_sample("http://127.0.0.1",0,42)
         return row,request
 
     def valid(self):
-        return [{"sandboxID":"known-vm"},{"exit_code":0,"stdout":"hm-engine-fixture","timed_out":False},
+        return [{"sandboxID":"known-vm"},{"exit_code":0,"stdout":"ih-engine-fixture","timed_out":False},
                 {"cpuCount":1,"memoryMB":1024},None]
 
     def test_valid_workload_resources_and_deletion_pass(self):

@@ -30,7 +30,7 @@ def generate(root, context, patch, retain_image_bases=False):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('accepted source differs: ' + name)
-    name = 'crates/hv2-sandboxd/src/snapshots.rs'
+    name = 'crates/ih2-sandboxd/src/snapshots.rs'
     original = (root / name).read_bytes().decode('utf-8')
     changed = replace(original, '        if let Err(e) = vm.checkpoint_to(&file).await {',
                                 '        if let Err(e) = vm.snapshot_to(&file).await {')

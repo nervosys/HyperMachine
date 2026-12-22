@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine whose image has no shell, on real KVM: boot, CA, and the shell-only routes.
 
-Runs an owned hv2-sandboxd with --network and a --machine-dir, its node
+Runs an owned ih2-sandboxd with --network and a --machine-dir, its node
 initrd being an image that holds only the guest agent as init (no /bin/sh,
 no busybox). Then checks, through the API:
 
@@ -50,8 +50,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-noshell-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-noshell-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     state = {"daemon": None, "base": None}
     log_path = args.output / "daemon-log.txt"
 
@@ -86,7 +86,7 @@ def main():
         # The certificate held must be the node's egress CA, not something else.
         for pem in text.split(b"-----BEGIN CERTIFICATE-----")[1:]:
             body = b"".join(pem.split(b"-----END CERTIFICATE-----")[0].split())
-            assert b"HyperMachine sandbox egress CA" in base64.b64decode(body), "a certificate in the bundle is not the node's egress CA"
+            assert b"IronHypervisor sandbox egress CA" in base64.b64decode(body), "a certificate in the bundle is not the node's egress CA"
         return text.count(b"BEGIN CERTIFICATE"), len(text)
 
     def eventually(action, seconds=120):
@@ -147,7 +147,7 @@ def main():
 
         def argv_form():
             report["cases"].append({
-                "name": "a direct argv exec runs /bin/hv2-urltrace",
+                "name": "a direct argv exec runs /bin/ih2-urltrace",
                 "success": None, "supported": False,
                 "detail": "not supported: POST /machines/{name}/exec takes only cmd (run through "
                           "/bin/sh -c) and /runs likewise; the argv form exists only on "

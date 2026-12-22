@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A sandbox's own `git` uses a credential only the host holds, on real KVM.
 
-Runs an owned hv2-sandboxd with `--git-credential PREFIX=VAR
+Runs an owned ih2-sandboxd with `--git-credential PREFIX=VAR
 --git-credential-in-sandbox` and an owned HTTPS Git server (a bare repository
 served over the dumb protocol; every request under /team/ and /other/ must
 carry `Authorization: Basic base64(bot:<token>)`, /open/ needs none). The
@@ -61,7 +61,7 @@ def build_initrd(base, out):
         listing = subprocess.run(["ldd", binary], capture_output=True, text=True, check=True).stdout
         require("not found" not in listing, f"{binary} has a missing dependency")
         libs |= set(re.findall(r"(?:=>\s+|^\s*)(/\S+)", listing, re.MULTILINE))
-    with tempfile.TemporaryDirectory(prefix="hm-git-initrd-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-git-initrd-") as directory:
         root = Path(directory)
         subprocess.run(["cpio", "-id", "--no-absolute-filenames", "--quiet"],
                        input=gzip.decompress(Path(base).read_bytes()), cwd=root, check=True, capture_output=True)
@@ -94,7 +94,7 @@ def main():
               "git": subprocess.check_output(["git", "--version"], text=True).strip()}
     report["input_sha256"]["driver"] = digest(__file__)
     seen = []  # (path, authorization or None)
-    work = Path(tempfile.mkdtemp(prefix="hm-git-in-sandbox-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-git-in-sandbox-", dir="/var/tmp"))
     daemons = []
     server = None
     try:
@@ -179,16 +179,16 @@ def main():
                 [str(args.daemon), "--network", "--port", str(api), "--proxy-port", str(port()),
                  "--snapshot-store", str(work / f"store-{tag}"), "--tenant-reserved-cidr", address + "/32",
                  "--egress-upstream-ca", str(work / "root.pem"),
-                 "--git-credential", f"{base_url}/team/=HM_GIT_TOKEN", *extra],
-                env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(initrd),
-                         HV2_CLUSTER_TOKEN=token, HM_GIT_TOKEN=f"bot:{TOKEN}", RUST_LOG="info"),
+                 "--git-credential", f"{base_url}/team/=IH_GIT_TOKEN", *extra],
+                env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(initrd),
+                         IH2_CLUSTER_TOKEN=token, IH_GIT_TOKEN=f"bot:{TOKEN}", RUST_LOG="info"),
                 stdout=log, stderr=log)
             daemons.append((proc, log))
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
             def call(method, path, body=None):
                 req = urllib.request.Request(f"http://127.0.0.1:{api}{path}", method=method,
-                                             headers={"X-Hv2-Cluster-Token": token,
+                                             headers={"X-Ih2-Cluster-Token": token,
                                                       "Content-Type": "application/json"},
                                              data=None if body is None else json.dumps(body).encode())
                 with opener.open(req, timeout=120) as r:

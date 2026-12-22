@@ -47,10 +47,10 @@ class Arrivals(unittest.TestCase):
 class AllocatorEnvironment(unittest.TestCase):
     def test_default_child_ignores_inherited_allocator_and_guest_overrides(self):
         args = SimpleNamespace(kernel=Path("kernel"), initrd=Path("initrd"))
-        with patch.dict(burst.os.environ, {"MALLOC_ARENA_MAX":"1", "HV2_KERNEL":"wrong", "LD_PRELOAD":"wrong"}):
+        with patch.dict(burst.os.environ, {"MALLOC_ARENA_MAX":"1", "IH2_KERNEL":"wrong", "LD_PRELOAD":"wrong"}):
             child = burst.daemon_environment(args)
-        self.assertEqual(child["HV2_KERNEL"], "kernel")
-        self.assertEqual(child["HV2_INITRD"], "initrd")
+        self.assertEqual(child["IH2_KERNEL"], "kernel")
+        self.assertEqual(child["IH2_INITRD"], "initrd")
         self.assertNotIn("MALLOC_ARENA_MAX", child)
         self.assertNotIn("LD_PRELOAD", child)
 
@@ -167,44 +167,44 @@ class IdleMemory(unittest.TestCase):
 
 
 class NativeAttempts(unittest.TestCase):
-    def run_hm(self, result=None, resources=None):
+    def run_ih(self, result=None, resources=None):
         events = []
         def request(url, method, path, body=None):
             events.append(method)
             if path == "/v2/sandboxes": return {"sandboxID":"fixture"}
             if path.endswith("/exec"):
-                return result or {"exit_code":0,"stdout":"hm-concurrent-fixture","timed_out":False}
+                return result or {"exit_code":0,"stdout":"ih-concurrent-fixture","timed_out":False}
             if method == "GET": return resources or {"cpuCount":1,"memoryMB":1024}
             return None
         row = {"success":False,"cleanup_success":False}
         with patch.object(burst.engines, "request", side_effect=request), \
                 patch.object(burst.uuid, "uuid4", return_value=SimpleNamespace(hex="fixture")):
-            burst.hm_attempt(SimpleNamespace(url="http://fixture", node_pid=42), row,
+            burst.ih_attempt(SimpleNamespace(url="http://fixture", node_pid=42), row,
                 time.perf_counter(), lambda row, pid: events.append("HELD"))
         self.assertEqual(events[-2:], ["HELD", "DELETE"])
         self.assertTrue(row["cleanup_success"])
         return row
 
     def test_valid_guest_and_exact_resources_pass(self):
-        self.assertTrue(self.run_hm()["success"])
+        self.assertTrue(self.run_ih()["success"])
 
     def test_guest_output_exit_timeout_and_truncation_fail(self):
         for result in [
             {"exit_code":0,"stdout":"wrong"},
-            {"exit_code":7,"stdout":"hm-concurrent-fixture"},
-            {"exit_code":0,"stdout":"hm-concurrent-fixture","timed_out":True},
-            {"exit_code":0,"stdout":"hm-concurrent-fixture","truncated":True},
+            {"exit_code":7,"stdout":"ih-concurrent-fixture"},
+            {"exit_code":0,"stdout":"ih-concurrent-fixture","timed_out":True},
+            {"exit_code":0,"stdout":"ih-concurrent-fixture","truncated":True},
         ]:
-            with self.subTest(result=result): self.assertFalse(self.run_hm(result=result)["success"])
+            with self.subTest(result=result): self.assertFalse(self.run_ih(result=result)["success"])
 
     def test_resource_mismatch_fails_and_still_deletes(self):
-        self.assertFalse(self.run_hm(resources={"cpuCount":2,"memoryMB":1024})["success"])
+        self.assertFalse(self.run_ih(resources={"cpuCount":2,"memoryMB":1024})["success"])
 
     def test_failed_create_is_retained_without_deleting_an_unknown_id(self):
         row = {"success":False,"cleanup_success":False}
         held = []
         with patch.object(burst.engines, "request", return_value={}) as request:
-            burst.hm_attempt(SimpleNamespace(url="http://fixture", node_pid=42), row,
+            burst.ih_attempt(SimpleNamespace(url="http://fixture", node_pid=42), row,
                 time.perf_counter(), lambda row, pid: held.append(row))
         self.assertFalse(row["success"])
         self.assertEqual(len(held), 1)
@@ -236,12 +236,12 @@ class NativeAttempts(unittest.TestCase):
         return row
 
     def test_firecracker_matches_guest_budget_and_caps_total_deadline(self):
-        result = {"kind":"exited","exit_code":0,"stdout":"hm-concurrent-fixture"}
+        result = {"kind":"exited","exit_code":0,"stdout":"ih-concurrent-fixture"}
         with patch.object(burst.uuid, "uuid4", return_value=SimpleNamespace(hex="fixture")):
             for timeout in [8, 30]: self.assertTrue(self.run_fc(result, total_timeout=timeout)["success"])
 
     def test_firecracker_guest_or_resource_mismatch_still_stops_owned_process(self):
-        result = {"kind":"exited","exit_code":0,"stdout":"hm-concurrent-fixture"}
+        result = {"kind":"exited","exit_code":0,"stdout":"ih-concurrent-fixture"}
         with patch.object(burst.uuid, "uuid4", return_value=SimpleNamespace(hex="fixture")):
             self.assertFalse(self.run_fc({**result,"stdout":"wrong"})["success"])
             self.assertFalse(self.run_fc(result, config={"vcpu_count":2,"mem_size_mib":1024})["success"])

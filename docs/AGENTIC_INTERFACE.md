@@ -1,11 +1,11 @@
-# HyperMachine Agentic AI Interface Design
+# IronHypervisor Agentic AI Interface Design
 
-This document describes HyperMachine's design for use by agentic AI systems, providing
+This document describes IronHypervisor's design for use by agentic AI systems, providing
 effective tool-use interfaces for one-to-many agent orchestration.
 
 ## Overview
 
-HyperMachine provides a comprehensive interface for AI agents to manage virtual machines.
+IronHypervisor provides a comprehensive interface for AI agents to manage virtual machines.
 The design follows these principles:
 
 1. **Tool-Use First**: All operations are exposed as structured tools with JSON Schema
@@ -37,7 +37,7 @@ The design follows these principles:
 └─────────────────────────────────┼─────────────────────────────────────────-─┘
                                   │
 ┌─────────────────────────────────┼──────────────────────────────────────────┐
-│                    HyperMachine │                                          │
+│                    IronHypervisor │                                          │
 │  ┌──────────────────────────────┴───────────────────────────────────┐      │
 │  │                   Agent Orchestration Layer                      │      │
 │  │  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐         │      │
@@ -206,7 +206,7 @@ Agents can only call tools for which they have all required capabilities.
 ### Single Agent Example
 
 ```rust
-use hv2_agent::{McpServer, AgentCapabilities};
+use ih2_agent::{McpServer, AgentCapabilities};
 use serde_json::json;
 
 // Create MCP server
@@ -236,7 +236,7 @@ if result.success {
 ### Multi-Agent Workflow Example
 
 ```rust
-use hv2_agent::{AgentOrchestrator, AgentRole};
+use ih2_agent::{AgentOrchestrator, AgentRole};
 use serde_json::json;
 
 let orch = AgentOrchestrator::new();
@@ -285,11 +285,11 @@ orch.release_vm("planner", "vm-2")?;
 
 ```python
 import openai
-from hypermachine import HyperMachineClient
+from ironhypervisor import IronHypervisorClient
 
 # Get tool definitions
-hm = HyperMachineClient()
-tools = hm.list_tools()
+ih = IronHypervisorClient()
+tools = ih.list_tools()
 
 # Convert to OpenAI format
 openai_tools = [
@@ -313,7 +313,7 @@ response = openai.chat.completions.create(
 
 # Execute tool calls
 for tool_call in response.choices[0].message.tool_calls:
-    result = hm.call_tool(
+    result = ih.call_tool(
         tool_call.function.name,
         json.loads(tool_call.function.arguments)
     )
@@ -331,28 +331,28 @@ for tool_call in response.choices[0].message.tool_calls:
 
 ## MCP HTTP Server
 
-HyperMachine includes a built-in MCP HTTP server for AI agent access:
+IronHypervisor includes a built-in MCP HTTP server for AI agent access:
 
 ```bash
 # Start the MCP server on loopback (127.0.0.1:8080, plain HTTP)
-hm serve --rest-port 8080
+ih serve --rest-port 8080
 
 # Expose beyond loopback: a key is required (plain HTTP; put a TLS proxy in front)
-export HM_API_KEY="your-secret-key"
-hm serve --bind 0.0.0.0 --rest-port 8080
+export IH_API_KEY="your-secret-key"
+ih serve --bind 0.0.0.0 --rest-port 8080
 ```
 
 ### Security
 
-**Authentication**: Set the `HM_API_KEY` environment variable to enable bearer token authentication. When it is set, every route except `/health` requires an `Authorization: Bearer <token>` header. With no key, `hm serve` refuses a non-loopback `--bind` unless `--allow-unauthenticated` is passed.
+**Authentication**: Set the `IH_API_KEY` environment variable to enable bearer token authentication. When it is set, every route except `/health` requires an `Authorization: Bearer <token>` header. With no key, `ih serve` refuses a non-loopback `--bind` unless `--allow-unauthenticated` is passed.
 
 **Rate Limiting**: Built-in token bucket rate limiting (100 requests/minute per client) protects against abuse. The client is the socket peer. `X-Forwarded-For` is honoured only from the addresses given with `--trusted-proxy`.
 
-**Transport**: `hm serve` is plain HTTP with no TLS. Put a TLS-terminating proxy in front of it before exposing it.
+**Transport**: `ih serve` is plain HTTP with no TLS. Put a TLS-terminating proxy in front of it before exposing it.
 
 | Endpoint Type                  | Authentication Required |
 | ------------------------------ | ----------------------- |
-| All routes except `/health`    | Yes (if HM_API_KEY set) |
+| All routes except `/health`    | Yes (if IH_API_KEY set) |
 | /health                        | No                      |
 
 ### Endpoints
@@ -401,7 +401,7 @@ Returns OpenAI/Anthropic-compatible tool definitions:
 
 ## Agentic Discovery API
 
-HyperMachine provides a fully discoverable ontology that AI agents can use to understand
+IronHypervisor provides a fully discoverable ontology that AI agents can use to understand
 all available operations, types, and constraints without hardcoded knowledge.
 
 ### Ontology Endpoint
@@ -475,19 +475,19 @@ curl -X POST http://localhost:8080/mcp/call \
 
 ## MCP HTTP Server
 
-HyperMachine CLI (`hm`) includes a built-in MCP HTTP server for AI agent access.
+IronHypervisor CLI (`ih`) includes a built-in MCP HTTP server for AI agent access.
 
 ### Starting the Server
 
 ```bash
 # Start with default settings
-hm mcp serve
+ih mcp serve
 
 # Custom port and rate limit
-hm mcp serve --port 9000 --rate-limit 1000
+ih mcp serve --port 9000 --rate-limit 1000
 
 # With API key authentication
-hm mcp serve --api-key "your-secret-key"
+ih mcp serve --api-key "your-secret-key"
 ```
 
 ### Rate Limiting
@@ -501,7 +501,7 @@ The server includes built-in rate limiting to prevent abuse:
 
 ```bash
 # High-traffic deployment
-hm mcp serve --rate-limit 10000  # 10,000 req/min
+ih mcp serve --rate-limit 10000  # 10,000 req/min
 ```
 
 ### Authentication
@@ -553,8 +553,8 @@ curl http://localhost:8080/mcp/sessions
 ## API Reference
 
 See the Rust documentation:
-- [`hv2_agent::mcp`](./crates/hv2-agent/src/mcp.rs) - MCP tool interface
-- [`hv2_agent::orchestration`](./crates/hv2-agent/src/orchestration.rs) - Multi-agent orchestration
-- [`hv2_agent::tools`](./crates/hv2-agent/src/tools.rs) - Tool definitions
-- [`hv2_agent::communication`](./crates/hv2-agent/src/communication.rs) - Agent messaging
-- [`hm_cli::mcp_server`](./crates/hm-cli/src/mcp_server.rs) - MCP HTTP Server with rate limiting
+- [`ih2_agent::mcp`](./crates/ih2-agent/src/mcp.rs) - MCP tool interface
+- [`ih2_agent::orchestration`](./crates/ih2-agent/src/orchestration.rs) - Multi-agent orchestration
+- [`ih2_agent::tools`](./crates/ih2-agent/src/tools.rs) - Tool definitions
+- [`ih2_agent::communication`](./crates/ih2-agent/src/communication.rs) - Agent messaging
+- [`ih_cli::mcp_server`](./crates/ih-cli/src/mcp_server.rs) - MCP HTTP Server with rate limiting

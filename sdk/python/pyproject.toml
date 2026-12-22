@@ -3,15 +3,15 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hypermachine"
+name = "ironhypervisor"
 version = "0.1.0"
-description = "A client for HyperMachine's machine API, with no dependencies"
+description = "A client for IronHypervisor's machine API, with no dependencies"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "AGPL-3.0-only OR LicenseRef-Commercial"
 license-files = ["LICENSE", "LICENSE-COMMERCIAL"]
 authors = [{ name = "NERVOSYS, LLC" }]
-keywords = ["hypermachine", "sandbox", "microvm", "agents"]
+keywords = ["ironhypervisor", "sandbox", "microvm", "agents"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
@@ -22,9 +22,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/nervosys/HyperMachine"
-Source = "https://github.com/nervosys/HyperMachine/tree/master/sdk/python"
-Issues = "https://github.com/nervosys/HyperMachine/issues"
+Homepage = "https://github.com/nervosys/IronHypervisor"
+Source = "https://github.com/nervosys/IronHypervisor/tree/master/sdk/python"
+Issues = "https://github.com/nervosys/IronHypervisor/issues"
 
 [tool.setuptools]
-packages = ["hypermachine"]
+packages = ["ironhypervisor"]

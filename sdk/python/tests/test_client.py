@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from hypermachine import ApiError, Client  # noqa: E402
+from ironhypervisor import ApiError, Client  # noqa: E402
 
 MACHINE = {"machineID": "vm-1", "name": "web-01", "state": "running"}
 
@@ -57,7 +57,7 @@ class ClientTest(unittest.TestCase):
     def setUp(self):
         Node.seen.clear()
         Node.answers.clear()
-        self.hm = Client(self.endpoint, api_key="k-secret")
+        self.ih = Client(self.endpoint, api_key="k-secret")
 
     def last(self):
         method, path, headers, body = Node.seen[-1]
@@ -65,36 +65,36 @@ class ClientTest(unittest.TestCase):
 
     def test_the_key_is_sent_as_a_header_and_shown_nowhere(self):
         Node.answers[("GET", "/machines")] = (200, [MACHINE])
-        [machine] = self.hm.machines.list()
+        [machine] = self.ih.machines.list()
         self.assertEqual(machine.name, "web-01")
         self.assertEqual(Node.seen[-1][2].get("x-api-key"), "k-secret")
-        self.assertNotIn("k-secret", repr(self.hm))
+        self.assertNotIn("k-secret", repr(self.ih))
 
     def test_a_refusal_raises_with_the_node_s_words(self):
         Node.answers[("POST", "/machines")] = (409, {"code": 409, "message": "machine web-01 exists"})
         with self.assertRaises(ApiError) as caught:
-            self.hm.machines.create("web-01")
+            self.ih.machines.create("web-01")
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(caught.exception.message, "machine web-01 exists")
 
     def test_create_sends_only_what_was_given(self):
         Node.answers[("POST", "/machines")] = (201, MACHINE)
-        self.hm.machines.create("web-01", cpu_count=2, disk_gib=20, start=False)
+        self.ih.machines.create("web-01", cpu_count=2, disk_gib=20, start=False)
         self.assertEqual(self.last()[3], {"name": "web-01", "start": False, "cpuCount": 2, "diskGiB": 20})
-        self.hm.machines.create("ai-01", image="noble.raw", guest_agent=True, agents=("claude", "codex"))
+        self.ih.machines.create("ai-01", image="noble.raw", guest_agent=True, agents=("claude", "codex"))
         self.assertEqual(self.last()[3], {"name": "ai-01", "start": True, "image": "noble.raw",
                                           "guestAgent": True, "agents": ["claude", "codex"]})
 
     def test_a_name_cannot_step_into_another_route(self):
         Node.answers[("GET", "/machines/a%2F..%2Fb")] = (200, dict(MACHINE, name="a/../b"))
-        machine = self.hm.machines.get("a/../b")
+        machine = self.ih.machines.get("a/../b")
         self.assertEqual(Node.seen[-1][1], "/machines/a%2F..%2Fb")
         Node.answers[("POST", "/machines/a%2F..%2Fb/stop")] = (200, dict(MACHINE, name="a/../b", state="stopped"))
         self.assertEqual(machine.stop().state, "stopped")
 
     def test_exec_and_resize(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("POST", "/machines/web-01/exec")] = (
             200, {"exit_code": 3, "signal": None, "stdout": "out\n", "stderr": "err\n"})
         result = machine.exec("false", timeout=5)
@@ -106,14 +106,14 @@ class ClientTest(unittest.TestCase):
 
     def test_processes(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("GET", "/machines/web-01/processes")] = (
             200, {"processes": [{"pid": 1, "command": "init"}]})
         self.assertEqual(machine.processes(), [{"pid": 1, "command": "init"}])
 
     def test_a_run_is_followed_from_where_the_last_read_stopped(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("POST", "/machines/web-01/runs")] = (201, {"runID": 7, "state": "running"})
         run = machine.runs.start("make", cwd="/srv", env={"CI": "1"})
         self.assertEqual(self.last()[3], {"cmd": "make", "cwd": "/srv", "env": {"CI": "1"}})
@@ -126,7 +126,7 @@ class ClientTest(unittest.TestCase):
 
     def test_prompt_events_are_read_on_from_next(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("POST", "/machines/web-01/prompts")] = (201, {"promptID": 2, "state": "running"})
         prompt = machine.prompts.start("claude", "fix it", user="dev", unattended=True, env={"K": "v"})
         self.assertEqual(self.last()[3], {"provider": "claude", "prompt": "fix it", "user": "dev",
@@ -140,7 +140,7 @@ class ClientTest(unittest.TestCase):
 
     def test_a_conversation_is_spoken_to_and_its_turns_are_prompts(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("POST", "/machines/web-01/conversations")] = (
             201, {"conversationID": 3, "name": "fix", "state": "idle"})
         talk = machine.conversations.create("codex", name="fix", user="dev", from_=1)
@@ -160,7 +160,7 @@ class ClientTest(unittest.TestCase):
 
     def test_the_desktop_is_pictured_and_acted_on(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("GET", "/machines/web-01/desktop/screenshot")] = (200, b"\x89PNG\r\n\x1a\n...")
         self.assertEqual(machine.desktop.screenshot()[:4], b"\x89PNG")
         Node.answers[("POST", "/machines/web-01/desktop/actions")] = (200, {"cursor": [5, 6]})
@@ -171,7 +171,7 @@ class ClientTest(unittest.TestCase):
 
     def test_files_go_in_and_out_as_bytes(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("PUT", "/machines/web-01/files?path=%2Fa+b%2Fc&user=dev")] = (204, None)
         machine.files.write("/a b/c", b"\x00\xffdata", user="dev")
         self.assertEqual(Node.seen[-1][3], b"\x00\xffdata")
@@ -180,7 +180,7 @@ class ClientTest(unittest.TestCase):
 
     def test_a_snapshot_is_read_and_downloaded_with_holes(self):
         Node.answers[("GET", "/machines/web-01")] = (200, MACHINE)
-        machine = self.hm.machines.get("web-01")
+        machine = self.ih.machines.get("web-01")
         Node.answers[("POST", "/machines/web-01/snapshots")] = (201, {"snapshotID": "snap-1", "name": "x"})
         snap = machine.snapshots.take("x")
         Node.answers[("GET", "/machines/web-01/snapshots/snap-1/files?path=%2Fetc")] = (
@@ -202,9 +202,9 @@ class ClientTest(unittest.TestCase):
 
     def test_usage_and_environments(self):
         Node.answers[("GET", "/usage?from=2026-10-01T00%3A00%3A00Z&by=team")] = (200, {"total": {"sandboxes": 1}})
-        self.assertEqual(self.hm.usage(start="2026-10-01T00:00:00Z", by="team")["total"]["sandboxes"], 1)
+        self.assertEqual(self.ih.usage(start="2026-10-01T00:00:00Z", by="team")["total"]["sandboxes"], 1)
         Node.answers[("PUT", "/environments/web")] = (201, {"name": "web"})
-        self.hm.put_environment("web", {"A": "1"}, {"/etc/x": b"\x00bin"})
+        self.ih.put_environment("web", {"A": "1"}, {"/etc/x": b"\x00bin"})
         self.assertEqual(self.last()[3], {"envVars": {"A": "1"},
                                           "files": [{"path": "/etc/x",
                                                      "contentBase64": base64.b64encode(b"\x00bin").decode()}]})

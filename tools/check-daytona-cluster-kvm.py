@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Daytona's API through the control plane, on one real KVM cluster.
 
-Runs an owned Redis, one hv2-sandboxd node holding a cluster token, and the
-hv2-control-plane with two team keys, red and blue, which hold only the
+Runs an owned Redis, one ih2-sandboxd node holding a cluster token, and the
+ih2-control-plane with two team keys, red and blue, which hold only the
 `sandboxes` scope. It drives the control plane over raw HTTP, making the
 calls the official `daytona` SDK makes: the key goes in as
 `Authorization: Bearer`, as the SDK sends it. Checks:
@@ -133,7 +133,7 @@ def main():
         print("ok:", name, flush=True)
 
     env = dict(os.environ, RUST_LOG="info")
-    with tempfile.TemporaryDirectory(prefix="hm-daytona-cluster-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-daytona-cluster-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
         try:
             # Redis refuses to start under a locale the host does not have.
@@ -164,12 +164,12 @@ def main():
                            "--cluster-store", store, "--cluster-namespace", namespace, "--node-id", "daytona-node",
                            "--advertise-api", f"http://127.0.0.1:{node_port}",
                            "--advertise-proxy", f"127.0.0.1:{node_proxy}"],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd),
-                   "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd),
+                   "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace,
                               "--port", str(api_port), "--proxy-port", str(proxy_port),
                               "--api-keys-file", str(policies)],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -272,14 +272,14 @@ def main():
             case("without the templates scope, nothing is built", needs_templates)
 
             def green_builds():
-                dockerfile = "FROM base\nENV HM_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
+                dockerfile = "FROM base\nENV IH_DT=built\nWORKDIR /srv\nRUN echo made > /srv/made.txt\n"
                 started = time.monotonic()
                 one = ok("POST", "/api/sandbox", {"buildInfo": {"dockerfileContent": dockerfile}},
                          key="green", timeout=900)
                 first = time.monotonic() - started
                 assert one["state"] == "started" and one["organizationId"] == "green", one
                 tb = f"{one['toolboxProxyUrl']}/{one['id']}"
-                r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$HM_DT"; pwd'},
+                r = ok("POST", f"{tb}/process/execute", {"command": 'cat /srv/made.txt; echo "$IH_DT"; pwd'},
                        key="green")
                 assert r["exitCode"] == 0 and r["result"].split() == ["made", "built", "/srv"], r
                 image = ok("POST", "/api/v2/images", {"dockerfile": dockerfile}, key="green")

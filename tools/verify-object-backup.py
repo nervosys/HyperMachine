@@ -24,9 +24,9 @@ def main():
         require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "hash mismatch: " + name)
     context = json.loads((root / "build-context.json").read_text(encoding="utf-8"))
     clean = {
-        "crates/hv2-core/src/backends/kvm.rs": "05bb3d41799f72970df19dc3bced8991c758664bf73de95de2c15a0902079a43",
-        "crates/hv2-core/src/boot/linux.rs": "f24a7aeb7f1a493188bad3f83df6d2f0ba5df5959ed7d185f13224872b5712a1",
-        "crates/hv2-core/src/boot/source.rs": "4f269436b7bee48bebb2bcef87eb9d4cd7048ad8add634a7e4949764d8a3c23c",
+        "crates/ih2-core/src/backends/kvm.rs": "05bb3d41799f72970df19dc3bced8991c758664bf73de95de2c15a0902079a43",
+        "crates/ih2-core/src/boot/linux.rs": "f24a7aeb7f1a493188bad3f83df6d2f0ba5df5959ed7d185f13224872b5712a1",
+        "crates/ih2-core/src/boot/source.rs": "4f269436b7bee48bebb2bcef87eb9d4cd7048ad8add634a7e4949764d8a3c23c",
     }
     require(context["clean_boot_sha256"] == clean, "provisional boot sources included")
     for name, digest in context["compiled_overlays"].items():
@@ -71,8 +71,8 @@ def main():
                     and receipt["expanded_bytes"] > 1024**3 and len(receipt["sha256"]) == 64, "invalid KVM backup receipt")
             require({p["name"] for p in report["processes_stopped"]} == {"s3", "node-original", "node-recovered"}, "KVM processes missing")
             log = (root / name / "s3.log").read_text(encoding="utf-8")
-            require('PUT /hm-owned-backup-fixture/kvm.hmb HTTP/1.1" 200' in log
-                    and 'GET /hm-owned-backup-fixture/kvm.hmb HTTP/1.1" 200' in log, "KVM S3 wire evidence missing")
+            require('PUT /ih-owned-backup-fixture/kvm.hmb HTTP/1.1" 200' in log
+                    and 'GET /ih-owned-backup-fixture/kvm.hmb HTTP/1.1" 200' in log, "KVM S3 wire evidence missing")
         elif name == "kvm":
             require(report["error"] == "daemon readiness timeout", "initial readiness failure hidden")
         elif name == "kvm-corrected":
@@ -90,9 +90,9 @@ def main():
     require(lost["passed"] and lost["injection"] == "client acknowledgement loss after real emulator commit"
             and lost["receipt"]["object"] == "lost-response.hmb" and len(lost["receipt"]["sha256"]) == 64, "uncertain-upload evidence missing")
     log = re.sub(r"\x1b\[[0-9;]*m", "", (root / "kvm-verified/s3.log").read_text(encoding="utf-8"))
-    require('PUT /hm-owned-backup-fixture/synthetic.hmb HTTP/1.1" 412' in log, "conditional-write refusal missing")
-    require('PUT /hm-owned-backup-fixture/lost-response.hmb HTTP/1.1" 200' in log
-            and 'GET /hm-owned-backup-fixture/lost-response.hmb HTTP/1.1" 200' in log, "lost-response committed object missing")
+    require('PUT /ih-owned-backup-fixture/synthetic.hmb HTTP/1.1" 412' in log, "conditional-write refusal missing")
+    require('PUT /ih-owned-backup-fixture/lost-response.hmb HTTP/1.1" 200' in log
+            and 'GET /ih-owned-backup-fixture/lost-response.hmb HTTP/1.1" 200' in log, "lost-response committed object missing")
     relocation = json.loads((root / "relocation-evidence.json").read_text(encoding="utf-8"))
     require(relocation["original_path_unavailable"], "original store availability changed")
     named = [(name, row) for name, row in relocation["snapshots"].items() if name.startswith("snapshots/")]

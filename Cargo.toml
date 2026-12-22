@@ -1,66 +1,66 @@
 [workspace]
 members = [
-    "crates/hv1-core",
-    "crates/hv1-arm",
-    "crates/hv2-core",
-    "crates/hv2-cpu",
-    "crates/hv2-gpu",
-    "crates/hv2-net",
-    "crates/hv2-agent",
-    "crates/hv2-guest-agent",
-    "crates/hv2-sandbox",
-    "crates/hv2-quotafs",
-    "crates/hv2-shield",
-    "crates/hv2-shield-bpf",
-    "crates/hv2-jobs",
-    "crates/hv2-swarm",
-    "crates/hv2-agent-proto",
-    "crates/hv2-infer",
-    "crates/hv2-context",
-    "crates/hv2-runtime",
-    "crates/hv2-api",
-    "crates/hv2-cluster",
-    "crates/hv2-tls",
-    "crates/hv2-sandboxd",
-    "crates/hv2-urltrace",
-    "crates/hv2-dockerfile",
-    "crates/hv2-replay",
-    "crates/hv2-cli",
-    "crates/hm-cli",
-    "crates/hm-gui",
-    "crates/hm-tui",
-    "crates/hypermachine",
+    "crates/ih1-core",
+    "crates/ih1-arm",
+    "crates/ih2-core",
+    "crates/ih2-cpu",
+    "crates/ih2-gpu",
+    "crates/ih2-net",
+    "crates/ih2-agent",
+    "crates/ih2-guest-agent",
+    "crates/ih2-sandbox",
+    "crates/ih2-quotafs",
+    "crates/ih2-shield",
+    "crates/ih2-shield-bpf",
+    "crates/ih2-jobs",
+    "crates/ih2-swarm",
+    "crates/ih2-agent-proto",
+    "crates/ih2-infer",
+    "crates/ih2-context",
+    "crates/ih2-runtime",
+    "crates/ih2-api",
+    "crates/ih2-cluster",
+    "crates/ih2-tls",
+    "crates/ih2-sandboxd",
+    "crates/ih2-urltrace",
+    "crates/ih2-dockerfile",
+    "crates/ih2-replay",
+    "crates/ih2-cli",
+    "crates/ih-cli",
+    "crates/ih-gui",
+    "crates/ih-tui",
+    "crates/ironhypervisor",
 ]
-# hv1-boot is not a member, and that is deliberate.
+# ih1-boot is not a member, and that is deliberate.
 #
 # It builds a bootable image, and the `bootloader` build script it needs
 # invokes cargo with `-Z` flags that only nightly accepts. While it was a
 # member, `cargo check --workspace` failed on a clean clone against the
 # toolchain this repo itself pins -- reported as issue #57. CI never saw it,
-# because every stable lane passed `--exclude hv1-boot`; only contributors did.
+# because every stable lane passed `--exclude ih1-boot`; only contributors did.
 #
 # A member cannot be skipped by `--workspace`, so excluding it is what makes
 # the obvious command work. It is still built and checked on nightly, by name,
-# in the HV1 jobs in ci.yml.
+# in the IH1 jobs in ci.yml.
 #
-# hv2-unikernel is excluded for the same reason with a different cause: it is a
-# bare-metal guest, so it has no host build at all. `hv2-core`'s
+# ih2-unikernel is excluded for the same reason with a different cause: it is a
+# bare-metal guest, so it has no host build at all. `ih2-core`'s
 # `rust_unikernel` example builds it by name and boots it.
 #
 # fuzz/ is a cargo-fuzz package with its own manifest, built from its own
 # directory, so it is excluded rather than made a member.
-exclude = ["crates/hv1-boot", "crates/hv2-unikernel", "crates/hv1-multiboot", "fuzz"]
+exclude = ["crates/ih1-boot", "crates/ih2-unikernel", "crates/ih1-multiboot", "fuzz"]
 
 resolver = "2"
 
 [workspace.package]
 version = "1.2.0"
 edition = "2021"
-authors = ["HyperMachine Contributors"]
+authors = ["IronHypervisor Contributors"]
 license = "AGPL-3.0-only OR LicenseRef-Commercial"
-repository = "https://github.com/nervosys/HyperMachine"
-homepage = "https://github.com/nervosys/HyperMachine"
-documentation = "https://github.com/nervosys/HyperMachine/tree/master/docs"
+repository = "https://github.com/nervosys/IronHypervisor"
+homepage = "https://github.com/nervosys/IronHypervisor"
+documentation = "https://github.com/nervosys/IronHypervisor/tree/master/docs"
 rust-version = "1.95"
 description = "High-performance hypervisor framework with first-class AI agent support"
 keywords = ["hypervisor", "virtualization", "kvm", "ai-agent", "vm"]
@@ -74,7 +74,7 @@ async-trait = "0.1"
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# YAML for `hm sandbox vm compose`; serde_yaml is archived, this is its maintained fork (MIT)
+# YAML for `ih sandbox vm compose`; serde_yaml is archived, this is its maintained fork (MIT)
 serde_yaml_ng = "0.10"
 bincode = "1.3"
 
@@ -95,7 +95,7 @@ axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
 
 # TLS: rustls for the protocol, with no crypto backend of its own. Every
-# algorithm comes from IronCrypto through ic-rustls, which hv2-tls configures
+# algorithm comes from IronCrypto through ic-rustls, which ih2-tls configures
 # (TLS 1.3 only). `ring` and `aws-lc-rs` must not be enabled anywhere: CI
 # fails if `cargo tree --all-features --target all -i` finds either. (Cargo.lock
 # still names `ring` as an optional dependency of rustls-webpki that nothing
@@ -129,7 +129,7 @@ thiserror = "2"
 # native-tls: that brought OpenSSL in as a second TLS stack and made every
 # crate using this unbuildable for another architecture without that
 # architecture's OpenSSL. reqwest uses the process-default provider, so every
-# client is built through hv2_tls::http_client_builder, which installs
+# client is built through ih2_tls::http_client_builder, which installs
 # IronCrypto's first. The rest of the defaults are kept as they were.
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
@@ -207,10 +207,10 @@ panic = "abort"
 opt-level = 0
 debug = true
 
-# IronCrypto is all of HyperMachine's crypto, TLS included, and unoptimised it
+# IronCrypto is all of IronHypervisor's crypto, TLS included, and unoptimised it
 # is slow enough to matter: its power-on self-tests took 5.6 s in a debug
 # control plane (`--fips`), and every TLS handshake in a test pays the same.
-# Optimise it in debug builds too; HyperMachine's own code stays at opt-level 0.
+# Optimise it in debug builds too; IronHypervisor's own code stays at opt-level 0.
 [profile.dev.package.ic-cipher]
 opt-level = 3
 [profile.dev.package.ic-core]

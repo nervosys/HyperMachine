@@ -20,7 +20,7 @@ async def check(args):
     def factory(headers=None,timeout=None,auth=None):
         return httpx.AsyncClient(headers=headers,timeout=timeout,auth=auth,verify=context,follow_redirects=False)
     events=[]
-    async with streamablehttp_client(args.url,headers={'Authorization':'Bearer '+os.environ['HM_MCP_TOKEN']},httpx_client_factory=factory) as (read,write,_):
+    async with streamablehttp_client(args.url,headers={'Authorization':'Bearer '+os.environ['IH_MCP_TOKEN']},httpx_client_factory=factory) as (read,write,_):
         async with ClientSession(read,write) as session:
             await session.initialize()
             tools=await session.list_tools()

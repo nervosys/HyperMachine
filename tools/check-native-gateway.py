@@ -10,7 +10,7 @@ def certs(root):
     command(['openssl','req','-x509','-newkey','ed25519','-nodes','-keyout',str(root/'ca.key'),'-out',str(root/'ca.pem'),'-subj','/CN=owned-native-root','-days','1','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign'])
     for number, name, usage in [(2,'node','serverAuth'),(3,'gateway','clientAuth')]:
         command(['openssl','req','-new','-newkey','ed25519','-nodes','-keyout',str(root/f'{name}.key'),'-out',str(root/f'{name}.csr'),'-subj',f'/CN={name}'])
-        (root/f'{name}.ext').write_text(f'basicConstraints=critical,CA:FALSE\nextendedKeyUsage={usage}\nsubjectAltName=DNS:hv2-node\n')
+        (root/f'{name}.ext').write_text(f'basicConstraints=critical,CA:FALSE\nextendedKeyUsage={usage}\nsubjectAltName=DNS:ih2-node\n')
         command(['openssl','x509','-req','-in',str(root/f'{name}.csr'),'-CA',str(root/'ca.pem'),'-CAkey',str(root/'ca.key'),'-set_serial',str(number),'-out',str(root/f'{name}.pem'),'-days','1','-extfile',str(root/f'{name}.ext')])
     for path in root.glob('*.key'): path.chmod(0o600)
 
@@ -40,9 +40,9 @@ class Node:
             fields=header.split(b'\r\n'); request=fields[0].decode(); headers={key.lower():value.strip() for line in fields[1:] if b':' in line for key,value in [line.split(b':',1)]}
             kind=request.split(' ')[1].rsplit('/',1)[1]
             assert request==f'GET /sandboxes/owned-vm/ports/8080/{kind} HTTP/1.1' and kind in ('tcp','udp'), 'wrong fixture target'
-            assert headers.get(b'x-hv2-cluster-token')==self.token.encode(), 'wrong fixture credential'
+            assert headers.get(b'x-ih2-cluster-token')==self.token.encode(), 'wrong fixture credential'
             assert b'x-api-key' not in headers, 'API credential leaked to node'
-            protocol=f'hv2-{kind}/1'; assert headers.get(b'upgrade')==protocol.encode(), 'wrong fixture upgrade'
+            protocol=f'ih2-{kind}/1'; assert headers.get(b'upgrade')==protocol.encode(), 'wrong fixture upgrade'
             with self.lock: self.protocols.append(kind)
             tls.sendall(f'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {protocol}\r\n\r\n'.encode())
             tls.settimeout(.2)
@@ -75,9 +75,9 @@ def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--gateway',required=True); parser.add_argument('--output',required=True); args=parser.parse_args()
     binary=Path(args.gateway).resolve(); output=Path(args.output).resolve(); output.mkdir(parents=True,exist_ok=False)
     hashes={'gateway':sha(binary),'checker':sha(__file__)}; checks=[]; gateway=None; redis=None; node=None; opened=[]; handles=[]
-    with tempfile.TemporaryDirectory(prefix='hm-native-owned-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ih-native-owned-') as temporary:
         root=Path(temporary); certs(root); token=os.urandom(24).hex(); namespace='owned-native'; sock=root/'redis.sock'; prefix=f'hv2:{namespace}'
-        env=os.environ.copy(); env.update(HV2_STORE_URL=f'redis+unix://{sock}',HV2_CLUSTER_TOKEN=token)
+        env=os.environ.copy(); env.update(IH2_STORE_URL=f'redis+unix://{sock}',IH2_CLUSTER_TOKEN=token)
         cli=[str(binary),'--bind-ip','127.0.0.1','--namespace',namespace,'--mtls-ca',str(root/'ca.pem'),'--mtls-cert',str(root/'gateway.pem'),'--mtls-key',str(root/'gateway.key'),'--max-ports','2','--max-sessions','4','--tcp-connections','2','--udp-peers','2','--poll-ms','20']
         def r(*values): return command(['redis-cli','-s',str(sock),'--raw',*map(str,values)]).decode().strip()
         def launch(index):

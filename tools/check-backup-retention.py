@@ -16,7 +16,7 @@ def main():
     report={'success':False,'storage':'owned in-process Moto S3 emulator','managed_storage_verified':False,'artifact_sha256':{'tool':hashlib.sha256(tool.read_bytes()).hexdigest(),'coordinator':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},'versions':{'boto3':boto3.__version__,'moto':moto.__version__},'checks':[]}
     with moto.mock_aws():
         s3=boto3.client('s3',region_name='us-east-1',aws_access_key_id='owned-fixture',aws_secret_access_key='owned-fixture')
-        bucket='hm-owned-retention-fixture';s3.create_bucket(Bucket=bucket);s3.put_bucket_versioning(Bucket=bucket,VersioningConfiguration={'Status':'Enabled'})
+        bucket='ih-owned-retention-fixture';s3.create_bucket(Bucket=bucket);s3.put_bucket_versioning(Bucket=bucket,VersioningConfiguration={'Status':'Enabled'})
         catalog={'version':1,'bucket':bucket,'prefix':'cluster-a/','receipts':[]}
         for index,month in enumerate([6,7,8,9]):
             name='cluster-a/reused.hmb' if index<3 else 'cluster-a/newest.hmb';body=b'HMBACK01'+bytes([index])*64

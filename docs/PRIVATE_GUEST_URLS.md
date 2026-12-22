@@ -1,6 +1,6 @@
 # Operator-protected guest application URLs
 
-`hv2-control-plane --web-access-file /secure/operator/web-access.json` enables
+`ih2-control-plane --web-access-file /secure/operator/web-access.json` enables
 HTTP Basic browser login for every guest application URL served by that control
 plane, including bound custom domains and `{port}-{sandboxID}` URLs. The proxy
 authenticates before opening a backend route or waking an automatically resumed
@@ -9,7 +9,7 @@ gRPC application requests receive status 16. Rejections are not cached.
 The browser challenge uses [HTTP Basic authentication](https://www.rfc-editor.org/info/rfc7617/).
 
 The web credential is separate from API administrator keys and sandbox envd
-tokens. An authenticated guest receives `X-HyperMachine-User` from the operator's
+tokens. An authenticated guest receives `X-IronHypervisor-User` from the operator's
 configured subject. The proxy replaces client-supplied values and strips the
 Basic login `Authorization` header before forwarding. Guest responses receive
 `Cache-Control: private, no-store`, overriding public-cache settings from the app.
@@ -89,13 +89,13 @@ access; an unprotected alternate proxy can bypass a control-plane-only policy.
 Use the wildcard/custom-domain certificate appropriate to your public URL:
 
 ```sh
-hv2-control-plane --store redis://127.0.0.1:6379 \
+ih2-control-plane --store redis://127.0.0.1:6379 \
   --api-keys-file /secure/operator/api-keys.json \
   --web-access-file /secure/operator/web-access.json \
   --tls-cert /secure/public-chain.pem --tls-key /secure/public.key \
   --api-tls-cert /secure/api-chain.pem --api-tls-key /secure/api.key \
   --mtls-ca /secure/node-ca.pem --mtls-cert /secure/control.pem \
-  --mtls-key /secure/control.key --mtls-node-name hm-node.local
+  --mtls-key /secure/control.key --mtls-node-name ih-node.local
 ```
 
 Existing envd SDK traffic on port 49983 retains its own per-sandbox access-token
@@ -168,10 +168,10 @@ Revocation applies to subsequent requests. Existing admitted streams retain thei
 
 ## Owner CLI workflow
 
-Use an API key assigned to the sandbox owner through the existing CLI environment or key configuration. Read the current state with `hm sandbox vm web-sharing show <sandbox-id>`. Save the complete desired PUT body in a local JSON file, including `expectedRevision` from that read and a fresh canonical UUIDv4 `revision`, then run:
+Use an API key assigned to the sandbox owner through the existing CLI environment or key configuration. Read the current state with `ih sandbox vm web-sharing show <sandbox-id>`. Save the complete desired PUT body in a local JSON file, including `expectedRevision` from that read and a fresh canonical UUIDv4 `revision`, then run:
 
 ```sh
-hm sandbox vm web-sharing replace <sandbox-id> --request sharing-request.json
+ih sandbox vm web-sharing replace <sandbox-id> --request sharing-request.json
 ```
 
 Keep the file unchanged for an exact retry after an uncertain response. The CLI bounds request files and responses to 64 KiB, validates grant subjects/expiry/uniqueness and revisions before sending, and does not accept an owner override. It does not automatically merge grants or retry a different revision.
@@ -179,7 +179,7 @@ Keep the file unchanged for an exact retry after an uncertain response. The CLI 
 To revoke all stored grants, supply the current and new revisions explicitly:
 
 ```sh
-hm sandbox vm web-sharing revoke <sandbox-id> --expected-revision <current-uuid> --revision <new-uuid>
+ih sandbox vm web-sharing revoke <sandbox-id> --expected-revision <current-uuid> --revision <new-uuid>
 ```
 
 Omit `--expected-revision` only when the sharing row has never existed. Operator-file scopes still authorize independently. Server error bodies are not echoed by these bounded request commands.

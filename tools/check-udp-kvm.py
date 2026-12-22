@@ -29,7 +29,7 @@ def main():
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def api(method, path, body=None):
         request = urllib.request.Request(f'http://127.0.0.1:{api_port}' + path, method=method,
-            headers={'X-Hv2-Cluster-Token': token, 'Content-Type': 'application/json'},
+            headers={'X-Ih2-Cluster-Token': token, 'Content-Type': 'application/json'},
             data=None if body is None else json.dumps(body).encode())
         with opener.open(request, timeout=30) as response:
             data = response.read()
@@ -37,7 +37,7 @@ def main():
     def tunnel(id, credential=token):
         sock = socket.create_connection(('127.0.0.1', api_port), timeout=5)
         sock.sendall((f'GET /sandboxes/{id}/ports/5353/udp HTTP/1.1\r\nHost: localhost\r\n'
-            f'Connection: Upgrade\r\nUpgrade: hv2-udp/1\r\nX-Hv2-Cluster-Token: {credential}\r\n\r\n').encode())
+            f'Connection: Upgrade\r\nUpgrade: ih2-udp/1\r\nX-Ih2-Cluster-Token: {credential}\r\n\r\n').encode())
         headers = bytearray()
         while not headers.endswith(b'\r\n\r\n'):
             byte = sock.recv(1)
@@ -67,14 +67,14 @@ def main():
     streams = []
     sandbox = None
     checks = []
-    with tempfile.TemporaryDirectory(prefix='hm-udp-kvm-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ih-udp-kvm-') as temporary:
         root = Path(temporary)
         with (args.output / 'daemon.log').open('wb') as log:
             try:
                 process = subprocess.Popen([str(args.daemon), '--port', str(api_port), '--proxy-port', str(port()),
                     '--snapshot-store', str(root / 'snapshots')], stdout=log, stderr=log,
-                    env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                             HV2_CLUSTER_TOKEN=token, RUST_LOG='info'))
+                    env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                             IH2_CLUSTER_TOKEN=token, RUST_LOG='info'))
                 deadline = time.monotonic() + 30
                 while True:
                     if process.poll() is not None: raise ValueError('daemon exited')
@@ -85,7 +85,7 @@ def main():
                     time.sleep(.05)
                 sandbox = api('POST', '/sandboxes', {'templateID': 'base', 'timeout': 300})['sandboxID']
                 result = api('POST', f'/sandboxes/{sandbox}/exec',
-                    {'cmd': '/bin/hm-udp-echo >/tmp/udp-echo.log 2>&1 &', 'timeout_secs': 5})
+                    {'cmd': '/bin/ih-udp-echo >/tmp/udp-echo.log 2>&1 &', 'timeout_secs': 5})
                 if result['exit_code'] != 0: raise ValueError('echo service launch failed')
                 time.sleep(.1)
                 refused, status = tunnel(sandbox, 'wrong-owned-token')

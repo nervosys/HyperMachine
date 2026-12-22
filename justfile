@@ -1,4 +1,4 @@
-# HyperMachine development task runner
+# IronHypervisor development task runner
 # Install: cargo install just
 # Usage: just <recipe>
 
@@ -8,23 +8,23 @@ default:
 
 # Build all crates in debug mode
 build:
-    cargo build --workspace --exclude hv1-core --exclude hv1-boot
+    cargo build --workspace --exclude ih1-core --exclude ih1-boot
 
 # Build in release mode
 build-release:
-    cargo build --workspace --release --exclude hv1-core --exclude hv1-boot
+    cargo build --workspace --release --exclude ih1-core --exclude ih1-boot
 
 # Run all tests
 test:
-    cargo test --workspace --exclude hv1-core --exclude hv1-boot
+    cargo test --workspace --exclude ih1-core --exclude ih1-boot
 
 # Run tests with output
 test-verbose:
-    cargo test --workspace --exclude hv1-core --exclude hv1-boot -- --nocapture
+    cargo test --workspace --exclude ih1-core --exclude ih1-boot -- --nocapture
 
 # Run clippy lints
 lint:
-    cargo clippy --workspace --all-targets --exclude hv1-core --exclude hv1-boot -- -D warnings
+    cargo clippy --workspace --all-targets --exclude ih1-core --exclude ih1-boot -- -D warnings
 
 # Check formatting
 fmt-check:
@@ -39,8 +39,8 @@ ci: lint fmt-check test
 
 # Run benchmarks
 bench:
-    cargo bench -p hv2-core --bench crypto_bench -- --noplot
-    cargo bench -p hv2-api --bench api_bench -- --noplot
+    cargo bench -p ih2-core --bench crypto_bench -- --noplot
+    cargo bench -p ih2-api --bench api_bench -- --noplot
 
 # Run security audit
 audit:
@@ -49,11 +49,11 @@ audit:
 
 # Generate documentation
 doc:
-    cargo doc --workspace --no-deps --exclude hv1-core --exclude hv1-boot
+    cargo doc --workspace --no-deps --exclude ih1-core --exclude ih1-boot
 
 # Open documentation in browser  
 doc-open:
-    cargo doc --workspace --no-deps --exclude hv1-core --exclude hv1-boot --open
+    cargo doc --workspace --no-deps --exclude ih1-core --exclude ih1-boot --open
 
 # Clean build artifacts
 clean:
@@ -61,65 +61,65 @@ clean:
 
 # Check workspace compiles without building
 check:
-    cargo check --workspace --all-targets --exclude hv1-core --exclude hv1-boot
+    cargo check --workspace --all-targets --exclude ih1-core --exclude ih1-boot
 
 # Run a specific crate's tests
 test-crate crate:
     cargo test -p {{crate}}
 
-# Run the HyperMachine CLI
+# Run the IronHypervisor CLI
 run-cli *args:
-    cargo run -p hm-cli -- {{args}}
+    cargo run -p ih-cli -- {{args}}
 
 # Run the hypervisor CLI
-run-hv2 *args:
-    cargo run -p hv2-cli -- {{args}}
+run-ih2 *args:
+    cargo run -p ih2-cli -- {{args}}
 
 # Build container image
 container-build:
-    docker build -f Containerfile -t hypermachine:dev .
+    docker build -f Containerfile -t ironhypervisor:dev .
 
 # Run coverage (requires cargo-tarpaulin)
 coverage:
-    cargo tarpaulin --workspace --exclude hv1-core --exclude hv1-boot --out html --output-dir target/coverage
+    cargo tarpaulin --workspace --exclude ih1-core --exclude ih1-boot --out html --output-dir target/coverage
 
-# ── HV1 (Type 1 bare-metal hypervisor) — requires nightly ──
+# ── IH1 (Type 1 bare-metal hypervisor) — requires nightly ──
 
-# Check hv1-core compiles for bare-metal target
-hv1-check:
-    cargo +nightly check -p hv1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
+# Check ih1-core compiles for bare-metal target
+ih1-check:
+    cargo +nightly check -p ih1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
 
-# Check hv1-boot compiles for bare-metal target
-hv1-check-boot:
-    cargo +nightly check -p hv1-boot --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
+# Check ih1-boot compiles for bare-metal target
+ih1-check-boot:
+    cargo +nightly check -p ih1-boot --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
 
-# Run hv1-core unit tests (on host)
-hv1-test:
-    cargo +nightly test -p hv1-core
+# Run ih1-core unit tests (on host)
+ih1-test:
+    cargo +nightly test -p ih1-core
 
-# Run hv1-core unit tests with output
-hv1-test-verbose:
-    cargo +nightly test -p hv1-core -- --nocapture
+# Run ih1-core unit tests with output
+ih1-test-verbose:
+    cargo +nightly test -p ih1-core -- --nocapture
 
-# Build hv1-core for bare-metal target
-hv1-build:
-    cargo +nightly build -p hv1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
+# Build ih1-core for bare-metal target
+ih1-build:
+    cargo +nightly build -p ih1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
 
-# Build hv1-boot UEFI disk image
-hv1-build-boot:
-    cargo +nightly build -p hv1-boot --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
+# Build ih1-boot UEFI disk image
+ih1-build-boot:
+    cargo +nightly build -p ih1-boot --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem
 
-# Run clippy on hv1-core (nightly)
-hv1-lint:
-    cargo +nightly clippy -p hv1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem -- -D warnings
+# Run clippy on ih1-core (nightly)
+ih1-lint:
+    cargo +nightly clippy -p ih1-core --target x86_64-unknown-none -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem -- -D warnings
 
-# Full HV1 CI equivalent
-hv1-ci: hv1-check hv1-check-boot hv1-test hv1-lint
+# Full IH1 CI equivalent
+ih1-ci: ih1-check ih1-check-boot ih1-test ih1-lint
 
-# Build HV1 UEFI disk image (debug)
-hv1-image:
-    python tools/mk-hv1-image.py
+# Build IH1 UEFI disk image (debug)
+ih1-image:
+    python tools/mk-ih1-image.py
 
-# Build HV1 UEFI disk image (release)
-hv1-image-release:
-    python tools/mk-hv1-image.py --release
+# Build IH1 UEFI disk image (release)
+ih1-image-release:
+    python tools/mk-ih1-image.py --release

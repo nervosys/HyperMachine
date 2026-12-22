@@ -1,9 +1,9 @@
-# HyperMachine against boxd and exe.dev
+# IronHypervisor against boxd and exe.dev
 
 The goal: every capability [boxd](https://boxd.sh/) and [exe.dev](https://exe.dev/) offer, and more.
 This page tracks it. Their feature lists were reviewed against their public docs on 2026-10-01, with a targeted
 secret, storage and raw-port rechecks on 2026-10-03
-(`docs.boxd.sh/llms-full.txt`, `exe.dev/docs/all`). HyperMachine's statuses come from its code,
+(`docs.boxd.sh/llms-full.txt`, `exe.dev/docs/all`). IronHypervisor's statuses come from its code,
 not its docs. **Real** means wired to a checked binary; it does not imply a published
 release or managed production validation. **Partial** says what is missing.
 
@@ -13,10 +13,10 @@ the same kind, has a page of its own, written from the code on 2026-10-10.
 
 ## The matrix
 
-| Capability | boxd | exe.dev | HyperMachine |
+| Capability | boxd | exe.dev | IronHypervisor |
 |---|---|---|---|
-| Create, list, delete over an API | yes | yes | **Real**: E2B's API (`hv2-sandboxd`, `hv2-control-plane`), so the unmodified E2B SDKs work |
-| A CLI | yes | yes (over ssh) | **Yes**: `hm sandbox vm` manages lifecycle, commands, binary files and checkpoints; verified on a real KVM node and authenticated control plane/proxy |
+| Create, list, delete over an API | yes | yes | **Real**: E2B's API (`ih2-sandboxd`, `ih2-control-plane`), so the unmodified E2B SDKs work |
+| A CLI | yes | yes (over ssh) | **Yes**: `ih sandbox vm` manages lifecycle, commands, binary files and checkpoints; verified on a real KVM node and authenticated control plane/proxy |
 | Fork a running VM, memory included | yes; ~160 ms provider example, "disk and all" | `cp` exists; live-memory copying not established | **Real**: `POST /sandboxes/{id}/fork`, 1-100 copies; a sandbox holding a [block disk forks with a copy of it](benchmarks/2026-10-08/disk-fork-kvm/README.md), up to 8 at a time. With [`--disk-slot`](DISKS.md#the-disk-slot-restoring-a-sandbox-with-a-disk) a one-way fork of a sandbox with a 64 MiB disk took [29 ms at the median](benchmarks/2026-10-08/disk-slot-kvm/README.md); without it, 233 ms. The disk copy is a reflink only where the filesystem has them; on ext4 it copies every allocated block while the source is paused, so a fuller disk takes longer. Own-host measurement; boxd's endpoint was not measured |
 | Named snapshots, and new VMs from them | yes | not documented | **Real**: snapshots become templates |
 | Checkpoint and restore in place | yes, 10 per VM | not documented | **Real**: 10 per sandbox; memory and disk; same ID, token and URL; a failed restore changes nothing |
@@ -38,14 +38,14 @@ the same kind, has a page of its own, written from the code on 2026-10-10.
 | Workload identity (AWS/GCP federation) | no | yes | **Real**: JWT-SVIDs minted at the gateway, JWKS and OIDC discovery |
 | Egress policy per VM | egress allowlist documented; enforcement details not checked | no | **Real**: allow/deny lists, live updates, decision log, reserved ranges refused |
 | VM-to-VM networks by tag | yes | via proxy | **Partial**: [same-node guest TCP/DNS](benchmarks/2026-10-04/private-guest-gateway-kvm/README.md) and [two daemon nodes on one owned host](benchmarks/2026-10-04/private-cross-node-kvm/README.md) pass KVM checks with Internet disabled, exact one-MiB payloads, owner/tag DNS isolation, stale-address recovery and source pause/resume and [long-lived guest TCP closure after target membership removal](benchmarks/2026-10-04/private-guest-stream-revocation/README.md), plus [source membership removal and fresh-binding rejoin recovery](benchmarks/2026-10-04/private-source-stream-revocation/README.md). Owner-scoped membership, atomic Memory/Redis address publication and generation-pinned mTLS transport are implemented. [Actual source guest IPv4 UDP through the maximum 65,507-byte payload](benchmarks/2026-10-04/private-udp-max-source-guest-kvm/README.md) preserves empty/binary/fragmented datagrams through the production gateway/router/connector, with owner binding refusal and stale-address recovery, plus [established UDP source/target membership revocation and rejoin](benchmarks/2026-10-04/private-udp-active-membership-kvm/README.md) and [target pause/resume](benchmarks/2026-10-04/private-udp-target-pause-kvm/README.md) and [route-store lookup failure/recovery](benchmarks/2026-10-04/private-udp-store-outage-kvm/README.md) and [target deletion](benchmarks/2026-10-04/private-udp-target-delete-kvm/README.md) and [source pause/resume/deletion](benchmarks/2026-10-04/private-udp-source-lifecycle-kvm/README.md). Independent hosts, complete lifecycle/pending-publication tests, complete guest stream/half-close/saturation gates, private IPv6 and full UDP lifecycle gates, and crash durability remain unfinished or unverified |
-| Teams, roles, sharing | yes | yes, with SSO | **Partial**: [teams](TEAMS.md) isolate tenants on the control plane: each key and each sandbox belongs to a team, and a key reaches its whole team's sandboxes by role (operator/observer) and no other team's, with events, webhooks, volumes and snapshots partitioned per team and image template builds still closed to team keys ([verified on real KVM with two teams](benchmarks/2026-10-07/teams-kvm/README.md)). Also operator-provisioned browser identities with owner-managed grants; creator-bound sandbox API admission and filtered inventory passed a rebuilt-release KVM gate. Per-team namespaces for those shared resources, durable team membership with an API remain incomplete. [Single sign-on](SSO.md) through any OpenID Connect provider gives verified-email members API sessions with their team and role (browser flow and `hm sandbox vm login`, tested against a fixture provider); [private guest URLs pass the verified email to the guest](SSO.md#private-guest-urls) as `X-HyperMachine-User` |
+| Teams, roles, sharing | yes | yes, with SSO | **Partial**: [teams](TEAMS.md) isolate tenants on the control plane: each key and each sandbox belongs to a team, and a key reaches its whole team's sandboxes by role (operator/observer) and no other team's, with events, webhooks, volumes and snapshots partitioned per team and image template builds still closed to team keys ([verified on real KVM with two teams](benchmarks/2026-10-07/teams-kvm/README.md)). Also operator-provisioned browser identities with owner-managed grants; creator-bound sandbox API admission and filtered inventory passed a rebuilt-release KVM gate. Per-team namespaces for those shared resources, durable team membership with an API remain incomplete. [Single sign-on](SSO.md) through any OpenID Connect provider gives verified-email members API sessions with their team and role (browser flow and `ih sandbox vm login`, tested against a fixture provider); [private guest URLs pass the verified email to the guest](SSO.md#private-guest-urls) as `X-IronHypervisor-User` |
 | Scoped, expiring API keys | yes | yes | **Real on the control plane**: hashed operator-provisioned keys, request-time expiry and capability scopes; one team unless keys name a `team_id`, which isolates tenants (see Teams above); [atomic policy replacement and Unix signal reload](API_KEY_ROTATION.md) are verified through real HTTP and a running process |
 | Persistent volumes shared between VMs | persistent movable disks, one attachment at a time; concurrent sharing not documented | not documented | **Partial**: E2B volumes over 9P, live and shared (Linux hosts), with existing authenticated control-plane management and bearer-token content forwarding; integrated CLI management, streaming upload/download, directory listing/stat and directory creation are verified through owned real routes. Exact 4 GiB client transfers and [path-command HTTPS trust checks](benchmarks/2026-10-03/volume-path-cli-tls/README.md) pass in protocol fixtures; managed-storage guarantees remain incomplete. Exclusive metadata creation and file/directory flushing, with two-daemon binary upload/replacement/restart checks. Opt-in atomic upload preserves previous bytes on ordinary pre-publication failure; default replacement remains in-place. **Movable block disks are real on a node**: ext4 [disks](DISKS.md) one sandbox holds at a time, released when it ends and claimed by the next, with the data intact; this was [verified on real KVM](benchmarks/2026-10-06/block-disk-kvm/README.md), including a killed daemon's claim not outliving it. Disks are node-local, with no control-plane routing; a sandbox with a disk cold-boots and cannot snapshot or checkpoint, but [pauses and resumes with the disk attached](benchmarks/2026-10-08/disk-pause-kvm/README.md) and [forks with a copy of its disk](benchmarks/2026-10-08/disk-fork-kvm/README.md); power-loss equivalence is not established ([volumes guide](VOLUMES.md)) |
 | Build images from Dockerfiles or OCI | compose | Dockerfile | **Real**: E2B template builds, no Docker |
 | Backups to object storage | yes | no | **Partial**: [encrypted offline S3 snapshot-store backup and recovery](OBJECT_STORAGE_BACKUPS.md), verified with an owned S3 HTTP emulator and real KVM paused guests, mounted volumes and named snapshots; [receipt-driven exact-version retention](benchmarks/2026-10-02/backup-retention/README.md) verifies scoped deletion and failure handling; [durable scheduled offline capture](benchmarks/2026-10-02/scheduled-backups/README.md) verifies restart, uncertainty/reconciliation, pins and catalog repair on owned emulators; [integrated locked retention](benchmarks/2026-10-02/locked-retention/README.md) verifies serialization with capture and pins; [scheduled real KVM recovery](benchmarks/2026-10-02/scheduled-kvm/README.md) verifies paused guest memory, volumes and named snapshots; managed-store durability, IAM and coordinated guest maintenance remain unverified or absent |
 | Scheduled jobs and event triggers | `*.run.ts` | no | **Partial**: lifecycle webhooks, [durable delayed host-process jobs and interval publication](JOBS.md), and [explicit VM dispatch verified with KVM/TLS](benchmarks/2026-10-01/scheduled-dispatch.md); an [automatic VM worker is verified with KVM/TLS](benchmarks/2026-10-01/scheduled-worker.md), with operator-recorded completion recovery; [calendar catch-up execution is KVM/TLS-verified](benchmarks/2026-10-01/scheduled-calendar.md), with [bounded batch publication and restart verified on KVM](benchmarks/2026-10-01/calendar-publication-kvm.md) and [matched local publication timings](benchmarks/2026-10-01/calendar-publication.md); live DST scheduling, guest execution throughput and automatic guest reconciliation remain incomplete |
 | Desktop in a browser, browser for agents | yes | web terminal | **Absent** |
-| MCP for agents | skill + MCP | remote MCP with browser login; Shelley agent | **Partial**: 12 lifecycle/exec/checkpoint tools plus 2 opt-in binary file tools over [MCP stdio](src/ai/mcp-server.md), with cancellable client waits checked on real KVM; accepted remote work can continue, and [operator-authenticated MCP JSON HTTP](benchmarks/2026-10-02/mcp-http/README.md) passes local transport/cancellation tests with a loopback listener for an operator TLS proxy; [official-client HTTPS and real KVM lifecycle verification](benchmarks/2026-10-02/mcp-http-kvm/README.md) passes checkpoint restore, pause/resume, fork isolation and cleanup; [opt-in HTTP binary file tools](benchmarks/2026-10-02/mcp-http-files/README.md) pass a 256 KiB roundtrip and size refusal through trusted envd HTTPS; [real-guest HTTP cancellation](benchmarks/2026-10-02/mcp-http-cancellation/README.md) verifies session reuse and continued accepted remote work after correcting an official-client interoperability failure; [observer-role inheritance](benchmarks/2026-10-02/mcp-http-observer/README.md) verifies thirteen refusals under an observer/admin-scope policy; OAuth/browser login, streaming plus the wider `hv2-agent` surface remain incomplete |
+| MCP for agents | skill + MCP | remote MCP with browser login; Shelley agent | **Partial**: 12 lifecycle/exec/checkpoint tools plus 2 opt-in binary file tools over [MCP stdio](src/ai/mcp-server.md), with cancellable client waits checked on real KVM; accepted remote work can continue, and [operator-authenticated MCP JSON HTTP](benchmarks/2026-10-02/mcp-http/README.md) passes local transport/cancellation tests with a loopback listener for an operator TLS proxy; [official-client HTTPS and real KVM lifecycle verification](benchmarks/2026-10-02/mcp-http-kvm/README.md) passes checkpoint restore, pause/resume, fork isolation and cleanup; [opt-in HTTP binary file tools](benchmarks/2026-10-02/mcp-http-files/README.md) pass a 256 KiB roundtrip and size refusal through trusted envd HTTPS; [real-guest HTTP cancellation](benchmarks/2026-10-02/mcp-http-cancellation/README.md) verifies session reuse and continued accepted remote work after correcting an official-client interoperability failure; [observer-role inheritance](benchmarks/2026-10-02/mcp-http-observer/README.md) verifies thirteen refusals under an observer/admin-scope policy; OAuth/browser login, streaming plus the wider `ih2-agent` surface remain incomplete |
 | Email in and out | no | yes | **Absent** |
 | Multi-node, self-hosted | contact sales | enterprise | **Real**: control plane, Redis store, cross-node resume, mTLS, Helm chart |
 | GPU | no | no | **Partial**: VFIO code, not wired to sandboxes |
@@ -95,10 +95,10 @@ describes remote MCP and VM copying, but does not establish live-memory copying.
 A 2026-10-08 recheck of boxd's site and docs found its published figures to be:
 a machine "in <10ms", a fork of memory and disk "in about 160 ms", and "resume is
 sub-millisecond" from a pause that keeps memory. None states how it was measured.
-HyperMachine's own figures for the same operations, on its own nested-KVM host,
+IronHypervisor's own figures for the same operations, on its own nested-KVM host,
 are a create of [0.65 ms at the median from the warm pool](benchmarks/2026-10-08/warm-pool-kvm/README.md)
 (18.9 ms without it), a 127 ms median fork, and a [standby wake of 57 µs median on the node](benchmarks/2026-10-08/standby-kvm/README.md).
-On its own host HyperMachine's numbers are now inside all three of boxd's
+On its own host IronHypervisor's numbers are now inside all three of boxd's
 claims. That is not a measured win: boxd's service has not been measured, its
 guest is a full Ubuntu machine with a disk where these are a small initramfs
 guest, and the fork figure predates this week's changes. These are documentation findings, not independent runtime tests. “Not documented”
@@ -108,12 +108,12 @@ and “not checked” do not establish that a competitor lacks a capability.
 
 | Workload | Verified result | Remaining comparison limit |
 | --- | --- | --- |
-| Prepared VM creation, 100 concurrent | HyperMachine P50 853 ms / P99 1449 ms versus Firecracker P50 1018 ms / P99 1646 ms in the recorded owned fixture | HyperMachine PSS is higher; managed boxd/exe.dev endpoints are unmeasured |
-| [Recorded optimized cold VM creation, 1 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | HM/Firecracker P50 402.77/341.64 ms; P99 418.03/358.75 ms; held PSS 150.72/85.92 MiB | 4/4 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
-| [Recorded optimized cold VM creation, 8 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | HM/Firecracker P50 504.84/410.66 ms; P99 554.34/520.40 ms; held PSS 897.75/670.91 MiB | 32/32 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
-| [Recorded optimized cold VM creation, 50 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | HM/Firecracker P50 3114.63/2743.81 ms; P99 3318.44/4284.52 ms; held PSS 4305.52/4180.28 MiB | 100/100 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
-| [Recorded optimized cold VM creation, 100 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | HM/Firecracker P50 6871.04/5673.70 ms; P99 7238.33/5943.06 ms; held PSS 8586.02/8360.31 MiB | 200/200 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
-| [MMIO guests boot with `pci=off`](benchmarks/2026-10-05/mmio-pci-off/README.md), cold creation | Per boot: 26,319 → 23,958 VM exits (Firecracker ~23,450), the ~2,080 PCI config-space exits gone. One guest: HM p50 457 → 432 ms; gap to Firecracker 42 → 19 ms across four interleaved blocks (80/80 passed) | C8 gap 105 → 78 ms (noisy); C50 inconclusive on the shared host; HyperMachine still slower than Firecracker |
+| Prepared VM creation, 100 concurrent | IronHypervisor P50 853 ms / P99 1449 ms versus Firecracker P50 1018 ms / P99 1646 ms in the recorded owned fixture | IronHypervisor PSS is higher; managed boxd/exe.dev endpoints are unmeasured |
+| [Recorded optimized cold VM creation, 1 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | IH/Firecracker P50 402.77/341.64 ms; P99 418.03/358.75 ms; held PSS 150.72/85.92 MiB | 4/4 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
+| [Recorded optimized cold VM creation, 8 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | IH/Firecracker P50 504.84/410.66 ms; P99 554.34/520.40 ms; held PSS 897.75/670.91 MiB | 32/32 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
+| [Recorded optimized cold VM creation, 50 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | IH/Firecracker P50 3114.63/2743.81 ms; P99 3318.44/4284.52 ms; held PSS 4305.52/4180.28 MiB | 100/100 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
+| [Recorded optimized cold VM creation, 100 concurrent](benchmarks/2026-10-03/current-release-cold-sweep/README.md) | IH/Firecracker P50 6871.04/5673.70 ms; P99 7238.33/5943.06 ms; held PSS 8586.02/8360.31 MiB | 200/200 per engine passed; same eight-CPU affinity and guest; owned WSL, short cohort, managed endpoints unmeasured |
+| [MMIO guests boot with `pci=off`](benchmarks/2026-10-05/mmio-pci-off/README.md), cold creation | Per boot: 26,319 → 23,958 VM exits (Firecracker ~23,450), the ~2,080 PCI config-space exits gone. One guest: IH p50 457 → 432 ms; gap to Firecracker 42 → 19 ms across four interleaved blocks (80/80 passed) | C8 gap 105 → 78 ms (noisy); C50 inconclusive on the shared host; IronHypervisor still slower than Firecracker |
 | [A sandbox with a disk, with and without `--disk-slot`](benchmarks/2026-10-08/disk-slot-kvm/README.md) | Medians without/with: create 262/61 ms, pause 179/5.6 ms, resume 53/17.6 ms, one-way fork with its disk 233/29 ms; 20 rounds each in alternating blocks | Release build, nested KVM, 64 MiB disk with about 1 MiB written, ext4 (no reflinks), host load about 3. boxd publishes about 160 ms for a fork with disk, with no method; its endpoint is unmeasured |
 | [Create from the warm pool](benchmarks/2026-10-08/warm-pool-kvm/README.md), one at a time | `POST /sandboxes` with/without the pool: median 0.65/18.89 ms, 90th percentile 0.83/29.88 ms, maximum 11.61/44.08 ms; 100 creates each in alternating blocks | Best case for the pool (full, one create at a time). Release build, nested KVM, base template, no network. boxd publishes "<10ms" with no method; its endpoint is unmeasured |
 | [Standby wake](benchmarks/2026-10-08/standby-kvm/README.md), one sandbox | Node's part of a wake: median 57 µs, maximum 133 µs over 40 rounds. A command to a sandbox in standby: median 3.30 ms, against 3.33 ms to an awake one | Release build, nested KVM, host not quiet, 40 rounds. boxd publishes "sub-millisecond" for the same state with no method; its endpoint is unmeasured |
@@ -141,7 +141,7 @@ The VM measurements and their provenance are recorded below. [HTTPS performance 
 | Identity and collaboration | Scoped operator keys, exact-ID browser grants, owner API/CLI, real KVM/TLS admission, shipped-control-plane restart, local AOF-always Redis hard-restart and live outage/no-wake recovery | Team image builds (sandbox access, events, webhooks, volumes and snapshots are [team-isolated](TEAMS.md)), SSO-provider coverage beyond the standard OIDC flow ([browser, CLI and guest-URL SSO](SSO.md) are in), durable team membership, power-loss guarantees and managed/fleet-scale durability |
 | Agent interfaces | Verified MCP transports and VM operations | Browser OAuth, streaming, desktop/browser environments and email |
 | Hosted operations | Owned ACME issuance/renewal and discovery; local backup/recovery and scheduling; opt-in automatic local registration reconciliation under refusal and store timeouts | Public CA/DNS operation, automatic certificate retirement, managed storage/IAM, fleet rollout and durable daemon-crash registration/claim recovery |
-| Performance comparison | Reproducible owned HyperMachine/Firecracker fixtures and matched secret-processing binaries; a cold boot now takes about 2,300 VM exits against Firecracker's 23,700 on the same kernel and initrd | Equal-host managed-product measurements, fleet throughput/P99, and quiet-host latency for the exit reductions (#139, #143, #144) |
+| Performance comparison | Reproducible owned IronHypervisor/Firecracker fixtures and matched secret-processing binaries; a cold boot now takes about 2,300 VM exits against Firecracker's 23,700 on the same kernel and initrd | Equal-host managed-product measurements, fleet throughput/P99, and quiet-host latency for the exit reductions (#139, #143, #144) |
 
 The absence of competitor endpoints prevents managed-product measurements but does not prevent implementation work. Existing fixtures prove only their stated local scope. Automatic certificate retirement and publication remain separate authorization-dependent steps; their pending state does not establish a feature or performance win.
 
@@ -149,15 +149,15 @@ The absence of competitor endpoints prevents managed-product measurements but do
 
 The entries below record successive implementation and verification steps. Statements such as “not yet wired” or “not rebuilt” describe the state at that step and may be superseded by later evidence. Use the matrix and current guides above for the latest status; frozen archives preserve earlier source, reports and limitations.
 
-## HyperMachine capabilities to compare
+## IronHypervisor capabilities to compare
 
 An October 3 targeted recheck of the [Boxd primary documentation](https://docs.boxd.sh/llms-full.txt)
 corrects two earlier comparisons. Its egress guide documents host-bound secret
-placeholders substituted in several request locations. HyperMachine's verified
+placeholders substituted in several request locations. IronHypervisor's verified
 header injection alone does not establish that broader parity. Its disk guide
 documents persistent storage movable between VMs with a single attachment and
 same-host placement constraints. Concurrent sharing is a separate capability;
-HyperMachine's 9P volumes do not establish matching block-device workflows.
+IronHypervisor's 9P volumes do not establish matching block-device workflows.
 These are provider documentation claims, not independent service measurements.
 The [exe.dev primary documentation](https://exe.dev/docs/all) was also retrieved;
 absence of a volume entry establishes no runtime absence.
@@ -317,7 +317,7 @@ invalid bindings fail with redacted errors. Reload parses and validates before
 commit; failed reload preserves active bindings and an empty document revokes
 them. All 184 networking tests pass. Private file handling and sandbox ownership
 remain caller responsibilities. Inspection located daemon egress integration in
-`hv2-sandboxd::start_network`; its network request is also stored for pause/resume
+`ih2-sandboxd::start_network`; its network request is also stored for pause/resume
 and forks, so lifecycle persistence and isolated per-sandbox rotation must be
 resolved before daemon wiring. No secret file is loaded by the daemon yet.
 
@@ -347,7 +347,7 @@ SIGHUP validates/reloads the file and updates active gateway handles. Failed
 reload retains active policy; removed scopes revoke retained stores. Policies
 remain operator files rather than guest request fields or snapshot metadata.
 Other nodes require their own configured policy file. The isolated daemon passes
-`cargo check --offline -p hv2-sandboxd` after correcting an initial synchronous
+`cargo check --offline -p ih2-sandboxd` after correcting an initial synchronous
 lock/await mismatch. Binary startup, signal reload, lifecycle behavior and real
 KVM traffic are not yet verified; the accepted benchmark daemon is unchanged.
 
@@ -374,14 +374,14 @@ cache. Prepared restore and cold creation measure different operations.
 |---|---:|---:|---:|---:|---|
 | boxd managed service | unmeasured | — | — | — | No endpoint available |
 | exe.dev managed service | unmeasured | — | — | — | No endpoint available |
-| HyperMachine, prepared C100 | 400/400 | 853 | 1449 | 333.95 | [Matched prepared comparison](benchmarks/2026-10-02/resource-c100/README.md) |
+| IronHypervisor, prepared C100 | 400/400 | 853 | 1449 | 333.95 | [Matched prepared comparison](benchmarks/2026-10-02/resource-c100/README.md) |
 | Firecracker, same prepared comparison | 400/400 | 1018 | 1646 | 272.31 | [Same run](benchmarks/2026-10-02/resource-c100/README.md) |
-| HyperMachine baseline, cold C8 | 32/32 | 500.06 | 600.93 | 879.55 | [Cold allocator comparison](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
+| IronHypervisor baseline, cold C8 | 32/32 | 500.06 | 600.93 | 879.55 | [Cold allocator comparison](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
 | Firecracker beside baseline, cold C8 | 32/32 | 425.40 | 472.37 | 670.78 | [Same run](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
-| HyperMachine baseline, cold C100 | 400/400 | 3752.10 | 8138.99 | 8597.77 | [Cold allocator comparison](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
+| IronHypervisor baseline, cold C100 | 400/400 | 3752.10 | 8138.99 | 8597.77 | [Cold allocator comparison](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
 | Firecracker beside baseline, cold C100 | 400/400 | 7951.29 | 10440.96 | 8361.44 | [Same run](benchmarks/2026-10-03/mmap-threshold-cold/README.md) |
 
-HyperMachine's prepared C100 aggregate latency is lower, while held memory is
+IronHypervisor's prepared C100 aggregate latency is lower, while held memory is
 higher in every pair. Cold C8 remains slower and uses more held memory than the
 local control. The static allocator candidate reduced memory but increased cold
 C100 mean from 3877.37 to 4253.31 ms and P99 from 8138.99 to 9640.11 ms; it remains
@@ -399,7 +399,7 @@ unchanged. This closes an optimization-mode validation gap and establishes no
 runtime improvement or root cause for the retained readiness failures.
 
 Raw readiness validation now independently matches both stage-map key sets to
-the successful HyperMachine request IDs and refuses duplicate IDs. Successful
+the successful IronHypervisor request IDs and refuses duplicate IDs. Successful
 requests require successful agent stages; stage durations must be numeric,
 finite and nonnegative. The same replay still matches the archived analysis
 exactly. Twenty-one damaged contracts are rejected under optimized Python on
@@ -426,7 +426,7 @@ retain earlier failures and the slower default-disabled C8 control. This is an
 opt-in tradeoff, with no managed competitor performance claim.
 
 A subsequent [matched native comparison](benchmarks/2026-10-02/cold-budget-tuning/README.md)
-passed 400/400 attempts per engine at C100. HyperMachine with eight slots had
+passed 400/400 attempts per engine at C100. IronHypervisor with eight slots had
 lower P50 readiness (3530 versus Firecracker's 5678 ms) and lower paired means
 in four of four pairs, but worse P99 (12857 versus 9168 ms) and higher held PSS
 (8617.59 versus 8360.78 MiB). A four-slot experiment also worsened the tail.
@@ -436,7 +436,7 @@ or across-the-board win.
 [Two direct eight/sixteen-slot repeats](benchmarks/2026-10-02/cold-budget-comparison/README.md)
 passed all 1600 attempts. Sixteen improved paired P99 in six of eight pairs but
 paired means in only four. A matched sixteen-slot native comparison passed 400/400
-attempts per engine: HyperMachine had lower P50 (3807 versus 5579 ms) and worse
+attempts per engine: IronHypervisor had lower P50 (3807 versus 5579 ms) and worse
 P99 (11741 versus 11042 ms) and held PSS (8658.38 versus 8361.85 MiB). These
 tradeoffs leave tail latency and held memory as performance gaps.
 
@@ -451,10 +451,10 @@ The latest matched sixteen-slot C100 comparison is summarized below. Both engine
 used the same native host and guest inputs; these are local engine measurements,
 not managed-platform measurements. [Full evidence](benchmarks/2026-10-02/cold-budget-comparison/README.md).
 
-| Metric | HyperMachine, sixteen cold-start slots | Firecracker 1.17.0 | Better result |
+| Metric | IronHypervisor, sixteen cold-start slots | Firecracker 1.17.0 | Better result |
 |---|---|---|---|
 | Successful attempts | 400/400 | 400/400 | Equal in this cohort |
-| Readiness P50 | 3806.696 ms | 5578.907 ms | HyperMachine |
+| Readiness P50 | 3806.696 ms | 5578.907 ms | IronHypervisor |
 | Readiness P99 | 11741.469 ms | 11041.528 ms | Firecracker |
 | Held proportional memory | 8658.382 MiB | 8361.850 MiB | Firecracker |
 
@@ -462,19 +462,19 @@ A separate [matched prepared-snapshot comparison](benchmarks/2026-10-02/prepared
 passes all 680 main restores plus four smoke restores. At concurrency eight,
 two 20-pair cohorts compare restored file and live-process state with identical
 guest commands. The table below separates prepared startup from the cold
-comparison above. HyperMachine uses a persistent daemon and Firecracker starts
+comparison above. IronHypervisor uses a persistent daemon and Firecracker starts
 a fresh VMM. These are cache-warm sources on a shared WSL/KVM host.
 
 | Concurrency / cohort | Engine | Passed / planned | P50 ms | P95 ms | P99 ms | Held PSS MiB | Incremental PSS MiB |
 |---|---|---|---|---|---|---|---|
-| 1 / c1 | hypermachine | 20/20 | 144.550 | 776.709 | 996.605 | 72.299 | 31.340 |
+| 1 / c1 | ironhypervisor | 20/20 | 144.550 | 776.709 | 996.605 | 72.299 | 31.340 |
 | 1 / c1 | firecracker | 20/20 | 251.022 | 814.257 | 965.727 | 22.324 | 22.324 |
-| 8 / c8 | hypermachine | 160/160 | 224.202 | 630.366 | 676.490 | 91.011 | 46.083 |
+| 8 / c8 | ironhypervisor | 160/160 | 224.202 | 630.366 | 676.490 | 91.011 | 46.083 |
 | 8 / c8 | firecracker | 160/160 | 275.289 | 930.576 | 1151.289 | 39.786 | 39.786 |
-| 8 / c8-repeat | hypermachine | 160/160 | 242.313 | 529.611 | 609.110 | 92.385 | 46.428 |
+| 8 / c8-repeat | ironhypervisor | 160/160 | 242.313 | 529.611 | 609.110 | 92.385 | 46.428 |
 | 8 / c8-repeat | firecracker | 160/160 | 252.420 | 429.677 | 455.355 | 41.003 | 41.003 |
 
-HyperMachine has higher process PSS in every profile and worse single-restore
+IronHypervisor has higher process PSS in every profile and worse single-restore
 P99; concurrency-eight aggregate P95/P99 rankings reverse on repeat.
 PSS omits kernel memory and unmapped page cache; it does not establish
 fleet density. All main and smoke cleanup checks pass; three retained setup
@@ -482,7 +482,7 @@ failures prevented 12 planned restores, rather than failing scored restores.
 No runtime change or across-the-board performance claim follows from this data.
 
 A [prepared-memory mapping diagnostic](benchmarks/2026-10-02/prepared-memory/README.md)
-passes 96 additional restores across two fresh-node cohorts. HyperMachine
+passes 96 additional restores across two fresh-node cohorts. IronHypervisor
 has about 44 MiB outside guest-sized mappings versus Firecracker's 6 MiB;
 much is already present in the empty daemon. This accounts for roughly three
 quarters of the observed total PSS gap and directs investigation toward host
@@ -531,9 +531,9 @@ performance win. The coordinator now checks guest resources after all timed
 attempts complete, avoiding validation GETs during peer latency measurements.
 
 The [corrected C100 prepared comparison](benchmarks/2026-10-02/resource-c100/README.md)
-passes 400/400 restores per engine. HyperMachine has lower aggregate P50/P99
+passes 400/400 restores per engine. IronHypervisor has lower aggregate P50/P99
 (853/1449 ms versus 1018/1646 ms), but higher median held PSS
-(333.95 versus 272.31 MiB). Paired means favor HyperMachine in three of four
+(333.95 versus 272.31 MiB). Paired means favor IronHypervisor in three of four
 pairs and paired P99 in two of four; held memory is higher in every pair.
 This establishes a local memory gap, not a managed competitor win or a causal
 performance improvement from the coordinator correction.
@@ -548,7 +548,7 @@ default adoption; the isolated buffer candidate remains deferred.
 
 A [C100 raw mapping diagnosis](benchmarks/2026-10-02/prepared-memory-c100/README.md)
 passes all 400 diagnostic restores with verified cleanup. Paired mapping PSS
-is 56.34/58.56 MiB higher for HyperMachine. Guest-sized file mappings contribute
+is 56.34/58.56 MiB higher for IronHypervisor. Guest-sized file mappings contribute
 23.30/22.84 MiB; heap and anonymous categories contribute further differences,
 partly offset by Firecracker process stacks. About 13 MiB of the aggregate
 guest-sized difference is private dirty, whose host/guest write cause is not
@@ -564,7 +564,7 @@ maintenance; no restore write is removed without that evidence.
 
 [Address-bound single-guest probes](benchmarks/2026-10-02/restore-memory-boundaries/README.md)
 pass eight activated restores and fifteen evidence-rejection checks. All four
-measured HyperMachine children show 1,528 KiB private dirty before first vCPU
+measured IronHypervisor children show 1,528 KiB private dirty before first vCPU
 execution. Later private-dirty classification varies markedly. Private dirty
 also includes uniquely mapped dirty file-cache pages, so the earlier C100
 private-dirty difference must not be interpreted as anonymous COW allocation
@@ -572,7 +572,7 @@ or attributed solely to host/guest writes. Anonymous and private-clean counters
 are needed next; no runtime change is adopted.
 
 [Reanalysis of the original C100 raw smaps](benchmarks/2026-10-02/prepared-memory-c100-anonymous/README.md)
-finds median guest-sized anonymous residency of 216.170 MiB for HyperMachine
+finds median guest-sized anonymous residency of 216.170 MiB for IronHypervisor
 and 203.510 MiB for Firecracker, a 12.660 MiB gap. In that C100 cohort the
 private-dirty gap is mostly consistent with anonymous residency, rather than
 solely dirty file-cache classification. This still does not identify the writing
@@ -651,18 +651,18 @@ The startup candidate is now [rejected after larger prepared bursts](benchmarks/
 All 2400 restores and controls at C50/C100 pass, but candidate paired means
 and P99 are worse in all four pairs. At C100, P99 is 8656.581 ms versus
 1410.779 ms, despite lower held PSS. These larger-burst regressions outweigh
-the earlier C8 observations for adoption. Both HyperMachine variants perform
+the earlier C8 observations for adoption. Both IronHypervisor variants perform
 the same clock/RNG maintenance; direct Firecracker controls omit that
 operation, so their startup contract is different and a fully matched service
 comparison remains required. Raw earlier evidence remains preserved.
 
 A [matched guest clock/RNG comparison](benchmarks/2026-10-02/prepared-contract/README.md)
 now sends the Firecracker control a `Restored` notice with current host time
-and 64 fresh entropy bytes before the state command, matching HyperMachine's
+and 64 fresh entropy bytes before the state command, matching IronHypervisor's
 built-in creation maintenance. All 1124 restores pass at smoke/C8/C100 with
 cleanup verified. C8 median readiness is nearly equal (122.771/121.982 ms);
-HyperMachine P99 is lower (551.961/952.504 ms) but total PSS is higher. At
-C100 HyperMachine P50/P99 are 1687.128/5739.314 ms versus
+IronHypervisor P99 is lower (551.961/952.504 ms) but total PSS is higher. At
+C100 IronHypervisor P50/P99 are 1687.128/5739.314 ms versus
 1133.562/1423.038 ms, and total PSS is 336.362 versus 285.053 MiB.
 The maintenance contract is now matched, while HTTP-daemon/fresh-VMM paths,
 kernel arguments and hypervisor implementations still differ. Earlier direct
@@ -672,15 +672,15 @@ performance claim follows.
 [Client phase accounting at C100](benchmarks/2026-10-02/prepared-phases/README.md)
 adds monotonic response-boundary timestamps without extra guest RPCs. Two
 cohorts pass all 1600 restores but do not reproduce the earlier multi-second
-tail. Among HyperMachine attempts of at least one second, creation/readiness
+tail. Among IronHypervisor attempts of at least one second, creation/readiness
 accounts for 60.25%/64.12% of summed time and execution for 39.75%/35.88%.
 Both phases are material; client timestamps do not identify server CPU,
 queueing or guest-scheduling causes, or establish an optimization benefit.
 
 [Owned server readiness traces](benchmarks/2026-10-02/prepared-stages/README.md)
-correlate all 800 successful HyperMachine children across two logging-enabled
+correlate all 800 successful IronHypervisor children across two logging-enabled
 C100 cohorts; all 1600 C100 restores and four smoke restores pass with cleanup.
-Multi-second tails are observed again (HyperMachine P99 5764.574/5811.669 ms).
+Multi-second tails are observed again (IronHypervisor P99 5764.574/5811.669 ms).
 Blocking queue wait contributes 1.63%/1.10% of total time, connection
 21.59%/20.84%, clock/RNG acknowledgement 11.87%/10.80%, other creation
 38.75%/35.68%, and execution 26.15%/31.58%. Existing stage logs narrow the
@@ -690,7 +690,7 @@ the accepted runtime remains unchanged.
 
 [Creation-stage diagnostics](benchmarks/2026-10-02/prepared-creation/README.md)
 use existing accepted-daemon build/launch/agent/setup logs. All 1604 restores
-pass with cleanup, and 802 successful HyperMachine attempts correlate to
+pass with cleanup, and 802 successful IronHypervisor attempts correlate to
 creation and readiness records. Build plus launch accounts for 3.39%/3.41%
 of summed readiness time across two C100 cohorts; agent answering accounts
 for 40.76%/38.98%, outside logged creation for 23.18%/32.17%, and execution
@@ -748,20 +748,20 @@ Firecracker is an engine baseline; the others are sandbox platforms.
 
 **No across-the-board win is established.** Published figures use different
 hardware, guest images, concurrency, and readiness criteria. In particular,
-HyperMachine's 3.19 ms minimal-unikernel boot is not a Linux/Python sandbox
+IronHypervisor's 3.19 ms minimal-unikernel boot is not a Linux/Python sandbox
 creation benchmark. Its measured SDK creates are 59 ms for base and 91 ms
 for Python. Nested KVM measurements are not substitutes for bare-metal ones.
 
 | Product | Published or repository measurement | Feature comparison target | Comparable win verified? |
 |---|---|---|---|
-| HyperMachine | Historical nested-KVM SDK create: base 59 ms, Python 91 ms; template restore to answering agent median 12.9 ms | VM lifecycle, checkpoints, forks, egress policy, workload identity, shared volumes | Baseline only; fresh measurements below must specify hardware and workload |
+| IronHypervisor | Historical nested-KVM SDK create: base 59 ms, Python 91 ms; template restore to answering agent median 12.9 ms | VM lifecycle, checkpoints, forks, egress policy, workload identity, shared volumes | Baseline only; fresh measurements below must specify hardware and workload |
 | CubeSandbox | Advertises startup below 60 ms; 50 concurrent starts average 67 ms, P95 90 ms, P99 137 ms on its benchmark host | E2B compatibility, ARM64, BPF networking, secret injection, Kubernetes/Terraform, object-storage resume | No matched run |
 | Agent Substrate | Advertises resume below 500 ms and more than 500 activations/second | Kubernetes, gVisor/microVM backends, stateful oversubscription | No matched run |
 | Blaxel | Advertises approximately 25 ms stateful resume | Managed lifecycle and automatic suspension | No matched run |
 | Daytona | Advertises sandbox startup below 90 ms; default sandbox is a container | Linux/Windows VMs and GPU workloads | No matched run; container startup differs from VM readiness |
 | Modal | Reports below 500 ms median API-to-user-code latency in its million-concurrent-sandbox benchmark | Managed fleet scale and GPU workloads | No matched run or equivalent fleet |
 | E2B | No precise current latency verified in this review | SDK compatibility and managed execution | No matched run |
-| Firecracker | Specification targets at most 125 ms from InstanceStart to init and at most 5 MiB VMM overhead for its specified minimal guest | Engine isolation and efficiency | Matched native cold bursts at concurrency 1/8/50/100 passed 1800/1800 attempts per engine; Firecracker was faster in every profile. At concurrency 100, HyperMachine P99 was 10.71 s versus Firecracker 7.18 s. Earlier failures remain recorded; bounded passes do not establish universal reliability. [Current-daemon refresh](benchmarks/2026-10-02/current-native-engines/README.md): HyperMachine 218/318 attempts passed versus Firecracker 318/318, with a failed HyperMachine 100-guest batch; Firecracker has lower successful P50 in all profiles. Specification metrics differ from application readiness and PSS |
+| Firecracker | Specification targets at most 125 ms from InstanceStart to init and at most 5 MiB VMM overhead for its specified minimal guest | Engine isolation and efficiency | Matched native cold bursts at concurrency 1/8/50/100 passed 1800/1800 attempts per engine; Firecracker was faster in every profile. At concurrency 100, IronHypervisor P99 was 10.71 s versus Firecracker 7.18 s. Earlier failures remain recorded; bounded passes do not establish universal reliability. [Current-daemon refresh](benchmarks/2026-10-02/current-native-engines/README.md): IronHypervisor 218/318 attempts passed versus Firecracker 318/318, with a failed IronHypervisor 100-guest batch; Firecracker has lower successful P50 in all profiles. Specification metrics differ from application readiness and PSS |
 
 These figures describe the linked providers' own claims or repository runs,
 not an independently reproduced ranking. A lower headline number does not
@@ -769,10 +769,10 @@ pass the acceptance criteria below.
 
 | Workstream | Acceptance criterion | Current gap |
 |---|---|---|
-| Creation and execution latency | Same guest workload and readiness command; raw samples, failure rate, P50/P95/P99 at concurrency 1, 8, 50 and 100; lower latency than each tested competitor with repeatable results | Native Firecracker sweep verified at all four concurrencies; HyperMachine still trails. Managed competitor runs and bare-metal HyperMachine runs are missing |
+| Creation and execution latency | Same guest workload and readiness command; raw samples, failure rate, P50/P95/P99 at concurrency 1, 8, 50 and 100; lower latency than each tested competitor with repeatable results | Native Firecracker sweep verified at all four concurrencies; IronHypervisor still trails. Managed competitor runs and bare-metal IronHypervisor runs are missing |
 | Stateful resume, pause and fork | Verify live process memory and filesystem state, then measure API-to-first-successful-command latency under the same concurrency | Paired synchronized SDK sweep at concurrency 1/8/50/100: event-preserving KVM runtime passed 1008/1008, parent 1007/1008. Separate synchronized pause/resume bursts passed 503/504 with one resume timeout retained. Pending-event restoration is verified by a direct guest-handler control. A reliability SLA and matched competitor runs remain missing |
-| Memory and density | Incremental PSS after the same command and idle period; same guest resources; document shared-template memory; preserve state through oversubscription | Fixed five-second idle PSS and per-batch empty-node baselines verified at concurrency 1/8/50/100, 477/477 attempts per engine; HyperMachine held PSS was higher in all 12 paired batches. Retained-memory allocation source, shared-template attribution and stateful density remain unverified. Vendor VMM overhead and PSS are different quantities |
-| Throughput and tails | Sustained arrivals on identical host resources; include failures, queueing, and recovery rather than counting accepted requests | Matched short fixed-rate schedules at 5/25 arrivals per second passed 560/560, including client queue delay and full cleanup/drain. HyperMachine trails Firecracker in both profiles. Longer arrivals, overload failures, load-change recovery and equivalent fleet scale remain unverified |
+| Memory and density | Incremental PSS after the same command and idle period; same guest resources; document shared-template memory; preserve state through oversubscription | Fixed five-second idle PSS and per-batch empty-node baselines verified at concurrency 1/8/50/100, 477/477 attempts per engine; IronHypervisor held PSS was higher in all 12 paired batches. Retained-memory allocation source, shared-template attribution and stateful density remain unverified. Vendor VMM overhead and PSS are different quantities |
+| Throughput and tails | Sustained arrivals on identical host resources; include failures, queueing, and recovery rather than counting accepted requests | Matched short fixed-rate schedules at 5/25 arrivals per second passed 560/560, including client queue delay and full cleanup/drain. IronHypervisor trails Firecracker in both profiles. Longer arrivals, overload failures, load-change recovery and equivalent fleet scale remain unverified |
 | CLI and SDK usability | Shipped client for lifecycle, execution, files and checkpoints, tested against a real node and control plane | VM CLI verified on a real KVM node and authenticated control plane, including binary files through the control-plane proxy |
 | Isolation and governance | Enforced tenant boundaries, scoped expiring keys, roles, auditable access, and escape tests | Scoped expiring keys, [single-team observer/operator roles](API_KEY_ROTATION.md#single-team-observer-and-operator-roles), and [durable protected-API admission/completion records](ACCESS_AUDIT.md) are verified, including restart, storage failure and KVM/TLS lifecycle requests. Tenant boundaries, team membership/sharing, retention automation and guest/proxy activity auditing remain incomplete; [opt-in keyed sandbox target references](ACCESS_AUDIT.md) are verified on protected control-plane routes, while creation-result, template/volume and proxy attribution remain incomplete |
 | Networking and access | Custom domains, certificate automation, authenticated private URLs, SSH, raw TCP/UDP and isolated VM groups | Custom-domain HTTP/HTTPS routing, authenticated raw TCP and egress are implemented. [The API socket fix](benchmarks/2026-10-01/tcp-api-buffering.md) reduced observed 1 MiB native TCP median latency from 48.5–50.8 ms to 7.0–7.9 ms in bracketed runs (1600/1600 transfers verified). That sequential comparison did not establish a median win over Firecracker; large tails and TLS performance remain unresolved. [Eight-stream controls](benchmarks/2026-10-01/tcp-concurrent.md) corrected the shared guest-agent backlog and verified 1920/1920 transfers on both native paths; observed median/tail rankings vary by profile. A [Unix relay prototype](benchmarks/2026-10-01/tcp-unix-relay.md) passed 5440 transfers but did not establish a repeatable gain and was reverted. [Private browser URLs and exact sandbox-ID sharing](benchmarks/2026-10-02/private-web-scopes/README.md) pass 25 KVM/TLS checks; SSO, self-service sharing and isolated groups remain absent. [Owned certificate discovery/issuance](benchmarks/2026-10-03/discovery-tls-kvm/README.md), [scheduled renewal](benchmarks/2026-10-03/tls-renewal-worker/README.md), and [sixteen native TCP/UDP ports](benchmarks/2026-10-03/native-sixteen-tcp-udp-capacity/README.md) are now verified; public CA/Internet operation remains unverified; [control-plane named creation](benchmarks/2026-10-02/reserved-create/README.md) is KVM/TLS verified, [fork name inheritance is fixed and KVM-verified](benchmarks/2026-10-02/fork-name/README.md), [node-side atomic completion](benchmarks/2026-10-02/node-completion/README.md) is verified, as is [committed-name recovery after response loss and timeout](benchmarks/2026-10-02/node-response-loss/README.md), while fleet name migration and in-flight recovery remain incomplete; [reserved aliases for existing VMs](benchmarks/2026-10-02/reserved-alias/README.md) pass real KVM/TLS verification |
@@ -785,7 +785,7 @@ do not infer it from a vendor headline or a component microbenchmark.
 
 The [fixed-idle memory comparison](benchmarks/2026-10-01/idle-memory.md) records
 held totals, same-batch increments, individual idle ages and post-cleanup
-baselines. At concurrency 100, median held PSS was 8503.60 MiB for HyperMachine
+baselines. At concurrency 100, median held PSS was 8503.60 MiB for IronHypervisor
 versus 8360.42 MiB for Firecracker; median same-batch increments were 8320.55
 versus 8360.42 MiB. The difference reflects a daemon baseline that grew after
 earlier batches. Three alternating pairs and shared nested hardware do not
@@ -801,7 +801,7 @@ This suggested an allocator candidate; the controlled evaluation below did not
 support adoption. Production defaults remain unchanged.
 
 That candidate was then [counterbalanced at concurrency 100](benchmarks/2026-10-01/allocator-experiment.md)
-across four blocks and 3200 attempts. HyperMachine's arena-limited process PSS
+across four blocks and 3200 attempts. IronHypervisor's arena-limited process PSS
 was higher in all three complete paired blocks, and its mean readiness was
 lower in only one. Both engines had readiness failures (3029/3200 attempts
 passed overall), with clean teardown and unchanged artifacts. The arena limit
@@ -869,7 +869,7 @@ that specific delayed-start wakeup window without explaining the SDK failure.
 
 Native-engine runs now explicitly cap both guests' readiness phase at 15 seconds.
 Firecracker's cap begins after `InstanceStart` and is also bounded by its total
-startup deadline (30 seconds by default). Older cohorts used HyperMachine's
+startup deadline (30 seconds by default). Older cohorts used IronHypervisor's
 15-second guest limit but Firecracker's remaining total startup budget; retain
 that limitation when interpreting their failure rates. The next reports record
 these budgets and the driver's actual CPU affinity. The generic host limitation
@@ -884,32 +884,32 @@ The [fixed-rate native comparison](benchmarks/2026-10-01/fixed-arrivals.md)
 adds planned arrival times, submission lag, client worker queues and complete
 lifecycle cleanup/drain to the engine harness. Two alternating pairs at
 5 and 25 offered arrivals/second passed all 560 attempts. At the higher rate,
-scheduled command P99 was 2683.92 ms for HyperMachine versus 2034.47 ms for
+scheduled command P99 was 2683.92 ms for IronHypervisor versus 2034.47 ms for
 Firecracker; both accumulated queues with eight workers. Cleanup occupies
 workers, so these short runs do not measure server-only maximum capacity or
 prove sustained fleet throughput. Longer overload and recovery work remains.
 
-Build the client with `cargo build -p hm-cli --bin hm`. It talks to sandboxd
-or the control plane, selected by `--endpoint` or `HV2_SANDBOX_URL`.
-`HV2_API_KEY` supplies authentication without putting the key in shell arguments.
+Build the client with `cargo build -p ih-cli --bin ih`. It talks to sandboxd
+or the control plane, selected by `--endpoint` or `IH2_SANDBOX_URL`.
+`IH2_API_KEY` supplies authentication without putting the key in shell arguments.
 Use TLS when connecting to a remote endpoint.
 
 ```sh
-export HV2_SANDBOX_URL=http://127.0.0.1:3980
-hm sandbox vm create --template base
-hm sandbox vm list
-hm sandbox vm exec SANDBOX_ID -- /bin/sh -c 'printf hello'
-hm sandbox vm --endpoint https://sandbox-api.example.com tcp SANDBOX_ID --port 5432 --listen 127.0.0.1:15432
-hm sandbox vm files SANDBOX_ID --envd-endpoint ENVD_URL upload local.bin /root/file.bin
-hm sandbox vm files SANDBOX_ID --envd-endpoint ENVD_URL download /root/file.bin downloaded.bin
-hm sandbox vm checkpoint save SANDBOX_ID before-change
-hm sandbox vm checkpoint restore SANDBOX_ID before-change
-hm sandbox vm pause SANDBOX_ID
-hm sandbox vm resume SANDBOX_ID --lifetime 300
-hm sandbox vm fork SANDBOX_ID --count 2
-hm sandbox vm delete SANDBOX_ID
+export IH2_SANDBOX_URL=http://127.0.0.1:3980
+ih sandbox vm create --template base
+ih sandbox vm list
+ih sandbox vm exec SANDBOX_ID -- /bin/sh -c 'printf hello'
+ih sandbox vm --endpoint https://sandbox-api.example.com tcp SANDBOX_ID --port 5432 --listen 127.0.0.1:15432
+ih sandbox vm files SANDBOX_ID --envd-endpoint ENVD_URL upload local.bin /root/file.bin
+ih sandbox vm files SANDBOX_ID --envd-endpoint ENVD_URL download /root/file.bin downloaded.bin
+ih sandbox vm checkpoint save SANDBOX_ID before-change
+ih sandbox vm checkpoint restore SANDBOX_ID before-change
+ih sandbox vm pause SANDBOX_ID
+ih sandbox vm resume SANDBOX_ID --lifetime 300
+ih sandbox vm fork SANDBOX_ID --count 2
+ih sandbox vm delete SANDBOX_ID
 
-hm sandbox vm benchmark --template base --samples 100 --concurrency 8 \
+ih sandbox vm benchmark --template base --samples 100 --concurrency 8 \
   --environment 'CPU model; RAM; OS; nested/bare-metal; image hash; daemon commit' \
   --require-snapshot --max-p99-ready-ms 150 > readiness.json
 ```
@@ -928,7 +928,7 @@ including cleanup; it is not a create-only throughput figure.
 The 150 ms command above demonstrates setting a gate; it is not evidence of
 a performance win or a universal target. No warmups are discarded. Template
 preparation happens outside the run and must be reported separately. This
-benchmark uses HyperMachine's `/exec` extension, so other providers require
+benchmark uses IronHypervisor's `/exec` extension, so other providers require
 equivalent execution adapters before their results can be compared. It does
 not measure memory, stateful resume, or general application initialization.
 Before timing samples it queries `/templates` and records the selected template's
@@ -942,7 +942,7 @@ measuring cold boots. Errors include their underlying cause.
 File transfers require a reachable sandbox envd listener or proxy URL. The client
 calls the control API's `connect` operation to retrieve the sandbox token, resumes
 paused sandboxes and extends their lifetime to at least 300 seconds. A separate
-HTTP client sends that token to envd without forwarding `HV2_API_KEY`; redirects
+HTTP client sends that token to envd without forwarding `IH2_API_KEY`; redirects
 are disabled. Binary contents and URL-special path characters are preserved.
 Transfers are bounded to envd's 512 MiB limit. Downloads stream to a temporary
 file beside the destination and publish only after completion, refusing to
@@ -1004,12 +1004,12 @@ statistics. This is an additional startup-reliability gap, not a measured restor
 latency. The original eight runs explicitly announced snapshot-backed templates.
 The new snapshot gate prevents comparing an unnoticed fallback with those runs;
 the underlying intermittent guest startup failure still needs diagnosis.
-Operators can now start `hv2-sandboxd --require-template` to fail startup if
+Operators can now start `ih2-sandboxd --require-template` to fail startup if
 any configured snapshot template cannot be prepared, before API/proxy listeners
 or cluster registration. It conflicts with `--no-template`. The default still
 permits cold-boot fallback. `tools/e2e-template-policy.py` checks failure behavior
 and, with `--check-ready`, verifies successful snapshot-backed startup using
-the images supplied through `HV2_KERNEL` and `HV2_INITRD`.
+the images supplied through `IH2_KERNEL` and `IH2_INITRD`.
 The conflicting-option, strict missing-image failure and default fallback checks
 passed against both Windows and Linux daemon binaries. Successful strict startup
 with a snapshot-backed template passed on a real KVM guest.
@@ -1044,7 +1044,7 @@ environment and supply explicit endpoints; leave `E2B_API_URL`,
 `E2B_SANDBOX_URL` and `E2B_ENVD_POOL_SHARDS` unset. For the local fixture:
 
 ```powershell
-python tools/bench-e2b-sdk.py --provider HyperMachine `
+python tools/bench-e2b-sdk.py --provider IronHypervisor `
   --api-url http://localhost:14095 --sandbox-url http://localhost:14096 `
   --template base --environment 'Describe the actual client and host' `
   --image-description 'Describe the matched image and preparation' `
@@ -1117,7 +1117,7 @@ the protocol tests establish timestamp placement, not a measured bound on
 guest clock offset. All 13 guest-protocol tests and strict agent Clippy passed.
 
 No competitor endpoints or matched host are available from the user. Published
-competitor claims remain separate from measured HyperMachine results; universal
+competitor claims remain separate from measured IronHypervisor results; universal
 feature or performance superiority is unverified.
 
 Stateful SDK diagnostics on the same shared host completed 20/20 samples per
@@ -1149,17 +1149,17 @@ independence, not comprehensive security isolation or shared-volume behavior.
 
 ## Scoped, expiring control-plane keys
 
-`hv2-control-plane --api-keys-file keys.json` loads an operator-provisioned
+`ih2-control-plane --api-keys-file keys.json` loads an operator-provisioned
 policy array before opening listeners or the store. Each entry requires
 `sha256` (64 hex characters), `expires_at` (Unix UTC seconds) and a nonempty
 `scopes` array. Use a unique, randomly generated high-entropy key for each
 credential; the policy holds only its digest. For example, with a credential
-already configured in `HV2_SCOPED_API_KEY`, generate a one-hour inventory policy:
+already configured in `IH2_SCOPED_API_KEY`, generate a one-hour inventory policy:
 
 ```python
 import hashlib, json, os, time
 from pathlib import Path
-policy = [{"sha256": hashlib.sha256(os.environ["HV2_SCOPED_API_KEY"].encode()).hexdigest(),
+policy = [{"sha256": hashlib.sha256(os.environ["IH2_SCOPED_API_KEY"].encode()).hexdigest(),
            "expires_at": int(time.time()) + 3600, "scopes": ["inventory"]}]
 Path("keys.json").write_text(json.dumps(policy))
 ```
@@ -1186,7 +1186,7 @@ volume APIs and webhook APIs: their credentials can grant mutation through
 other interfaces. Public health/metrics/OIDC endpoints and existing bearer-token
 upload/content routes retain their existing authentication model. Expiring an
 API key does not revoke previously issued envd, upload or volume bearer tokens,
-terminate running guest operations, or expire a distinct legacy `HV2_API_KEY`
+terminate running guest operations, or expire a distinct legacy `IH2_API_KEY`
 admin credential. Startup rejects an admin key whose digest appears in any
 scoped policy, including an expired one. Embedded library instances that skip
 startup validation enforce the scoped policy rather than granting legacy admin
@@ -1208,13 +1208,13 @@ auth:
 Create the Secret from the policy file in the release namespace, then deploy
 with these values and a control-plane image built from this revision. The
 existing published image tag is not evidence that it supports the new flag.
-The chart projects the selected Secret key to `/etc/hv2-api-keys/keys.json`
-and passes `--api-keys-file`. Policy-only mode removes `HV2_API_KEY` from the
+The chart projects the selected Secret key to `/etc/ih2-api-keys/keys.json`
+and passes `--api-keys-file`. Policy-only mode removes `IH2_API_KEY` from the
 control-plane environment; cluster authentication and the store password remain.
 The default keeps legacy admin authentication. The chart rejects disabling it
 without a policy Secret, nonboolean mode values and an empty policy Secret key.
 Missing or malformed policy data prevents startup. After changing the policy,
-run `kubectl rollout restart deployment/RELEASE-hv2-control-plane` and wait for
+run `kubectl rollout restart deployment/RELEASE-ih2-control-plane` and wait for
 the rollout in the release namespace. Every replica must load the same policy;
 Secret projection updates alone do not reload it.
 
@@ -1248,7 +1248,7 @@ of those downstream checks.
 
 ### Protected API access records
 
-The control plane emits structured tracing events under `hv2_cluster::access`
+The control plane emits structured tracing events under `ih2_cluster::access`
 for protected API requests. Accepted requests have a start event and a response
 event sharing a generated request ID. Denied requests also have response events.
 Fields include the route template, a standard HTTP method category, credential
@@ -1257,7 +1257,7 @@ Configured credentials are identified by the first 16 hex characters of their
 SHA-256 digest; unknown credentials are never fingerprinted. Request headers,
 bodies, queries, supplied path values and nonstandard method strings are omitted.
 The existing info-level logger emits these events by default; an operator can
-select them with `RUST_LOG=warn,hv2_cluster::access=info`.
+select them with `RUST_LOG=warn,ih2_cluster::access=info`.
 
 The shipped Windows binary checks verify allowed and denied status records,
 expired-key records, matching start/response IDs and absence of fixture
@@ -1343,7 +1343,7 @@ the interactive script digest at completion; unlike the shared readiness
 harness, this diagnostic does not check for source edits during execution.
 All known sandboxes were confirmed deleted after each cohort.
 
-The full GitHub CI run [36772587222](https://github.com/nervosys/HyperMachine/actions/runs/36772587222)
+The full GitHub CI run [36772587222](https://github.com/nervosys/IronHypervisor/actions/runs/36772587222)
 passed for commit `a422192`, including Linux/Windows/macOS workspace tests,
 shipped control-plane authorization checks, benchmark/chart gates and Clippy.
 This predates the interactive wake/output-drain change; its new-head CI must
@@ -1407,12 +1407,12 @@ noise; its timings cannot be substituted into earlier cohorts.
 
 | Kernel debug scan | Engine | Passing attempts | Readiness P50 | Readiness P99 |
 |---|---|---:|---:|---:|
-| Enabled, current default | HyperMachine | 40/40 | 1527.00 ms | 4648.16 ms |
-| Disabled, experiment | HyperMachine | 40/40 | 1446.36 ms | 8929.95 ms |
+| Enabled, current default | IronHypervisor | 40/40 | 1527.00 ms | 4648.16 ms |
+| Disabled, experiment | IronHypervisor | 40/40 | 1446.36 ms | 8929.95 ms |
 | Enabled, current default | Firecracker 1.17.0 | 40/40 | 1343.26 ms | 6906.98 ms |
 | Disabled, experiment | Firecracker 1.17.0 | 40/40 | 1412.88 ms | 12351.56 ms |
 
-Disabling the scan was faster for HyperMachine in only 8/20 blocks and
+Disabling the scan was faster for IronHypervisor in only 8/20 blocks and
 increased its overall mean by 452.59 ms; the median paired block mean
 increased by 61.07 ms. The descriptive paired bootstrap interval for the
 enabled-minus-disabled mean was [-953.66, -16.87] ms (10000 resamples,
@@ -1434,13 +1434,13 @@ requires supplying local artifact paths in the recorded coordinators.
 
 ## Shipped MCP sandbox interface
 
-`hm sandbox vm --endpoint https://sandbox-api.example.com mcp` serves MCP
+`ih sandbox vm --endpoint https://sandbox-api.example.com mcp` serves MCP
 2025-11-25 over standard input/output. It follows the
 [stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
 [initialization lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 and [tool result](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
-interfaces. Configure `HV2_API_KEY` in the server process environment through
-your client's environment settings or secret store. `HV2_SANDBOX_URL` also
+interfaces. Configure `IH2_API_KEY` in the server process environment through
+your client's environment settings or secret store. `IH2_SANDBOX_URL` also
 sets the endpoint. API scope and expiry are enforced by the control plane.
 The command opens no additional network listener and uses the same remote
 API client as the VM CLI, with redirects disabled and a 120-second default
@@ -1473,7 +1473,7 @@ tool calls or receive responses. Invalid IDs/arguments are protocol errors,
 and input frames larger than 1 MiB terminate the session. Tool operations
 execute sequentially, while the transport continues reading bounded input.
 Streaming output, Streamable HTTP,
-resources/prompts/tasks and the wider `hv2-agent` tool surface
+resources/prompts/tasks and the wider `ih2-agent` tool surface
 remain unsupported. Created VMs persist until deleted or their lifetime
 expires; closing the client does not delete them. Interrupted creations can
 leave IDs unknown to the client, as with the other API clients.
@@ -1552,13 +1552,13 @@ are reaped. Both guest-readiness budgets remain 15 seconds.
 
 | Concurrent guests | Engine | Passing attempts | Readiness P50 | P95 | P99 | Median burst ready rate |
 |---:|---|---:|---:|---:|---:|---:|
-| 1 | HyperMachine | 100/100 | 398.10 ms | 440.86 ms | 457.89 ms | 2.48/s |
+| 1 | IronHypervisor | 100/100 | 398.10 ms | 440.86 ms | 457.89 ms | 2.48/s |
 | 1 | Firecracker 1.17.0 | 100/100 | 371.15 ms | 400.68 ms | 415.58 ms | 2.67/s |
-| 8 | HyperMachine | 200/200 | 514.61 ms | 663.18 ms | 690.03 ms | 12.22/s |
+| 8 | IronHypervisor | 200/200 | 514.61 ms | 663.18 ms | 690.03 ms | 12.22/s |
 | 8 | Firecracker 1.17.0 | 200/200 | 427.53 ms | 573.48 ms | 606.44 ms | 13.96/s |
-| 50 | HyperMachine | 500/500 | 3219.51 ms | 4591.53 ms | 4892.71 ms | 14.86/s |
+| 50 | IronHypervisor | 500/500 | 3219.51 ms | 4591.53 ms | 4892.71 ms | 14.86/s |
 | 50 | Firecracker 1.17.0 | 500/500 | 2560.56 ms | 2746.57 ms | 2778.06 ms | 18.23/s |
-| 100 | HyperMachine | 1000/1000 | 6466.88 ms | 10046.07 ms | 10709.99 ms | 14.67/s |
+| 100 | IronHypervisor | 1000/1000 | 6466.88 ms | 10046.07 ms | 10709.99 ms | 14.67/s |
 | 100 | Firecracker 1.17.0 | 1000/1000 | 5450.96 ms | 7019.59 ms | 7175.85 ms | 17.55/s |
 
 All 3600 attempts passed. The 100/25/10/10 paired batches per concurrency
@@ -1568,13 +1568,13 @@ cleanup-checked passing attempts by the interval from barrier release to
 the last guest/resource validation, excluding cleanup. It is not sustained
 arrival throughput. Per-attempt latency starts at its native creation path,
 while measured launch spread captures scheduling and driver preparation.
-Median launch spreads for HyperMachine/Firecracker were 0/0 ms at concurrency
+Median launch spreads for IronHypervisor/Firecracker were 0/0 ms at concurrency
 1, 1.26/5.75 ms at 8, 39.59/51.27 ms at 50 and 102.83/107.81 ms at 100.
-The host is shared, and HyperMachine uses a persistent HTTP node while
+The host is shared, and IronHypervisor uses a persistent HTTP node while
 Firecracker starts a process and configures its Unix API for each guest.
 These eight-CPU profiles cannot be substituted into earlier one-CPU cohorts.
 
-| Held guests | HyperMachine node PSS, median | Sum of held Firecracker process PSS, median |
+| Held guests | IronHypervisor node PSS, median | Sum of held Firecracker process PSS, median |
 |---:|---:|---:|
 | 1 | 183.03 MiB | 85.90 MiB |
 | 8 | 918.55 MiB | 670.98 MiB |
@@ -1582,7 +1582,7 @@ These eight-CPU profiles cannot be substituted into earlier one-CPU cohorts.
 | 100 | 8568.50 MiB | 8360.36 MiB |
 
 These are aggregate process footprints immediately after each batch's last
-validation. HyperMachine includes its daemon and allocations retained from
+validation. IronHypervisor includes its daemon and allocations retained from
 prior batches; Firecracker sums fresh processes. The initial empty-node PSS
 was approximately 7 MiB, but no per-batch empty-node baseline or fixed idle
 period was measured. Kernel allocations are excluded, earlier-ready guests
@@ -1590,7 +1590,7 @@ have longer idle time, and the readings are neither per-VM incremental
 memory nor evidence of a stateful density win.
 
 The sweep establishes measured native-engine concurrency coverage and an
-observed performance gap: HyperMachine remains slower, with a larger tail
+observed performance gap: IronHypervisor remains slower, with a larger tail
 gap at 50 and 100 guests. It does not isolate a cause or establish managed
 platform, SDK, snapshot, bare-metal or fleet superiority. Raw cohorts and
 the matrix summary use the `benchmarks/2026-09-30/local-engines-bursts-`
@@ -1607,7 +1607,7 @@ requires updating local artifact/output paths in the recorded coordinator.
 Two diagnostic cohorts each ran two alternating engine batch pairs at
 concurrency 100, with the same fixed-UART guest, eight-CPU affinity and one
 controlled CPU-0 worker. All 800 attempts passed; each cohort matched all
-200 HyperMachine request IDs to daemon stage logs. Artifact identities,
+200 IronHypervisor request IDs to daemon stage logs. Artifact identities,
 worker liveness, sandbox deletion and process cleanup passed. These traced
 cohorts are investigative evidence, excluded from the scored comparison.
 
@@ -1642,8 +1642,8 @@ three duration/identity parser tests pass on Windows and Linux and run in CI.
 No production performance change or competitor win follows from this step.
 
 Cold readiness now also exposes opt-in debug events under the dedicated
-`hv2_agent::cold_readiness` target. Enable it with
-`RUST_LOG=hv2_sandboxd=debug,hv2_agent::cold_readiness=debug` to separate
+`ih2_agent::cold_readiness` target. Enable it with
+`RUST_LOG=ih2_sandboxd=debug,ih2_agent::cold_readiness=debug` to separate
 blocking-task queue time, vsock connection time and ping time by VM name.
 Connection failures record queue/connect timing and `phase=connect`;
 completed ping attempts include all three durations and their success state.
@@ -1652,7 +1652,7 @@ timeout arguments. Formatting and Linux all-targets agent compilation pass;
 a finer-stage cohort is recorded below.
 
 The dedicated traced daemon (`c3e96cab…`) then completed two alternating
-C100 batch pairs: all 400 attempts passed and all 200 HyperMachine IDs
+C100 batch pairs: all 400 attempts passed and all 200 IronHypervisor IDs
 matched both daemon and cold-readiness stages. Guest probes were disabled;
 the scored daemon was restored to its original `8ea52a36…` hash.
 
@@ -1674,8 +1674,8 @@ on Windows and Linux. Historical wrapper versions remain archived so their
 recorded hashes survive the optional finer-stage collection mode.
 
 The guest init script now offers two opt-in kernel-timestamped milestones
-with `HV2_BOOT_TRACE=1` on its kernel command line: `HV2_BOOT
-core_mounts_ready` after proc/sys/dev mounts, and `HV2_BOOT agent_launch`
+with `IH2_BOOT_TRACE=1` on its kernel command line: `IH2_BOOT
+core_mounts_ready` after proc/sys/dev mounts, and `IH2_BOOT agent_launch`
 after the remaining mounts, network and environment setup, just before
 starting the agent. These use `/dev/kmsg` and appear in guest `dmesg`.
 Together with the existing kernel init-handoff timestamp, they can bound
@@ -1687,7 +1687,7 @@ The diagnostic image (`781c3944…`) enables these milestones identically for
 both engines. Archive verification confirms equal entry sets and modes,
 with only `init` content changed; BusyBox and the guest agent are byte-identical
 to the prior image. Another two alternating C100 batch pairs passed all 400
-attempts, matched all 200 HyperMachine stage IDs and recorded both milestones
+attempts, matched all 200 IronHypervisor stage IDs and recorded both milestones
 in all 20 sampled guests. Artifact, worker and cleanup checks passed.
 
 | Guest-clock interval, 20 samples | Mean | Median | Maximum |
@@ -1697,7 +1697,7 @@ in all 20 sampled guests. Artifact, worker and cleanup checks passed.
 | Init handoff to agent launch | 30.24 ms | 26.45 ms | 103.58 ms |
 
 Mean guest agent-launch timestamp was 1810.64 ms. Host queue/connect/ping
-means were 8.11/5585.95/9.28 ms for all 200 HyperMachine requests. The small
+means were 8.11/5585.95/9.28 ms for all 200 IronHypervisor requests. The small
 init interval does not support prioritizing shell setup optimization for
 these samples. Guest scheduling and socket/packet readiness remain candidate
 paths; clock origins differ and no socket bind/accept milestone was collected.
@@ -1709,7 +1709,7 @@ archive verifier are retained in `benchmarks/2026-10-01` with exact hashes.
 
 A subsequent diagnostic guest-agent build adds best-effort, opt-in
 `agent_listening` and `agent_first_accept` kernel markers. Two C100 batch
-pairs passed all 400 attempts with 200 matched HyperMachine stage IDs and
+pairs passed all 400 attempts with 200 matched IronHypervisor stage IDs and
 20 complete guest observations. Mean guest launch-to-listen was 16.72 ms
 (median 1.99 ms, maximum 67.85 ms); listen-to-first-accept was 23.93 ms
 (median 20.11 ms, maximum 135.55 ms). Host queue/connect/ping means were
@@ -1729,7 +1729,7 @@ Sources and reports use `listener-milestones-`, `listener-image-` and
 sampled diagnostic evidence, excluded from performance rankings.
 
 Paired host/guest clock observations then completed another 400/400 C100
-attempts with all 200 HyperMachine stage IDs matched. Each of 20 sampled
+attempts with all 200 IronHypervisor stage IDs matched. Each of 20 sampled
 guests supplied two uptime reads, each bounded by host monotonic request
 start/end timestamps. All 20 guest elapsed intervals fit the host bounds
 after allowing two centisecond quantization bins. This checks only those
@@ -1745,7 +1745,7 @@ names in the evidence directory. Cleanup and artifact checks passed; memory
 readings follow the extra probes. The scored harnesses remain unchanged.
 
 Host dispatch tracing is available under the dedicated
-`hv2_core::cold_dispatch=debug` filter. `VM background dispatch` records
+`ih2_core::cold_dispatch=debug` filter. `VM background dispatch` records
 time queued before the background run task starts. `vCPU owner thread entry`
 records wrapper-task queueing and time from wrapper entry to OS-thread
 entry, with VM name and vCPU ID. It precedes affinity/runtime setup and
@@ -1754,7 +1754,7 @@ core compilation and formatting pass. Runtime collection is pending and
 these events establish no scheduling improvement.
 
 The traced daemon (`08e8aa52…`) then completed two alternating C100 batch
-pairs, passing all 400 attempts and matching all 200 HyperMachine IDs to
+pairs, passing all 400 attempts and matching all 200 IronHypervisor IDs to
 complete dispatch/readiness records. Mean/maximum VM dispatch queue times
 were 5.00/31.49 ms; vCPU wrapper queue times 0.0043/0.0289 ms; wrapper-to-owner
 thread entry times 7.91/125.45 ms. All 20 paired guest uptime intervals fit
@@ -1779,7 +1779,7 @@ pass; runtime first-backend measurements remain pending. The prior dispatch
 wrapper is archived as `dispatch-harness-v1.py` for its recorded source hash.
 
 The first-backend traced daemon (`6718bad3…`) completed another two C100
-batch pairs: all 400 attempts passed and all 200 HyperMachine IDs matched
+batch pairs: all 400 attempts passed and all 200 IronHypervisor IDs matched
 complete five-field dispatch records. Owner setup mean/median/maximum was
 1.37/0.087/46.40 ms. First backend call mean/median/maximum was
 3480.50/3328.36/4924.20 ms. Thus a substantial measured interval is inside
@@ -1806,8 +1806,8 @@ unchanged. Reproduce with LZ4 installed:
 ```sh
 taskset -c 0-7 bash tools/guest-image/build-kernel.sh \
   --config docs/benchmarks/2026-10-01/lz4-guest.defconfig \
-  --config-output /var/tmp/hm-kernel-lz4/resolved.config \
-  -o /var/tmp/hm-kernel-lz4/bzImage
+  --config-output /var/tmp/ih-kernel-lz4/resolved.config \
+  -o /var/tmp/ih-kernel-lz4/bzImage
 ```
 
 The kernel hash is `d0b6b580…`; its 17,327,104 bytes exceed the gzip kernel's
@@ -1820,12 +1820,12 @@ per kernel per block. Native timing includes larger image-loading costs.
 
 | Kernel / engine | Passed / attempts | Successful P50 | Successful P99 |
 | --- | ---: | ---: | ---: |
-| Gzip / HyperMachine | 1190 / 1200 | 6801.47 ms | 15626.92 ms |
-| LZ4 / HyperMachine | 1200 / 1200 | 6523.37 ms | 11610.63 ms |
+| Gzip / IronHypervisor | 1190 / 1200 | 6801.47 ms | 15626.92 ms |
+| LZ4 / IronHypervisor | 1200 / 1200 | 6523.37 ms | 11610.63 ms |
 | Gzip / Firecracker | 1200 / 1200 | 5594.62 ms | 11149.61 ms |
 | LZ4 / Firecracker | 1200 / 1200 | 4746.36 ms | 5063.31 ms |
 
-All ten failures occurred in HyperMachine's first gzip batch of the final
+All ten failures occurred in IronHypervisor's first gzip batch of the final
 block. They timed out waiting for guest readiness; retained diagnostics show
 halted vCPU samples and continued I/O exits. Artifact stability, controlled
 worker liveness, node-empty checks and daemon cleanup passed for every cohort.
@@ -1834,20 +1834,20 @@ the isolated node cleanup checks still passed. The cohort remains failed and
 its raw errors are retained. Successful latency quantiles exclude these ten
 timeouts and cannot represent unconditional completion latency.
 
-For the five HyperMachine blocks with complete success on both kernels, LZ4
+For the five IronHypervisor blocks with complete success on both kernels, LZ4
 reduced the block mean in only 2/5, with a median delta of **+31.05 ms**
 (LZ4 minus gzip). Firecracker improved in all six complete blocks, with a
 median delta of -950.88 ms. Shared-host variation, within-batch correlation
-and excluding the failed HyperMachine block from paired latency analysis
+and excluding the failed IronHypervisor block from paired latency analysis
 limit causal conclusions. Zero LZ4 failures here does not establish a
-reliability fix. HyperMachine still trails Firecracker on the LZ4 profile.
+reliability fix. IronHypervisor still trails Firecracker on the LZ4 profile.
 
 LZ4 checkpoint restore, pause/resume and two stateful forks pass against a
 snapshot-backed template, with guest state, command readiness, I/O APIC
 discovery, artifact stability and cleanup verified. Exact cohort sources,
 manifest, raw reports and analysis use the `kernel-compression-` prefix;
 state evidence is in `lz4-state.json` and `verify-lz4-state.py`.
-This experiment does not establish a repeatable HyperMachine performance
+This experiment does not establish a repeatable IronHypervisor performance
 improvement or decompression as the root cause. The default kernel is unchanged.
 
 All ten gzip timeouts share owner RIP `0xffffffff81eda95f`, halted run state
@@ -1909,11 +1909,11 @@ the original scored binary hash is restored. No reliability fix is claimed.
 ## Same-host Firecracker cold comparison (2026-09-30)
 
 The user has no competitor endpoints or dedicated matched host. We therefore
-ran Firecracker v1.17.0 locally against HyperMachine on the same shared WSL
+ran Firecracker v1.17.0 locally against IronHypervisor on the same shared WSL
 nested-KVM host. Cohorts contain 20, 100 or 200 alternating AB/BA pairs, concurrency
 one, 1 vCPU and 1024 MiB. Both engines boot the exact same Linux kernel and
 BusyBox guest-agent initrd and must return an exact unique shell marker.
-HyperMachine uses a prestarted HTTP daemon with `--no-template`; Firecracker
+IronHypervisor uses a prestarted HTTP daemon with `--no-template`; Firecracker
 starts a process and configures its UNIX API for each sample. Timings end at
 the verified first command response. These native control paths differ, and
 the host has other workloads. Most cohorts are unpinned; the explicitly labeled
@@ -1922,47 +1922,47 @@ comparison, not SDK, managed-platform, snapshot, density or bare-init timing.
 
 | Cohort | Engine | Valid / attempted | Readiness P50 (ms) | Readiness P99 (ms) |
 |---|---|---:|---:|---:|
-| Initial | HyperMachine | 19 / 20 | 1913.34 | 4222.52 |
+| Initial | IronHypervisor | 19 / 20 | 1913.34 | 4222.52 |
 | Initial | Firecracker 1.17.0 | 20 / 20 | 1137.38 | 2468.34 |
-| Repeat with memory diagnostics | HyperMachine | 18 / 20 | 1230.74 | 1819.96 |
+| Repeat with memory diagnostics | IronHypervisor | 18 / 20 | 1230.74 | 1819.96 |
 | Repeat with memory diagnostics | Firecracker 1.17.0 | 20 / 20 | 816.65 | 2408.49 |
-| Normal-logging reliability repeat | HyperMachine | 98 / 100 | 1174.44 | 2212.68 |
+| Normal-logging reliability repeat | IronHypervisor | 98 / 100 | 1174.44 | 2212.68 |
 | Normal-logging reliability repeat | Firecracker 1.17.0 | 100 / 100 | 802.88 | 2485.07 |
-| Daemon owner-diagnostic build | HyperMachine | 200 / 200 | 692.47 | 763.00 |
+| Daemon owner-diagnostic build | IronHypervisor | 200 / 200 | 692.47 | 763.00 |
 | Daemon owner-diagnostic build | Firecracker 1.17.0 | 200 / 200 | 403.88 | 454.65 |
-| Two unpinned CPU workers | HyperMachine | 100 / 100 | 717.83 | 823.35 |
+| Two unpinned CPU workers | IronHypervisor | 100 / 100 | 717.83 | 823.35 |
 | Two unpinned CPU workers | Firecracker 1.17.0 | 100 / 100 | 414.28 | 470.27 |
-| One contending worker, all pinned to CPU 0 | HyperMachine | 91 / 100 | 1159.99 | 1324.16 |
+| One contending worker, all pinned to CPU 0 | IronHypervisor | 91 / 100 | 1159.99 | 1324.16 |
 | One contending worker, all pinned to CPU 0 | Firecracker 1.17.0 | 100 / 100 | 820.63 | 874.96 |
-| Pinned APIC diagnostic repeat | HyperMachine | 92 / 100 | 2771.78 | 5910.02 |
+| Pinned APIC diagnostic repeat | IronHypervisor | 92 / 100 | 2771.78 | 5910.02 |
 | Pinned APIC diagnostic repeat | Firecracker 1.17.0 | 94 / 100 | 2266.94 | 4000.67 |
-| PIT stub and API-readiness correction, pinned repeat | HyperMachine | 93 / 100 | 1748.13 | 3366.14 |
+| PIT stub and API-readiness correction, pinned repeat | IronHypervisor | 93 / 100 | 1748.13 | 3366.14 |
 | PIT stub and API-readiness correction, pinned repeat | Firecracker 1.17.0 | 100 / 100 | 1245.19 | 3125.96 |
-| Pre-kick PIC/PIT diagnostics, matched readiness deadlines | HyperMachine | 97 / 100 | 1170.51 | 3865.63 |
+| Pre-kick PIC/PIT diagnostics, matched readiness deadlines | IronHypervisor | 97 / 100 | 1170.51 | 3865.63 |
 | Pre-kick PIC/PIT diagnostics, matched readiness deadlines | Firecracker 1.17.0 | 100 / 100 | 815.35 | 3719.40 |
-| APIC base diagnostic, matched readiness deadlines | HyperMachine | 97 / 100 | 1313.56 | 3346.01 |
+| APIC base diagnostic, matched readiness deadlines | IronHypervisor | 97 / 100 | 1313.56 | 3346.01 |
 | APIC base diagnostic, matched readiness deadlines | Firecracker 1.17.0 | 100 / 100 | 913.93 | 2321.68 |
-| Singleton topology correction, matched readiness deadlines | HyperMachine | 93 / 100 | 1796.93 | 11752.53 |
+| Singleton topology correction, matched readiness deadlines | IronHypervisor | 93 / 100 | 1796.93 | 11752.53 |
 | Singleton topology correction, matched readiness deadlines | Firecracker 1.17.0 | 100 / 100 | 1373.81 | 4418.93 |
-| Owner interrupt events, matched deadlines and thread probes | HyperMachine | 82 / 100 | 1897.66 | 6517.16 |
+| Owner interrupt events, matched deadlines and thread probes | IronHypervisor | 82 / 100 | 1897.66 | 6517.16 |
 | Owner interrupt events, matched deadlines and thread probes | Firecracker 1.17.0 | 100 / 100 | 1488.91 | 5003.76 |
-| KVM retry counters, matched readiness deadlines | HyperMachine | 91 / 100 | 1896.21 | 8296.29 |
+| KVM retry counters, matched readiness deadlines | IronHypervisor | 91 / 100 | 1896.21 | 8296.29 |
 | KVM retry counters, matched readiness deadlines | Firecracker 1.17.0 | 100 / 100 | 1631.53 | 6573.30 |
-| Singleton MP table, matched readiness deadlines | HyperMachine | 100 / 100 | 1107.25 | 2263.95 |
+| Singleton MP table, matched readiness deadlines | IronHypervisor | 100 / 100 | 1107.25 | 2263.95 |
 | Singleton MP table, matched readiness deadlines | Firecracker 1.17.0 | 100 / 100 | 804.85 | 1740.15 |
-| Singleton MP table, 200-pair pinned repeat | HyperMachine | 200 / 200 | 1079.50 | 1867.38 |
+| Singleton MP table, 200-pair pinned repeat | IronHypervisor | 200 / 200 | 1079.50 | 1867.38 |
 | Singleton MP table, 200-pair pinned repeat | Firecracker 1.17.0 | 200 / 200 | 769.48 | 1573.45 |
-| Counterbalanced kernel blocks, original kernel | HyperMachine | 100 / 100 | 1119.17 | 2645.60 |
+| Counterbalanced kernel blocks, original kernel | IronHypervisor | 100 / 100 | 1119.17 | 2645.60 |
 | Counterbalanced kernel blocks, original kernel | Firecracker 1.17.0 | 100 / 100 | 787.76 | 1956.21 |
-| Counterbalanced kernel blocks, fixed UART IRQ | HyperMachine | 100 / 100 | 859.85 | 1922.86 |
+| Counterbalanced kernel blocks, fixed UART IRQ | IronHypervisor | 100 / 100 | 859.85 | 1922.86 |
 | Counterbalanced kernel blocks, fixed UART IRQ | Firecracker 1.17.0 | 100 / 100 | 773.83 | 1375.09 |
 
 Percentiles use nearest rank over successful, cleaned-up samples only; failures
 are retained in the reports and invalidate the first three normal-logging comparisons
 and all pinned contention comparisons before the singleton MP-table change.
 The 200-pair, unpinned two-worker and singleton MP-table cohorts passed. The lower
-HyperMachine repeat P99 is not evidence of a performance win. HyperMachine
-failed 5/140 attempts in the first three normal-logging cohorts while Firecracker passed 140/140. HyperMachine's median was slower in every recorded normal-logging cohort. We have not achieved across-the-board superiority.
+IronHypervisor repeat P99 is not evidence of a performance win. IronHypervisor
+failed 5/140 attempts in the first three normal-logging cohorts while Firecracker passed 140/140. IronHypervisor's median was slower in every recorded normal-logging cohort. We have not achieved across-the-board superiority.
 
 Both memory-diagnostic repeat failures were 15-second guest-agent readiness timeouts with no
 console output and 2401 total vCPU exits, with no further exits during the
@@ -1982,9 +1982,9 @@ reproduces the alternating comparison; its failure-accounting tests run in CI.
 
 
 Cold-start investigation can opt in to
-`--hypermachine-log-filter warn,hv2_core::backends::kvm::boot=trace`.
+`--ironhypervisor-log-filter warn,ih2_core::backends::kvm::boot=trace`.
 The KVM trace samples exit reason, RIP, flags and I/O port on the vCPU owner
-thread after `KVM_RUN` returns. Each failed HyperMachine sample preserves its
+thread after `KVM_RUN` returns. Each failed IronHypervisor sample preserves its
 immediate node log tail. Reports mark non-default logging as diagnostic
 tracing; the extra register ioctls and log writes perturb timing, so those
 reports must not be used as performance comparisons. Normal runs retain the
@@ -1999,27 +1999,27 @@ in the benchmark CI gate without downloading or executing fixture binaries.
 
 
 The first [boot-tracing diagnostic](benchmarks/2026-09-30/local-engines-boot-trace.json)
-passed 20/20 HyperMachine and 20/20 Firecracker workload/resource/cleanup checks.
+passed 20/20 IronHypervisor and 20/20 Firecracker workload/resource/cleanup checks.
 Before/after artifact hashes matched, and the retained log confirms actual KVM
 exit tracing. It did not reproduce a failed startup, so it yields no failure
 address or root cause. No startup behavior was changed, and tracing perturbs
 timing; this cohort does not establish a reliability fix or performance gain.
-The earlier 3/40 HyperMachine startup failures remain relevant evidence.
+The earlier 3/40 IronHypervisor startup failures remain relevant evidence.
 
 
 The [100-pair normal-logging repeat](benchmarks/2026-09-30/local-engines-cold-normal-100.json)
-reproduced two HyperMachine readiness failures (pairs 25 and 60), each with no
-console output and 2401 total exits. HyperMachine passed 98/100 checks;
+reproduced two IronHypervisor readiness failures (pairs 25 and 60), each with no
+console output and 2401 total exits. IronHypervisor passed 98/100 checks;
 Firecracker passed 100/100. Artifact hashes were unchanged, setup and final
 node cleanup had no errors, and the overall report correctly failed. Successful
-samples had HyperMachine/Firecracker P50 of 1174.44/802.88 ms and P99 of
-2212.68/2485.07 ms. The smaller HyperMachine P99 excludes failed startups and
+samples had IronHypervisor/Firecracker P50 of 1174.44/802.88 ms and P99 of
+2212.68/2485.07 ms. The smaller IronHypervisor P99 excludes failed startups and
 is not evidence of a win. No startup behavior was changed, and the earlier
 failure is confirmed to persist with diagnostic tracing disabled.
 
 
 The [100-pair tracing diagnostic](benchmarks/2026-09-30/local-engines-boot-trace-100.json)
-passed 99/100 HyperMachine and 100/100 Firecracker checks. HyperMachine pair 58
+passed 99/100 IronHypervisor and 100/100 Firecracker checks. IronHypervisor pair 58
 failed with the same no-console, 2401-exit signature. The preserved trace ends
 at I/O port 1017 (`0x3f9`, COM1 interrupt-enable register), RIP
 `0xffffffff81648115`, flags `0x6`, followed by about 15 seconds without another
@@ -2045,7 +2045,7 @@ each from an interrupt-disabled halted guest and an interrupt-disabled spinning
 guest, checked their exact raw-code instruction positions, then stopped both.
 Strict all-targets Clippy passed for the core, agent and daemon on Windows.
 
-`cargo build --locked --profile test -p hv2-agent --example cold_owner_diagnostics`
+`cargo build --locked --profile test -p ih2-agent --example cold_owner_diagnostics`
 builds a smaller probe of the same AgentVM cold-boot path. Run it as
 `cold_owner_diagnostics KERNEL INITRD 100`. It uses the daemon's 1-vCPU/1024-MiB
 configuration and shared kernel arguments, prints one JSON record per attempt,
@@ -2076,7 +2076,7 @@ sampled its architectural state beyond the previously captured UART exit.
 The [rebuilt-daemon 200-pair cohort](benchmarks/2026-09-30/local-engines-daemon-owner-200.json)
 passed 200/200 workload/resource/cleanup checks for each engine, with unchanged
 artifacts and no setup or final-cleanup errors. It captured no readiness
-failure and therefore no stalled architecture. HyperMachine P50/P99 was
+failure and therefore no stalled architecture. IronHypervisor P50/P99 was
 692.47/763.00 ms versus Firecracker 403.88/454.65 ms, so it remained slower
 on this measured cold control path. The implementation added only failed-boot
 diagnostics, not a startup fix. Differences from older cohorts on this shared
@@ -2091,14 +2091,14 @@ passed 100/100 workload/resource/cleanup checks for each engine. Both controlled
 CPU workers stayed alive through the full cohort and were terminated and reaped
 afterward. The [coordinator fixture](benchmarks/2026-09-30/owner-load-coordinator.py)
 retains the exact workload and this host's paths; its checksum matches the raw
-report. Neither workers nor engines were pinned. HyperMachine P50/P99 was
+report. Neither workers nor engines were pinned. IronHypervisor P50/P99 was
 717.83/823.35 ms versus Firecracker 414.28/470.27 ms. No readiness warning or
 stalled-owner sample was produced. This supports only these measured attempts,
 not a fixed startup defect or superiority under general host contention.
 
 
 The [pinned contention cohort](benchmarks/2026-09-30/local-engines-owner-pinned-load-100.json)
-completed only 91/100 HyperMachine attempts versus 100/100 Firecracker attempts.
+completed only 91/100 IronHypervisor attempts versus 100/100 Firecracker attempts.
 Both engines, the driver and one contending CPU worker inherited CPU-0 affinity.
 The worker stayed alive throughout and was terminated and reaped afterward;
 artifact hashes were unchanged and node cleanup completed. Its
@@ -2129,7 +2129,7 @@ fix or across-the-board feature/performance advantage has been established.
 
 The [APIC diagnostic repeat](benchmarks/2026-09-30/local-engines-owner-apic-pinned-load-100.json)
 retained the pinned CPU-0 workload with unchanged artifacts and successful final
-cleanup. HyperMachine passed 92/100, with eight readiness failures at 2401 exits.
+cleanup. IronHypervisor passed 92/100, with eight readiness failures at 2401 exits.
 Seven samples stopped at `default_idle`'s post-HLT `cli`; one captured the next
 instruction after `cli`, illustrating that diagnostic wakeup can advance state.
 All eight had `LVT_TIMER=0x10000`, zero initial/current timer counts,
@@ -2164,16 +2164,16 @@ confirms that this port correction leaves the startup stall unresolved.
 
 
 The [PIT-corrected daemon repeat](benchmarks/2026-09-30/local-engines-pit-speaker-pinned-load-100.json)
-passed 93/100 HyperMachine attempts versus 100/100 Firecracker attempts. The
+passed 93/100 IronHypervisor attempts versus 100/100 Firecracker attempts. The
 [coordinator](benchmarks/2026-09-30/pit-speaker-pinned-load-coordinator.py)
 retained the CPU-0 contention profile; source/artifact checksums stayed
 unchanged, the worker stayed alive and was reaped, and node cleanup succeeded.
-All seven HyperMachine failures retained the 2401-exit, no-console,
+All seven IronHypervisor failures retained the 2401-exit, no-console,
 `default_idle` stall and masked/unarmed LAPIC timer evidence. The PIT port
 correction therefore does not resolve this startup defect. Differences between
 seven, eight and nine failures across shared-host cohorts do not establish
 a reliability improvement. Successful-sample P50/P99 was 1748.13/3366.14 ms
-for HyperMachine versus 1245.19/3125.96 ms for Firecracker; the failed cohort
+for IronHypervisor versus 1245.19/3125.96 ms for Firecracker; the failed cohort
 cannot support a performance win.
 
 The corrected Firecracker readiness harness produced no connection-refused
@@ -2198,10 +2198,10 @@ Successful readiness does not request these samples.
 
 The [pre-kick PIC/PIT cohort](benchmarks/2026-09-30/local-engines-pre-kick-pic-pit-pinned-load-100.json)
 and [exact coordinator](benchmarks/2026-09-30/pre-kick-pic-pit-pinned-load-coordinator.py)
-record 97/100 HyperMachine passes versus 100/100 Firecracker passes. Both engines
+record 97/100 IronHypervisor passes versus 100/100 Firecracker passes. Both engines
 have a 15-second guest-readiness budget; driver, engines and one contending worker
 inherit CPU 0 affinity. Artifact hashes remained unchanged and all owned processes
-were cleaned up. HyperMachine failed pairs 1, 5 and 97 with no console output and
+were cleaned up. IronHypervisor failed pairs 1, 5 and 97 with no console output and
 2401 exits, unchanged over the 0.5-second observation window. Before the diagnostic
 kick, each master PIC reported IRR=0x11, IMR=0 and ISR=0: timer and UART requests
 were pending and unmasked. PIT channel 0 reported count 1193, mode 2 and gate 1.
@@ -2222,7 +2222,7 @@ APIC_BASE=0xfee00900 and CR8=1. The bootstrap APIC is enabled in these post-kick
 samples; pre-kick PIC requests and the idle address match the previous failures.
 Both engines retain 15-second guest-readiness budgets and CPU 0 contention.
 All artifact hashes remained unchanged and owned-process cleanup succeeded.
-HyperMachine passed 97/100 versus Firecracker 100/100, with slower successful-sample
+IronHypervisor passed 97/100 versus Firecracker 100/100, with slower successful-sample
 P50 and P99. This cohort does not establish a startup fix or performance win.
 
 A separate [read-only supported-CPUID probe](benchmarks/2026-09-30/supported-topology-cpu0-probe.py)
@@ -2243,9 +2243,9 @@ confirmed count 1, APIC ID 0 and HTT clear. Existing halted/spinning owner and
 pre-kick machine-state regressions also passed (three KVM tests total).
 The [rebuilt-daemon contention cohort](benchmarks/2026-09-30/local-engines-singleton-topology-pinned-load-100.json)
 and [exact coordinator](benchmarks/2026-09-30/singleton-topology-pinned-load-coordinator.py)
-record 93/100 HyperMachine passes versus 100/100 Firecracker passes. Artifact
+record 93/100 IronHypervisor passes versus 100/100 Firecracker passes. Artifact
 hashes remained unchanged, the CPU 0 worker stayed alive throughout, and cleanup
-passed. Both engines retain 15-second readiness budgets. HyperMachine failed
+passed. Both engines retain 15-second readiness budgets. IronHypervisor failed
 pairs 31, 35, 48, 60, 61, 76 and 94 with no console output and 2401 exits,
 unchanged over the observation window. Five post-kick owner samples retained
 RIP=0xffffffff81eda95f with IF set; pairs 35 and 60 instead reported
@@ -2282,7 +2282,7 @@ performance interpretation; the samples are diagnostic evidence, not a win.
 
 The [completed owner-event cohort](benchmarks/2026-09-30/local-engines-owner-events-pinned-load-100.json)
 and [coordinator](benchmarks/2026-09-30/owner-events-pinned-load-coordinator.py)
-record 82/100 HyperMachine passes versus Firecracker 100/100. Artifacts remained
+record 82/100 IronHypervisor passes versus Firecracker 100/100. Artifacts remained
 unchanged and owned-process cleanup passed. All 18 post-kick failed-boot event
 samples report flags 0xd, IRQ_INJECTED=0, valid SHADOW=0 and valid NMI_PENDING=0.
 The vector field is not evidence of a pending IRQ when injection is zero.
@@ -2306,7 +2306,7 @@ passed, as did all five final daemon formatter tests. The release rebuild passed
 
 The [completed retry-counter cohort](benchmarks/2026-09-30/local-engines-run-retries-pinned-load-100.json)
 and [exact coordinator](benchmarks/2026-09-30/run-retries-pinned-load-coordinator.py)
-record 91/100 HyperMachine passes versus Firecracker 100/100. Artifact hashes
+record 91/100 IronHypervisor passes versus Firecracker 100/100. Artifact hashes
 remained unchanged, the CPU 0 worker stayed alive throughout, and owned-process
 cleanup passed. Both engines retained 15-second readiness deadlines. Failed
 pairs 22, 50, 52, 53, 54, 58, 80, 89 and 93 all report EINTR=1 and EAGAIN=0,
@@ -2355,9 +2355,9 @@ one vCPU, 1024 MiB and 15-second readiness budgets. This is the first fully
 passing pinned contention cohort in this investigation. Artifact hashes
 remained unchanged; the CPU 0 worker stayed alive and was reaped; engine and
 daemon cleanup passed. No startup failure was observed in these 100 attempts.
-The preceding retry-counter cohort recorded HyperMachine 91/100, but separate
+The preceding retry-counter cohort recorded IronHypervisor 91/100, but separate
 runs on shared hardware do not isolate a causal reliability or timing effect.
-HyperMachine remains slower than Firecracker in the passing cohort: successful
+IronHypervisor remains slower than Firecracker in the passing cohort: successful
 readiness P50/P99 were 1107.25/2263.95 ms versus 804.85/1740.15 ms. Zero observed
 failures in these cohorts does not establish that startup reliability is fully resolved, and no
 performance or across-the-board product win is established.
@@ -2366,15 +2366,15 @@ The [200-pair pinned repeat](benchmarks/2026-09-30/local-engines-singleton-mptab
 and [exact coordinator](benchmarks/2026-09-30/singleton-mptable-pinned-load-repeat-coordinator.py)
 also passed every attempt for both engines. Both MP-table cohorts used the same
 daemon binary, kernel, initrd and harness hashes. Artifact stability, worker
-liveness and cleanup passed. HyperMachine now records 300/300 passing attempts
+liveness and cleanup passed. IronHypervisor now records 300/300 passing attempts
 across these two pinned cohorts; Firecracker also records 300/300. The repeat
 still shows a latency gap: P50/P99 1079.50/1867.38 ms versus 769.48/1573.45 ms.
 
 A separate [five-pair stage diagnostic](benchmarks/2026-09-30/local-engines-stage-timing-pinned-diagnostic-5.json)
 and [coordinator](benchmarks/2026-09-30/stage-timing-pinned-diagnostic-coordinator.py)
-enable `hv2_sandboxd=debug` to capture existing create-stage fields. All ten
+enable `ih2_sandboxd=debug` to capture existing create-stage fields. All ten
 engine attempts, artifact checks, worker liveness and cleanup passed. The five
-HyperMachine log entries report construction of 0.38–1.49 ms, launch of
+IronHypervisor log entries report construction of 0.38–1.49 ms, launch of
 47.47–229.38 ms, launch-to-agent-answer of 1195.70–1769.67 ms, and final setup
 of 0.066–0.079 ms. Launch-to-answer includes guest boot, connection setup and
 ping; it is not a measurement of transport alone. Its dominant elapsed time
@@ -2388,8 +2388,8 @@ collect kernel logs, uptime and interrupt tables after a successful command
 from each guest. All six guests, artifact checks, worker liveness and cleanup
 passed. The extra guest commands are included in the reported readiness
 duration, so those durations must not be used as benchmark results.
-HyperMachine's three UART-discovery intervals were 261.407, 268.393 and
-262.496 ms; Firecracker's were 0.266, 4.921 and 4.798 ms. HyperMachine reports
+IronHypervisor's three UART-discovery intervals were 261.407, 268.393 and
+262.496 ms; Firecracker's were 0.266, 4.921 and 4.798 ms. IronHypervisor reports
 a legacy UART on IRQ 4; Firecracker reports an ACPI UART on IRQ 27. The logs
 narrow the observed kernel-handoff gap to UART discovery, without establishing
 the complete host-side latency cause.
@@ -2413,7 +2413,7 @@ The rebuilt kernel SHA-256 is
 `afaa2129c3eacc519fd1ca35fe8bfc47e6c44251b5840d504f1e140705daebdd`.
 A 50-block comparison completed: each block tests both kernels in alternating
 order, with two alternating engine pairs per kernel and a fresh isolated
-HyperMachine daemon per two-pair run. Both engines use the same kernel within
+IronHypervisor daemon per two-pair run. Both engines use the same kernel within
 each run. One pinned CPU worker remains active across all blocks. This design
 retains every attempt and reduces time/order bias; it differs from the longer
 single-node cohorts above.
@@ -2425,20 +2425,20 @@ and [analysis](benchmarks/2026-09-30/uart-irq-kernel-blocks-analysis.py)
 record 400/400 successful, cleaned-up attempts: 100 for each engine/kernel
 combination. Validation checks all block orders, resources, readiness budgets,
 affinity, source/artifact hashes and per-run failure accounting. The worker
-stayed alive throughout and was reaped. HyperMachine's original-kernel P50/P99
+stayed alive throughout and was reaped. IronHypervisor's original-kernel P50/P99
 were 1119.17/2645.60 ms; with the fixed-IRQ kernel they were 859.85/1922.86 ms.
-The rebuilt kernel was faster for HyperMachine in 47/50 paired blocks;
+The rebuilt kernel was faster for IronHypervisor in 47/50 paired blocks;
 the median reduction in each block's mean readiness was 266.46 ms.
 Firecracker's corresponding P50/P99 were 787.76/1956.21 and 773.83/1375.09 ms;
 its paired-block median reduction was 4.11 ms (27/50 blocks faster).
-This records a HyperMachine cold-start improvement on this workload.
-HyperMachine still trails Firecracker on both percentiles with the same new
+This records an IronHypervisor cold-start improvement on this workload.
+IronHypervisor still trails Firecracker on both percentiles with the same new
 kernel, and shared hardware limits extrapolation, especially for tails.
 
 The [fixed-IRQ guest-log diagnostic](benchmarks/2026-09-30/guest-boot-stages-fixed-irq-diagnostic-3.json)
 and [exact coordinator](benchmarks/2026-09-30/guest-boot-stages-fixed-irq-diagnostic-coordinator.py)
 also passed all six guest captures, provenance and cleanup checks. The three
-HyperMachine UART-discovery intervals were 3.004, 3.770 and 12.542 ms, versus
+IronHypervisor UART-discovery intervals were 3.004, 3.770 and 12.542 ms, versus
 261.407–268.393 ms with the original kernel. UART IRQ 4 and console support
 remain present. Firecracker's intervals were 2.384, 4.436 and 2.635 ms. Other
 guest boot stages varied substantially across diagnostic runs; their full
@@ -2446,15 +2446,15 @@ handoff times do not isolate the configuration effect. These extra-command
 diagnostics are excluded from the benchmark table. Product feature gaps and
 broader performance validation remain open; no across-the-board win is claimed.
 
-The [current native-engine comparison](benchmarks/2026-10-02/current-native-engines/README.md) retains all 636 attempts, including 100 HyperMachine creation failures at concurrency 100. Profiles 1/8/50 fully passed; Firecracker had lower successful P50 and held/incremental process PSS in those profiles. The 100-guest successful latency and memory results are conditional on incomplete HyperMachine evidence. Cleanup was verified and no runtime optimization was adopted. This is a shared-host baseline refresh, not a causal comparison with earlier feature versions. High-concurrency boot/agent readiness remains a priority gap.
+The [current native-engine comparison](benchmarks/2026-10-02/current-native-engines/README.md) retains all 636 attempts, including 100 IronHypervisor creation failures at concurrency 100. Profiles 1/8/50 fully passed; Firecracker had lower successful P50 and held/incremental process PSS in those profiles. The 100-guest successful latency and memory results are conditional on incomplete IronHypervisor evidence. Cleanup was verified and no runtime optimization was adopted. This is a shared-host baseline refresh, not a causal comparison with earlier feature versions. High-concurrency boot/agent readiness remains a priority gap.
 
-[Current high-concurrency readiness diagnosis](benchmarks/2026-10-02/current-readiness/README.md) retained the failed scored batch and ran a separate unchanged-artifact diagnostic. All 400 diagnostic attempts passed, without reproducing the failure. HyperMachine's 200 instrumented attempts had median blocking-worker queue 7.32 ms, agent connection wait 8986.04 ms and ping 4.99 ms. Connection wait includes guest boot, driver and listener readiness; tracing changes timing and does not establish a transport cause or a reliability fix. No runtime change was adopted.
+[Current high-concurrency readiness diagnosis](benchmarks/2026-10-02/current-readiness/README.md) retained the failed scored batch and ran a separate unchanged-artifact diagnostic. All 400 diagnostic attempts passed, without reproducing the failure. IronHypervisor's 200 instrumented attempts had median blocking-worker queue 7.32 ms, agent connection wait 8986.04 ms and ping 4.99 ms. Connection wait includes guest boot, driver and listener readiness; tracing changes timing and does not establish a transport cause or a reliability fix. No runtime change was adopted.
 
 The [event-driven connection-wait experiment](benchmarks/2026-10-02/connection-wait/README.md) passed all 800 baseline/candidate attempts at concurrency 100. The candidate improved batch means in only two of four matched pairs; P50 was 6469.43 ms versus baseline 6460.28 ms, with lower candidate P99. The mixed result did not justify adoption. No wakeup savings, reliability fix or competitor win was established.
 
-The [current-kernel symbol and first-return diagnostic](benchmarks/2026-10-02/first-exit/README.md) maps the retained timeout RIP to `default_idle+15` using the exact failed-cohort kernel. A separate C100 diagnostic passed 400/400 attempts and matched 200 HyperMachine first returns, all OUT to PCI CONFIG_ADDRESS (`0xCF8`). The first backend interval had median 3098.63 ms; owner setup had median 0.09 ms. This directs investigation toward early guest execution and host scheduling before the first PCI probe. It does not isolate CPU work, reproduce or fix the timeout, or establish a performance win. The accepted benchmark baseline remains unchanged.
+The [current-kernel symbol and first-return diagnostic](benchmarks/2026-10-02/first-exit/README.md) maps the retained timeout RIP to `default_idle+15` using the exact failed-cohort kernel. A separate C100 diagnostic passed 400/400 attempts and matched 200 IronHypervisor first returns, all OUT to PCI CONFIG_ADDRESS (`0xCF8`). The first backend interval had median 3098.63 ms; owner setup had median 0.09 ms. This directs investigation toward early guest execution and host scheduling before the first PCI probe. It does not isolate CPU work, reproduce or fix the timeout, or establish a performance win. The accepted benchmark baseline remains unchanged.
 
-The [first backend CPU/wall diagnostic](benchmarks/2026-10-02/first-cpu/README.md) passed all 436 attempts at C1/8/100 and matched 218 HyperMachine clock pairs. At C100, median first-call wall time was 2986.04 ms and CPU consumption 218.03 ms, with median CPU/wall fraction 7.30%. Elapsed time not charged to the calling thread dominated this interval; scheduling, blocking and nested-host effects remain unseparated. A missing-clock negative collection preserved four passing guest attempts while correctly failing measurement. This supports testing bounded cold-boot concurrency, without claiming an optimal limit, a timeout fix or competitor superiority. Traced timings remain excluded from scored rankings.
+The [first backend CPU/wall diagnostic](benchmarks/2026-10-02/first-cpu/README.md) passed all 436 attempts at C1/8/100 and matched 218 IronHypervisor clock pairs. At C100, median first-call wall time was 2986.04 ms and CPU consumption 218.03 ms, with median CPU/wall fraction 7.30%. Elapsed time not charged to the calling thread dominated this interval; scheduling, blocking and nested-host effects remain unseparated. A missing-clock negative collection preserved four passing guest attempts while correctly failing measurement. This supports testing bounded cold-boot concurrency, without claiming an optimal limit, a timeout fix or competitor superiority. Traced timings remain excluded from scored rankings.
 
 The [durable audit writer comparison](benchmarks/2026-10-02/audit-batching/README.md) retained 204,516/204,516 successful protected-API requests and independently verified 187,416 audit records. Grouping queued records behind the same write-and-sync acknowledgment boundary raised main matched median batch throughput at concurrency 8/50/100 from 219/217/219 to 834/4239/4640 requests per second, with repeat gains at 8/100 after storage timing changed. The one-worker audited path was slightly slower; the longer audit-disabled one-worker control had similar median latency and throughput. All 13 process fault checks and 22 KVM/TLS checks passed, including an actual partial write followed by refusal to append or restart. The grouped writer was adopted for the opt-in audit feature. This is HTTP inventory performance, not guest startup or competitor performance.
 
@@ -2771,7 +2771,7 @@ The upload helper now enforces the remaining connected-transfer deadline with so
 
 ### Correction: sandbox control-plane volume routes
 
-The earlier node-only conclusion inspected the general `hv2-api` server rather than the sandbox control plane in `hv2-cluster/src/control.rs`. The sandbox control plane already routes `/volumes`, `/volumes/{id}` and `/volumecontent/{id}/{file,dir,path}`. Management is API-key protected; content uses the volume bearer token checked by the selected node. Rendezvous placement is over volume ID, and list merges duplicate IDs from live nodes. The current matrix and volume guide are corrected. Older journal entries and frozen client archives preserve the mistaken conclusion as historical evidence and must not be used for current routing status.
+The earlier node-only conclusion inspected the general `ih2-api` server rather than the sandbox control plane in `ih2-cluster/src/control.rs`. The sandbox control plane already routes `/volumes`, `/volumes/{id}` and `/volumecontent/{id}/{file,dir,path}`. Management is API-key protected; content uses the volume bearer token checked by the selected node. Rendezvous placement is over volume ID, and list merges duplicate IDs from live nodes. The current matrix and volume guide are corrected. Older journal entries and frozen client archives preserve the mistaken conclusion as historical evidence and must not be used for current routing status.
 
 The [focused control-plane volume test](benchmarks/2026-10-03/control-volume-routing/README.md) passes actual HTTP management/content routing to two protocol nodes, stable placement, binary/query preservation, key/bearer/cluster credential boundaries and duplicate-list merging. This is routing evidence; actual shared-storage failover and control-plane-to-daemon filesystem verification remain incomplete.
 
@@ -2789,15 +2789,15 @@ The real-daemon control-plane test now waits for partial private staging, kills 
 
 ### Integrated volume management CLI (2026-10-03)
 
-`hm sandbox vm volume create/list/inspect/delete` now uses authenticated bounded API requests and validates volume names/IDs. The shipped-binary volume test, all 12 existing VM CLI protocol tests, and real control-router/two-daemon management operations pass. [Frozen CLI evidence](benchmarks/2026-10-03/volume-management-cli/README.md) records exact inputs/source and compatibility. Streaming volume content remains in the separate helper; Redis/new-command TLS and fleet storage guarantees remain incomplete.
+`ih sandbox vm volume create/list/inspect/delete` now uses authenticated bounded API requests and validates volume names/IDs. The shipped-binary volume test, all 12 existing VM CLI protocol tests, and real control-router/two-daemon management operations pass. [Frozen CLI evidence](benchmarks/2026-10-03/volume-management-cli/README.md) records exact inputs/source and compatibility. Streaming volume content remains in the separate helper; Redis/new-command TLS and fleet storage guarantees remain incomplete.
 
 ### Integrated streamed volume upload (2026-10-03)
 
-`hm sandbox vm volume upload` now streams regular files with atomic default, create-only and force options using the volume bearer token and no platform API key. Both shipped volume tests, 12 existing CLI regressions and actual control-router/real-storage uploads pass, including a repeated no-clobber refusal with unchanged bytes. [Frozen streamed upload evidence](benchmarks/2026-10-03/volume-cli-stream-upload/README.md) records source/input identity and scope. Integrated download, new-command TLS, full-size transfer and fleet storage guarantees remain incomplete.
+`ih sandbox vm volume upload` now streams regular files with atomic default, create-only and force options using the volume bearer token and no platform API key. Both shipped volume tests, 12 existing CLI regressions and actual control-router/real-storage uploads pass, including a repeated no-clobber refusal with unchanged bytes. [Frozen streamed upload evidence](benchmarks/2026-10-03/volume-cli-stream-upload/README.md) records source/input identity and scope. Integrated download, new-command TLS, full-size transfer and fleet storage guarantees remain incomplete.
 
 ### Integrated streamed volume download (2026-10-03)
 
-`hm sandbox vm volume download` now stages, syncs and publishes a streamed local file without replacing an existing destination. Four volume CLI tests and 12 existing VM CLI tests pass; actual control-router/real-storage roundtrips verify exact bytes and repeated download refusal. [Frozen download evidence](benchmarks/2026-10-03/volume-cli-stream-download/README.md) includes truncated-response cleanup and input/source identity. New-command TLS, full-size/race injection and power-loss/fleet storage guarantees remain incomplete.
+`ih sandbox vm volume download` now stages, syncs and publishes a streamed local file without replacing an existing destination. Four volume CLI tests and 12 existing VM CLI tests pass; actual control-router/real-storage roundtrips verify exact bytes and repeated download refusal. [Frozen download evidence](benchmarks/2026-10-03/volume-cli-stream-download/README.md) includes truncated-response cleanup and input/source identity. New-command TLS, full-size/race injection and power-loss/fleet storage guarantees remain incomplete.
 
 ### Integrated volume CLI TLS (2026-10-03)
 
@@ -2823,7 +2823,7 @@ A full comparison verifies that current root API/cluster Rust sources and manife
 | Two concurrent peers, 4 KiB datagrams | 1,427.9 | 1,647.3 | +15.4% | [Matched ABBA](benchmarks/2026-10-03/udp-combined-write-4k/README.md) |
 | Eight concurrent peers, 4 KiB datagrams | 3,763.5 | 4,159.5 | +10.5% | [Matched ABBA, median tradeoff](benchmarks/2026-10-03/udp-eight-peer-4k/README.md) |
 
-These compare preserved HyperMachine CLI binaries through fresh HTTPS/mTLS/Redis/KVM stacks, with 1,000 exact replies per peer per cohort and passing correctness/lifecycle checks. Two-peer median latency is mixed; with eight peers the mean of per-peer sample medians rises 5.1% (slower), and P99 is mixed. These short local development-build measurements establish an internal completion-rate improvement; Boxd and exe.dev endpoints were unavailable, so their UDP performance remains unmeasured. Sustained capacity, resource tradeoffs and an across-the-board competitor win remain unproven.
+These compare preserved IronHypervisor CLI binaries through fresh HTTPS/mTLS/Redis/KVM stacks, with 1,000 exact replies per peer per cohort and passing correctness/lifecycle checks. Two-peer median latency is mixed; with eight peers the mean of per-peer sample medians rises 5.1% (slower), and P99 is mixed. These short local development-build measurements establish an internal completion-rate improvement; Boxd and exe.dev endpoints were unavailable, so their UDP performance remains unmeasured. Sustained capacity, resource tradeoffs and an across-the-board competitor win remain unproven.
 
 The subsequent [UDP peer-capacity cleanup](benchmarks/2026-10-03/udp-peer-recovery/README.md) fixes panic/cancellation slot leaks and verifies EOF reconnection. Its [matched development-build comparison](benchmarks/2026-10-03/udp-peer-recovery-performance/README.md) shows a 5.6% completion-rate regression and 6.5% higher mean per-peer sample medians versus the preceding combined-write binary. Earlier optimization numbers concern preserved binaries; they do not demonstrate that the latest binary improves every metric. Release-build evaluation remains pending.
 
@@ -2844,7 +2844,7 @@ Eight peers, 4 KiB payloads, identical development binaries, IPv4 local peers, o
 
 ### Raw-port contract recheck (2026-10-03)
 
-Boxd documents managed public raw ports with stable allocation, optional TCP/UDP on one port, owner-controlled management and reboot persistence ([official documentation](https://docs.boxd.sh/llms-full.txt), Port forwarding). exe.dev documents authenticated additional HTTP proxy ports 3000–9999; only one selected target can be public ([official documentation](https://exe.dev/docs/all), HTTPS proxy / Additional Ports). The reviewed exe.dev page does not establish a native UDP service. These documented capabilities are distinct from HyperMachine's verified local framed tunnels.
+Boxd documents managed public raw ports with stable allocation, optional TCP/UDP on one port, owner-controlled management and reboot persistence ([official documentation](https://docs.boxd.sh/llms-full.txt), Port forwarding). exe.dev documents authenticated additional HTTP proxy ports 3000–9999; only one selected target can be public ([official documentation](https://exe.dev/docs/all), HTTPS proxy / Additional Ports). The reviewed exe.dev page does not establish a native UDP service. These documented capabilities are distinct from IronHypervisor's verified local framed tunnels.
 
 A durable allocation and ownership model is required before native listener wiring can establish parity. Verification must include allocation concurrency, stable restart/reboot identity, protocol updates without port changes, scope/owner refusals, exact datagrams, bounded peer resources, removal and guest-deletion cleanup. An ephemeral loopback listener alone would leave the documented managed-port contract incomplete.
 
@@ -2912,7 +2912,7 @@ Opt-in automatic local registration reconciliation is implemented with bounded r
 
 [Pending-registration idle-eviction starvation is fixed](benchmarks/2026-10-03/pending-registration-idle-eviction/README.md): the selector now skips uncertain guests and can pause an eligible idle guest to admit a replacement. A controlled baseline fails while the fixed daemon passes two 34-check KVM profiles and 58 ordinary tests, preserving pending guests and subsequent recovery. The final fixed profiles verify full cleanup and unchanged input hashes; this is functional availability evidence, not a competitor timing result.
 
-[Matched private/standard receiving TCP costs](benchmarks/2026-10-04/private-transport-comparison/README.md) pass 30 functional checks and 128/128 scored operations on the same KVM target. Private median setup costs an additional 1.54 ms at 64 B and 1.82 ms at one MiB; one-MiB payload echo throughput is approximately equal at 10.35 MiB/s. This measures two HyperMachine receiving paths at concurrency one, excluding the source guest gateway. It adds no competitor ranking or across-the-board performance claim.
+[Matched private/standard receiving TCP costs](benchmarks/2026-10-04/private-transport-comparison/README.md) pass 30 functional checks and 128/128 scored operations on the same KVM target. Private median setup costs an additional 1.54 ms at 64 B and 1.82 ms at one MiB; one-MiB payload echo throughput is approximately equal at 10.35 MiB/s. This measures two IronHypervisor receiving paths at concurrency one, excluding the source guest gateway. It adds no competitor ranking or across-the-board performance claim.
 
 The [unchanged-input transport repeat](benchmarks/2026-10-04/private-transport-repeat/README.md) independently passes another 30 checks and 128/128 scored operations. Private setup P50 remains higher by 1.14 ms at 64 B and 1.61 ms at one MiB; echo throughput remains close. Both cohorts support investigating setup overhead without attributing it to a component or claiming a competitor win.
 
@@ -2961,7 +2961,7 @@ The [unchanged-input transport repeat](benchmarks/2026-10-04/private-transport-r
 | 64 B | 2.278–2.309 | 1.957–1.992 | 0.311–0.329 | 0.005–0.027 |
 | 65,507 B | 2.192–2.193 | 1.830–1.886 | 0.294–0.337 | 0.007–0.025 |
 
-These are separate shared-host cohort medians for internal HyperMachine transports. Source guest latency, sustained throughput, resources, independent hosts and competitor UDP performance remain unmeasured; private setup remains slower.
+These are separate shared-host cohort medians for internal IronHypervisor transports. Source guest latency, sustained throughput, resources, independent hosts and competitor UDP performance remain unmeasured; private setup remains slower.
 
 [Combined receiving private authorization snapshot](benchmarks/2026-10-04/private-route-live-snapshot/README.md) passes 120 cluster tests with owned Redis and 64 ordinary daemon tests. Redis now uses one atomic route/live-node read per fresh barrier, retaining both setup barriers and all authorization gates. This reduces command count; candidate release KVM and latency evidence remains outstanding, so no measured improvement or competitor win is claimed.
 
@@ -3007,7 +3007,7 @@ Serialized MMIO IRQ follow-up: deterministic tests expose both status/line races
 
 Two additional independent original-deadline serialized-IRQ cohorts also pass: three cohorts total cover 60 main-target resumes, each with exact UDP/prior closure, 21 KVM checks and full cleanup. The transport change has red/green concurrent regression proof. Intermittent-stall elimination and CPU superiority remain unproven; earlier failures remain preserved. [Repeated-run evidence](benchmarks/2026-10-04/mmio-irq-order-resume-repeats/README.md).
 
-Full combined-candidate release ABBA now passes 220 KVM checks, 512 scored setup/echo operations and 51,200 exact concurrent datagrams with zero UDP drops/errors and complete cleanup. Independently recomputed target CPU falls from 316.70 to 35.11 ms/MiB (88.91% lower); aggregate throughput rises 3.62%. Candidate measured P50/P95 setup/echo metrics are lower in these cohorts. This accepts a scoped improvement against the owned HyperMachine baseline, not a competitor win or permanent elimination of the lifecycle stall. [Raw comparison and limitations](benchmarks/2026-10-04/mmio-irq-order-release-abba/README.md).
+Full combined-candidate release ABBA now passes 220 KVM checks, 512 scored setup/echo operations and 51,200 exact concurrent datagrams with zero UDP drops/errors and complete cleanup. Independently recomputed target CPU falls from 316.70 to 35.11 ms/MiB (88.91% lower); aggregate throughput rises 3.62%. Candidate measured P50/P95 setup/echo metrics are lower in these cohorts. This accepts a scoped improvement against the owned IronHypervisor baseline, not a competitor win or permanent elimination of the lifecycle stall. [Raw comparison and limitations](benchmarks/2026-10-04/mmio-irq-order-release-abba/README.md).
 
 PCI transport follow-up: three deterministic IRQ/ISR-read/reset tests fail under old ordering and pass with serialization, alongside 16 PCI, 47 selected core, 531 agent and 64 daemon regressions. Real Linux PCI-vsock remains unverified: the guest reaches userspace and starts its agent, but Linux reports no PCI configuration-space access function and the first ping times out. Configuration discovery is the next gap; no PCI runtime win is claimed. [Failure evidence](benchmarks/2026-10-04/pci-guest-discovery/README.md).
 
@@ -3024,7 +3024,7 @@ PCI checkpoint acceptance (2026-10-04) supersedes the preceding fixture failure:
 
 PCI sibling/descendant lifecycle verification: three fresh direct AgentVM/VM runs restore nine guests, pass 174 pings and 378 exact commands, and preserve distinct sibling markers across 30 explicit pause/resume pairs and a second-generation checkpoint. All guests and snapshot outputs are cleaned up; the unchanged default restore profile passes on the same frozen executable. Production sources match the preceding accepted PCI snapshot candidate. This tests direct checkpoint clones, not the sandbox API fork route, managed migration or competitor performance. [Gate and raw evidence](benchmarks/2026-10-04/pci-sibling-descendant/README.md).
 
-PCI sandbox API integration: `hv2-sandboxd --guest-transport pci` selects PCI vsock consistently in the shared template/create/restore builder, with distinct template cache identities. Selected PCI and unchanged default MMIO each pass 27 authenticated owned API checks, including actual two-child/descendant fork, exact write isolation, three disk pause/resume cycles, four deletions and empty inventory. 66 daemon tests pass (2 ignored). Earlier harness failures and recovery/deletion of their paused children are retained. Network-enabled PCI nodes, mixed-transport migration/scheduling and managed competitor performance remain unverified. [Operator guide](GUEST_TRANSPORT.md) and [API evidence](benchmarks/2026-10-04/pci-daemon-api/README.md).
+PCI sandbox API integration: `ih2-sandboxd --guest-transport pci` selects PCI vsock consistently in the shared template/create/restore builder, with distinct template cache identities. Selected PCI and unchanged default MMIO each pass 27 authenticated owned API checks, including actual two-child/descendant fork, exact write isolation, three disk pause/resume cycles, four deletions and empty inventory. 66 daemon tests pass (2 ignored). Earlier harness failures and recovery/deletion of their paused children are retained. Network-enabled PCI nodes, mixed-transport migration/scheduling and managed competitor performance remain unverified. [Operator guide](GUEST_TRANSPORT.md) and [API evidence](benchmarks/2026-10-04/pci-daemon-api/README.md).
 
 Network-enabled PCI sandbox acceptance: two fresh authenticated API profiles pass 56 checks each with PCI vsock plus the MMIO NIC. Fourteen total NIC HTTP requests reach an owned exact-/32 host fixture with unique exact responses and matching receipt, while 28 separate guest-proxy HTTP requests preserve markers across forks and disk resumes. Each profile deletes four sandboxes to an empty inventory. Proxy forwarding uses vsock and is not counted as NIC delivery. No production change or performance win is claimed; mixed-transport migration, other kernels and broader network/policy gates remain unverified. [NIC and proxy evidence](benchmarks/2026-10-04/pci-network-api/README.md).
 
@@ -3032,23 +3032,23 @@ Matched release transport performance (prepared create, C1): one frozen daemon p
 
 Matched cold release transport comparison: --no-template MMIO–PCI–PCI–MMIO passes 72 exact/create/delete gates and 64 scored samples, with 18 Linux loads and zero restores per cohort. MMIO/PCI API-create P50 is 425.68/753.93 ms and P95 2114.16/1346.20 ms; sampled CPU 978.75/570.63 ms and immediately held PSS P50 193.63/163.72 MiB. PCI has slower median cold creation despite faster prepared creation in the separate gate. Host caches are warm, boot arguments differ and these short same-host samples establish no overall or competitor win. [Raw cold samples and verification](benchmarks/2026-10-04/pci-mmio-cold-release-abba/README.md).
 
-Current frozen release versus Firecracker C1 refresh: both engines pass 8/8 matched cold-create-to-exact-command attempts with the same immutable output-drain guest, kernel and eight-CPU affinity. HM/FC readiness P50 is 477.35/445.64 ms; P95/P99 1315.94/1495.04 ms; five-second held PSS medians 151.98/85.88 MiB and incremental PSS 84.92/85.88 MiB. HM retains more process memory and has higher median latency; its lower observed maximum does not establish tail superiority with eight samples. Higher-concurrency October 3 results remain scoped to their older binary. [Fresh matched-engine evidence](benchmarks/2026-10-04/current-release-firecracker-c1/README.md).
+Current frozen release versus Firecracker C1 refresh: both engines pass 8/8 matched cold-create-to-exact-command attempts with the same immutable output-drain guest, kernel and eight-CPU affinity. IH/FC readiness P50 is 477.35/445.64 ms; P95/P99 1315.94/1495.04 ms; five-second held PSS medians 151.98/85.88 MiB and incremental PSS 84.92/85.88 MiB. IH retains more process memory and has higher median latency; its lower observed maximum does not establish tail superiority with eight samples. Higher-concurrency October 3 results remain scoped to their older binary. [Fresh matched-engine evidence](benchmarks/2026-10-04/current-release-firecracker-c1/README.md).
 
-Allocator exploration, current release C1: with MALLOC_ARENA_MAX=2 for the owned HM daemon only, both engines pass 8/8 attempts and clean up. HM/FC five-second held PSS medians are 123.81/85.85 MiB; readiness P50 441.27/470.32 ms and P95/P99 3346.86/1740.96 ms. HM holds less PSS than the separate default-allocator run (151.98 MiB), but a sequential run with observed unrelated host compilation does not isolate causality; maximum latency worsens. No allocator default change or overall win is accepted. Interleaved allocator trials, concurrency and throughput gates remain necessary. [Raw exploratory evidence and verification](benchmarks/2026-10-04/current-release-arena2-c1/README.md).
+Allocator exploration, current release C1: with MALLOC_ARENA_MAX=2 for the owned IH daemon only, both engines pass 8/8 attempts and clean up. IH/FC five-second held PSS medians are 123.81/85.85 MiB; readiness P50 441.27/470.32 ms and P95/P99 3346.86/1740.96 ms. IH holds less PSS than the separate default-allocator run (151.98 MiB), but a sequential run with observed unrelated host compilation does not isolate causality; maximum latency worsens. No allocator default change or overall win is accepted. Interleaved allocator trials, concurrency and throughput gates remain necessary. [Raw exploratory evidence and verification](benchmarks/2026-10-04/current-release-arena2-c1/README.md).
 
-Allocator C1 ABBA follow-up: four fresh equal-length cohorts (default/2/2/default, four pairs each) pass all 32 exact engine attempts and cleanup. Default/limited HM held PSS is 114.42/121.47 MiB, readiness P50 423.26/461.67 ms and P95/P99 574.70/1395.42 ms. The earlier sequential apparent memory benefit does not repeat; no allocator default change is accepted. Per-pair empty/held/post-cleanup measurements expose variable retained memory, but do not establish its cause or longer-run density. [Interleaved evidence and independent verification](benchmarks/2026-10-04/allocator-c1-abba/README.md).
+Allocator C1 ABBA follow-up: four fresh equal-length cohorts (default/2/2/default, four pairs each) pass all 32 exact engine attempts and cleanup. Default/limited IH held PSS is 114.42/121.47 MiB, readiness P50 423.26/461.67 ms and P95/P99 574.70/1395.42 ms. The earlier sequential apparent memory benefit does not repeat; no allocator default change is accepted. Per-pair empty/held/post-cleanup measurements expose variable retained memory, but do not establish its cause or longer-run density. [Interleaved evidence and independent verification](benchmarks/2026-10-04/allocator-c1-abba/README.md).
 
-Fixed mmap-threshold C1 ABBA candidate: default/1MiB/1MiB/default fresh cohorts pass all 32 exact engine attempts. Default/fixed HM held PSS medians are 130.06/93.88 MiB, repeated in both candidate cohorts; empty baseline medians 31.84/10.35 MiB. Readiness P50 is 400.98/396.24 ms and P95/P99 489.57/778.21 ms. Lower memory repeats for this fixture but the maximum worsens; product defaults remain unchanged pending longer lifecycle, concurrency, prepared restore and network CPU/throughput gates. FC still has lower memory and median readiness. [Raw evidence, glibc rationale and independent verification](benchmarks/2026-10-04/mmap-threshold-c1-abba/README.md).
+Fixed mmap-threshold C1 ABBA candidate: default/1MiB/1MiB/default fresh cohorts pass all 32 exact engine attempts. Default/fixed IH held PSS medians are 130.06/93.88 MiB, repeated in both candidate cohorts; empty baseline medians 31.84/10.35 MiB. Readiness P50 is 400.98/396.24 ms and P95/P99 489.57/778.21 ms. Lower memory repeats for this fixture but the maximum worsens; product defaults remain unchanged pending longer lifecycle, concurrency, prepared restore and network CPU/throughput gates. FC still has lower memory and median readiness. [Raw evidence, glibc rationale and independent verification](benchmarks/2026-10-04/mmap-threshold-c1-abba/README.md).
 
-Current-release C8 mmap-threshold ABBA: default/fixed/fixed/default fresh cohorts pass all 256 exact engine attempts (64 per engine per setting) and cleanup. Default/fixed HM held PSS medians are 888.01/680.16 MiB for eight guests; empty baseline medians 200.74/14.80 MiB. Lower memory repeats in both fixed cohorts, but readiness P50 worsens 487.07 to 547.33 ms and P95 529.44 to 892.35 ms. FC held PSS remains about 671 MiB and median readiness about 428-437 ms; its tails vary. This proves a fixture-specific memory/latency tradeoff, not an overall optimization; defaults remain unchanged. [Current C8 raw evidence and independent verification](benchmarks/2026-10-04/mmap-threshold-c8-abba/README.md).
+Current-release C8 mmap-threshold ABBA: default/fixed/fixed/default fresh cohorts pass all 256 exact engine attempts (64 per engine per setting) and cleanup. Default/fixed IH held PSS medians are 888.01/680.16 MiB for eight guests; empty baseline medians 200.74/14.80 MiB. Lower memory repeats in both fixed cohorts, but readiness P50 worsens 487.07 to 547.33 ms and P95 529.44 to 892.35 ms. FC held PSS remains about 671 MiB and median readiness about 428-437 ms; its tails vary. This proves a fixture-specific memory/latency tradeoff, not an overall optimization; defaults remain unchanged. [Current C8 raw evidence and independent verification](benchmarks/2026-10-04/mmap-threshold-c8-abba/README.md).
 
 PCI cold-start improvement: the one-UART/headless keyboard boot bundle reduces matched PCI create P50/P95 from 654.58/765.21 to 378.10/428.37 ms in baseline/candidate/candidate/baseline, with all 72 exact lifecycle gates passing. Sampled CPU is 417.50/390.31 ms per operation; held PSS slightly increases. An explicit PCI template discriminator prevents identical boot arguments from sharing MMIO cache identity; MMIO identity bytes remain stable. Full daemon tests pass 67 (2 ignored); prepared PCI/MMIO APIs pass 28 checks each and network-enabled PCI passes 56. Default remains MMIO; broader kernel, concurrency and managed competitor performance are unverified. [Sources, raw evidence and independent verification](benchmarks/2026-10-04/pci-fastboot/README.md).
 
 PCI boot-change store adoption: old-release-to-candidate PCI and default-MMIO profiles pass 21 checks each on the same owned host/store path. Saved guest memory marker, sandbox ID/access token, fork isolation and two further disk resume cycles per profile survive. PCI keeps its old base alongside the new key; MMIO actually reuses its existing template (zero candidate Linux loads). Both profiles delete two guests, empty inventory, stop both daemon phases normally and remove their owned stores. This closes this exact old-store adoption gate only; general version/host/path migration, network/volume stores and crash recovery remain unverified. [Raw upgrade evidence and verification](benchmarks/2026-10-04/pci-fastboot-store-upgrade/README.md).
 
-Current PCI release versus Firecracker: all 144 matched C1/C8 cold attempts pass. HM/FC readiness P50 is 413.50/381.93 ms at C1 and 520.63/448.77 ms at C8; C8 P95 is 620.84/521.00 ms. Five-second held PSS medians are 145.35/85.87 MiB at C1 and 860.56/670.87 MiB at C8. Actual accepted PCI boot-argument tokens match the FC configuration; both use the same immutable kernel/output-drain guest and eight-CPU affinity, with no allocator experiment or admission budget. Improved PCI still has higher median readiness and held memory; no competitive superiority is established. [Current raw C1/C8 comparison and verification](benchmarks/2026-10-04/current-pci-firecracker/README.md).
+Current PCI release versus Firecracker: all 144 matched C1/C8 cold attempts pass. IH/FC readiness P50 is 413.50/381.93 ms at C1 and 520.63/448.77 ms at C8; C8 P95 is 620.84/521.00 ms. Five-second held PSS medians are 145.35/85.87 MiB at C1 and 860.56/670.87 MiB at C8. Actual accepted PCI boot-argument tokens match the FC configuration; both use the same immutable kernel/output-drain guest and eight-CPU affinity, with no allocator experiment or admission budget. Improved PCI still has higher median readiness and held memory; no competitive superiority is established. [Current raw C1/C8 comparison and verification](benchmarks/2026-10-04/current-pci-firecracker/README.md).
 
-PCI C8 allocator investigation: glibc/jemalloc/jemalloc/glibc passes all 256 exact engine attempts with a frozen local jemalloc 5.3.0 library and child-only background-purge/one-second-decay settings. HM held PSS is 813.29/688.80 MiB pooled, and both candidate cohorts hold less than either glibc cohort. Latency varies substantially by time window; candidate pooled P50 is worse (1233.41 vs 721.82 ms), while FC reference timings also shift. Defaults remain unchanged; no speed, throughput or overall win is accepted. [Raw combined-allocator memory candidate and independent verification](benchmarks/2026-10-04/jemalloc-pci-c8-abba/README.md).
+PCI C8 allocator investigation: glibc/jemalloc/jemalloc/glibc passes all 256 exact engine attempts with a frozen local jemalloc 5.3.0 library and child-only background-purge/one-second-decay settings. IH held PSS is 813.29/688.80 MiB pooled, and both candidate cohorts hold less than either glibc cohort. Latency varies substantially by time window; candidate pooled P50 is worse (1233.41 vs 721.82 ms), while FC reference timings also shift. Defaults remain unchanged; no speed, throughput or overall win is accepted. [Raw combined-allocator memory candidate and independent verification](benchmarks/2026-10-04/jemalloc-pci-c8-abba/README.md).
 
 Durable sharing prerequisite: proxy requests now await an admission hook before backend open/guest wakeup, with default delegation preserving synchronous policies. A delayed-denial HTTP/gRPC regression proves pending and denied admission resolve no backend; all 1070 API library and 31 control-plane integration tests pass, including legacy private web policy checks. No KVM/performance or self-service sharing completion is claimed. Owner-bound Memory/Redis grants, management API/CLI, fail-closed store-backed admission and persistence/real-guest gates remain open. [Compatible source extension and test evidence](benchmarks/2026-10-04/async-proxy-admission/README.md).
 

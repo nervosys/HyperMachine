@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of idle pause on real KVM guests, through the E2B API.
 #
-#   HV2_KERNEL=bzImage HV2_INITRD=guest.cpio.gz tools/e2e-idle-pause.sh path/to/hv2-sandboxd
+#   IH2_KERNEL=bzImage IH2_INITRD=guest.cpio.gz tools/e2e-idle-pause.sh path/to/ih2-sandboxd
 #
 # Needs /dev/kvm, curl and jq. Exits non-zero if any check fails. Takes about
 # two minutes: idle windows are at least 30 s, by design.
@@ -18,9 +18,9 @@
 #
 # Uses ports 13995/13996, not the daemon's defaults, so it can run beside one.
 set -u
-bin=${1:?usage: $0 path/to/hv2-sandboxd}
-: "${HV2_KERNEL:?set HV2_KERNEL}" "${HV2_INITRD:?set HV2_INITRD}"
-export HV2_KERNEL HV2_INITRD
+bin=${1:?usage: $0 path/to/ih2-sandboxd}
+: "${IH2_KERNEL:?set IH2_KERNEL}" "${IH2_INITRD:?set IH2_INITRD}"
+export IH2_KERNEL IH2_INITRD
 
 api=http://127.0.0.1:13995
 proxy=127.0.0.1:13996

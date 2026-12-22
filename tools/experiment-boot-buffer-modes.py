@@ -12,9 +12,9 @@ MODE = '''
 pub(crate) fn borrowed_images_enabled() -> bool {
     static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        let borrowed = std::env::var_os("HM_BOOT_IMAGE_MODE").as_deref()
+        let borrowed = std::env::var_os("IH_BOOT_IMAGE_MODE").as_deref()
             != Some(std::ffi::OsStr::new("owned"));
-        eprintln!("HM_BOOT_IMAGE_MODE={}", if borrowed { "borrowed" } else { "owned" });
+        eprintln!("IH_BOOT_IMAGE_MODE={}", if borrowed { "borrowed" } else { "owned" });
         borrowed
     })
 }
@@ -69,8 +69,8 @@ def generate(root, accepted, candidate, patch):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('verified candidate source differs: ' + name)
-    linux = 'crates/hv2-core/src/boot/linux.rs'
-    source = 'crates/hv2-core/src/boot/source.rs'
+    linux = 'crates/ih2-core/src/boot/linux.rs'
+    source = 'crates/ih2-core/src/boot/source.rs'
     original = {n: (root / n).read_bytes().decode('utf-8') for n in (linux, source)}
     changed = dict(original)
     changed[source] = replace(changed[source], 'use std::path::{Path, PathBuf};', 'use std::path::{Path, PathBuf};\n' + MODE)
@@ -98,7 +98,7 @@ def generate(root, accepted, candidate, patch):
     return {'experiment_only': True, 'production_runtime_changed': False,
             'intervention': 'same_binary_boot_buffer_modes', 'source_files_verified': len(expected),
             'mode_source_sha256': {n: hashlib.sha256((root / n).read_bytes()).hexdigest() for n in candidate_catalog},
-            'mode_environment': 'HM_BOOT_IMAGE_MODE', 'modes': ['owned', 'borrowed'],
+            'mode_environment': 'IH_BOOT_IMAGE_MODE', 'modes': ['owned', 'borrowed'],
             'default_mode': 'borrowed', 'startup_mode_logged_before_scoring': True}
 
 

@@ -53,12 +53,12 @@ def analyze(report, directory):
     paired_gaps=[]
     for pair in range(report['pairs']):
         by={r['engine']:r for r in rows if r['pair']==pair}
-        hm,fc=by['hypermachine'],by['firecracker']
-        categories=set(hm['groups'])|set(fc['groups'])
-        gaps={k:(hm['groups'].get(k,{}).get('Pss_kib',0)-fc['groups'].get(k,{}).get('Pss_kib',0))/1024 for k in sorted(categories)}
-        total=hm['mapping_pss_mib']-fc['mapping_pss_mib']
+        ih,fc=by['hypermachine'],by['firecracker']
+        categories=set(ih['groups'])|set(fc['groups'])
+        gaps={k:(ih['groups'].get(k,{}).get('Pss_kib',0)-fc['groups'].get(k,{}).get('Pss_kib',0))/1024 for k in sorted(categories)}
+        total=ih['mapping_pss_mib']-fc['mapping_pss_mib']
         require(abs(sum(gaps.values())-total)<1e-9,'mapping category gaps do not sum to total')
-        paired_gaps.append({'pair':pair,'hypermachine_minus_firecracker_mapping_pss_mib':total,
+        paired_gaps.append({'pair':pair,'ironhypervisor_minus_firecracker_mapping_pss_mib':total,
                             'category_gaps_mib':gaps})
     return {'diagnostic_only':True,'performance_win_established':False,'runtime_change_adopted':False,'attempts':sum(v['attempted'] for v in checked['engines'].values()),'cleanup_verified':checked['cleanup_verified'],'engines':summary,'batches':rows,'paired_mapping_gaps':paired_gaps,'limitations':['Sequential procfs reads are not atomic and can differ from smaps_rollup','Guest-sized file mappings are candidates identified by size/path, not proven ownership','Private dirty pages include restore writes and guest activity; this does not isolate their causes','Mapping reads extend guest lifetime and cannot be pooled into benchmark latency cohorts']}
 

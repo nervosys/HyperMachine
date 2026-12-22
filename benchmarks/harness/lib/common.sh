@@ -90,7 +90,7 @@ env = {
     "kernel":  run("uname -a"),
     "tools": {},
 }
-for tool in ("qemu-system-x86_64","firecracker","cloud-hypervisor","VBoxManage","hm-cli","sysbench","fio","iperf3","netperf"):
+for tool in ("qemu-system-x86_64","firecracker","cloud-hypervisor","VBoxManage","ih-cli","sysbench","fio","iperf3","netperf"):
     if shutil.which(tool):
         env["tools"][tool] = run(f"{tool} --version 2>&1 | head -1")
     else:

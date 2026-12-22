@@ -21,7 +21,7 @@ def verify(root):
         path=(root/name).resolve();require(path.is_relative_to(root),'archive path escapes')
         require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,'hash mismatch: '+name)
     build=json.loads((root/'build-context.json').read_text());source=json.loads((root/'source-context.json').read_text());accepted_build=json.loads((root/'accepted-build-context.json').read_text())
-    require(source['only_changed_file']=='crates/hv2-sandboxd/src/main.rs' and source['provisional_core_excluded'] is True and source['accepted_source_files']==len(source['accepted_source_sha256'])==550,'source isolation differs')
+    require(source['only_changed_file']=='crates/ih2-sandboxd/src/main.rs' and source['provisional_core_excluded'] is True and source['accepted_source_files']==len(source['accepted_source_sha256'])==550,'source isolation differs')
     require(source['candidate_main_sha256']==build['candidate_main_sha256']==hashes['candidate-main.rs'] and build['limit']==source['limit']==16 and build['build_exit_code']==0,'candidate build binding differs')
     require(build['baseline_sha256']==accepted_build['daemon_sha256'],'accepted baseline differs')
     require(all(source['accepted_source_sha256'][name]==sha for name,sha in accepted_build['clean_boot_sha256'].items()),'clean core differs')

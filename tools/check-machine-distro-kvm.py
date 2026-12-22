@@ -95,7 +95,7 @@ def main():
     report["guest_agent_given"] = args.guest_agent is not None
     if args.guest_agent:
         report["input_sha256"]["guest_agent"] = digest(args.guest_agent)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-distro-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-distro-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(images / "distro.raw")], check=True)
@@ -323,8 +323,8 @@ def main():
                 "kernel": out("uname -r"),
                 "pid_1": out("cat /proc/1/comm"),
                 "nproc": int(out("nproc")),
-                "agent_unit": out("systemctl is-active hv2-guest-agent.service"),
-                "agent_enabled": out("systemctl is-enabled hv2-guest-agent.service"),
+                "agent_unit": out("systemctl is-active ih2-guest-agent.service"),
+                "agent_enabled": out("systemctl is-enabled ih2-guest-agent.service"),
                 "vendor_script_ran": out("ls /var/lib/cloud/instance/scripts/vendor 2>/dev/null | wc -l"),
             }
             assert found["whoami"] == "root" and found["pid_1"] == "systemd", found
@@ -439,7 +439,7 @@ def main():
                 # The agent comes back with the machine, started by systemd:
                 # cloud-init does not install it a second time.
                 waited, refusals = wait_for_exec(240)
-                status, value = run("cat /proc/sys/kernel/random/boot_id | wc -c; systemctl is-active hv2-guest-agent")
+                status, value = run("cat /proc/sys/kernel/random/boot_id | wc -c; systemctl is-active ih2-guest-agent")
                 assert status == 200 and value["stdout"].split()[-1] == "active", (status, value)
                 found["seconds_until_exec_answered_again"] = waited
             if user_data is not None:

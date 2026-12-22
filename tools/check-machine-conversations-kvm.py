@@ -77,14 +77,14 @@ CODEX = r'''#!/bin/sh
 mkdir -p /tmp/standin/codex
 log=/tmp/standin/codex/$$
 printf '%s\n' "$@" > $log.args
-printf '%s' "$HM_PROMPT" > $log.prompt
+printf '%s' "$IH_PROMPT" > $log.prompt
 tid="standin-thread-$$"
 prev=""
 for a in "$@"; do [ "$prev" = "resume" ] && tid="$a"; prev="$a"; done
 echo "{\"type\":\"thread.started\",\"thread_id\":\"$tid\"}"
 echo '{"type":"turn.started"}'
 i=0; while [ $i -lt $((${STANDIN_WORK:-3}*10)) ]; do sleep 0.1; i=$((i+1)); done
-echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"codex heard ${#HM_PROMPT} bytes\"}}"
+echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"codex heard ${#IH_PROMPT} bytes\"}}"
 echo '{"type":"turn.completed"}'
 '''
 
@@ -130,12 +130,12 @@ def main():
               "real_agents": real,
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-conversations-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-conversations-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     if real:
         subprocess.run(["cp", "--sparse=always", str(args.image), str(images / "distro.raw")], check=True)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -445,7 +445,7 @@ def main():
                 deadline = time.monotonic() + 1500
                 while True:
                     status, value = request("POST", f"/machines/{REAL}/exec",
-                                            {"cmd": "test -e /var/lib/hv2/agents-ready", "timeout_secs": 10})
+                                            {"cmd": "test -e /var/lib/ih2/agents-ready", "timeout_secs": 10})
                     if status == 200 and value["exit_code"] == 0:
                         break
                     assert time.monotonic() < deadline, "the agents were not installed"

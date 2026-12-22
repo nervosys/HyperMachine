@@ -13,12 +13,12 @@ Register the control plane with your provider as a web application. Use
 `openid email profile` scopes. Then:
 
 ```sh
-hv2-control-plane ... \
+ih2-control-plane ... \
   --sso-issuer https://accounts.example.com \
-  --sso-client-id hypermachine \
+  --sso-client-id ironhypervisor \
   --sso-client-secret-file /run/secrets/sso-client-secret \
   --sso-redirect-url https://cp.example.com/auth/callback \
-  --sso-members-file /etc/hypermachine/members.json \
+  --sso-members-file /etc/ironhypervisor/members.json \
   --sso-session-key-file /run/secrets/sso-session-key
 ```
 
@@ -59,14 +59,14 @@ policy](API_KEY_ROTATION.md), keyed by email instead of a key digest:
   and back to `/auth/callback`, which sets the session cookie and returns to the
   page asked for. `GET /auth/session` says who you are; `POST /auth/logout` clears
   the cookie.
-- **The CLI:** `hm sandbox vm login` prints a sign-in URL and opens it (pass
+- **The CLI:** `ih sandbox vm login` prints a sign-in URL and opens it (pass
   `--no-browser` to only print it). After you sign in, the browser lands on a
   listener the CLI opened on `127.0.0.1`. The CLI trades the one-time code it
   receives, together with a PKCE verifier that never leaves the process, for a
   session token at `/auth/cli-token`. A code seen in transit is useless without
   the verifier, and it expires in a minute. The token is kept per control plane
   in `sessions.json` beside the CLI's other state (mode 0600 on Unix) and sent
-  as a bearer token whenever `HV2_API_KEY` is not set. `hm sandbox vm logout`
+  as a bearer token whenever `IH2_API_KEY` is not set. `ih sandbox vm logout`
   forgets it.
 - **Scripts:** send a session token as `Authorization: Bearer hms1.…`.
 
@@ -78,7 +78,7 @@ browser and CLI sign-in, the origin check, a non-member, and revocation on reloa
 With `--sso-guest-urls`, which needs proxy TLS and at least one
 `--guest-domain`, a browser at a sandbox's `{port}-{sandbox}.{domain}` URL (or a
 bound custom domain) must be a signed-in member who may view that sandbox. The guest app is then told who they are in
-`X-HyperMachine-User: <verified email>`, as an exe.dev app receives
+`X-IronHypervisor-User: <verified email>`, as an exe.dev app receives
 `X-ExeDev-Email`.
 
 **Guest domains.** A sandbox is named by the first label of its URL alone, so
@@ -100,14 +100,14 @@ program in the guest, and it could keep anything its browser sent. Instead:
 1. A browser at a guest URL with no credential is sent to the control plane's
    `/auth/guest?url=…`. If it has no session there, it signs in first.
 2. If the member may view the sandbox, they get a one-minute handoff token
-   sealed to that one host, and are sent back to `https://{host}/__hm/auth`.
-3. The proxy checks the host is a guest URL (above) and the handoff names it, sets `__Host-hm_guest`
+   sealed to that one host, and are sent back to `https://{host}/__ih/auth`.
+3. The proxy checks the host is a guest URL (above) and the handoff names it, sets `__Host-ih_guest`
    (`Secure`, `HttpOnly`, host-only), and returns the browser to the page it
    asked for.
 4. On every request the proxy checks the host again, checks the pass, looks the member up again, and
    checks they may still view the sandbox. It then removes the pass from the
    request (the guest's own cookies are kept), replaces any client-sent
-   `X-HyperMachine-User`, and forwards.
+   `X-IronHypervisor-User`, and forwards.
 
 **Who may view a sandbox:**
 
@@ -128,8 +128,8 @@ Envd's own port keeps its per-sandbox token and is not affected.
   published keys, which are refetched when a token names a key not seen before.
   The check covers exact issuer, audience (and `azp`), expiry, issue time and
   nonce. `none`, `HS256` and every other algorithm are refused. See
-  [`crates/hv2-cluster/src/sso.rs`](../crates/hv2-cluster/src/sso.rs).
-- **The session cookie.** It is `__Host-hm_session`: `Secure`, `HttpOnly`,
+  [`crates/ih2-cluster/src/sso.rs`](../crates/ih2-cluster/src/sso.rs).
+- **The session cookie.** It is `__Host-ih_session`: `Secure`, `HttpOnly`,
   `SameSite=Lax`, host-only, so sandbox hosts never receive it.
 - **Cross-site changes.** A request authenticated by the cookie that changes
   anything must carry an `Origin` matching the redirect URL's. Sandboxes serve

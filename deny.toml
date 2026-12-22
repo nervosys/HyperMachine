@@ -9,17 +9,17 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 
 # Ignore specific advisories (with justification)
 ignore = [
-    # bincode 1.x is unmaintained. hv2-core depends on it directly, for
+    # bincode 1.x is unmaintained. ih2-core depends on it directly, for
     # snapshot serialisation; it is stable and carries no known advisory.
     "RUSTSEC-2025-0141",
 
     # paste is archived but has no known vulnerabilities
-    # Used as a transitive dep by image/rav1e, reached through eframe in hm-gui
+    # Used as a transitive dep by image/rav1e, reached through eframe in ih-gui
     "RUSTSEC-2024-0436",
 
     # RUSTSEC-2023-0071 (Marvin, the timing sidechannel in the `rsa` crate) was
     # ignored here, with a note reading "tracked for migration once a
-    # constant-time release ships". The migration happened: `hv2-core` now uses
+    # constant-time release ships". The migration happened: `ih2-core` now uses
     # IronCrypto's `ic-rsa`, whose private-key path is constant-time in `d`, and
     # the `rsa` crate is no longer in Cargo.lock at all. The ignore is gone with
     # it rather than left behind to suppress an advisory nothing can raise.
@@ -48,7 +48,7 @@ ignore = [
 
     # zvariant, zvariant_derive and zbus_names are marked unmaintained (first
     # seen by CI on 2026-10-17, with no change to Cargo.lock). Transitive via
-    # zbus, atspi and ashpd, reached only through eframe and rfd in hm-gui
+    # zbus, atspi and ashpd, reached only through eframe and rfd in ih-gui
     # (the Linux desktop accessibility and file-dialog stack). No known
     # vulnerability, and "no safe upgrade is available".
     "RUSTSEC-2026-0370",
@@ -58,14 +58,14 @@ ignore = [
     # chrono and chrono-tz are marked unmaintained (first seen by CI on
     # 2026-11-17, with no change to Cargo.lock). chrono is a direct dependency
     # of about twenty workspace crates for timestamps; chrono-tz only of
-    # hv2-jobs, for cron schedules in named time zones. No known vulnerability,
+    # ih2-jobs, for cron schedules in named time zones. No known vulnerability,
     # and "no safe upgrade is available". Replacing them (jiff or time) is a
     # migration of its own, not something to fold into a security fix.
     "RUSTSEC-2026-0543",
     "RUSTSEC-2026-0555",
 
     # unsafe-libyaml is unmaintained (a C libyaml transliteration, unsafe).
-    # Via serde_yaml_ng, which hm-cli uses only to read the compose file the
+    # Via serde_yaml_ng, which ih-cli uses only to read the compose file the
     # user names on the command line. No known vulnerability; the input is a
     # local file, but a compose file taken from an untrusted repository is
     # parsed by it, so replace it if a maintained pure-Rust parser appears.
@@ -88,7 +88,7 @@ allow = [
     "AGPL-3.0-only",
     # IronCrypto (ic-rsa, ic-core) is "or-later" where this repo is "only".
     # Same copyleft and the same owner, and this workspace is itself AGPL, so
-    # the obligation it carries is one HyperMachine already has.
+    # the obligation it carries is one IronHypervisor already has.
     "AGPL-3.0-or-later",
     "LicenseRef-Commercial",
     "GPL-3.0-only",

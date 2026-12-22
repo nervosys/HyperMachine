@@ -1,0 +1,130 @@
+{{- if and (not .Values.auth.legacyAdminEnabled) (not .Values.auth.apiKeysSecret) }}
+{{- fail "auth.apiKeysSecret is required when auth.legacyAdminEnabled is false" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ih2.name" . }}-control-plane
+  labels: {{- include "ih2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  replicas: {{ .Values.controlPlane.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: control-plane
+  template:
+    metadata:
+      labels: {{- include "ih2.labels" . | nindent 8 }}
+        app.kubernetes.io/component: control-plane
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "5980"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: control-plane
+          image: {{ .Values.image.controlPlane }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --store
+            - {{ include "ih2.storeUrl" (dict "root" . "user" "ih2-control-plane") | quote }}
+            - --namespace
+            - {{ .Values.store.namespace | quote }}
+            - --port
+            - "5980"
+            - --proxy-port
+            - "5981"
+            - --reap-interval
+            - {{ .Values.controlPlane.reapIntervalSeconds | quote }}
+            {{- if .Values.auth.apiKeysSecret }}
+            - --api-keys-file
+            - /etc/ih2-api-keys/keys.json
+            {{- end }}
+            {{- with .Values.identity.issuer }}
+            - --identity-issuer
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.mtls.controlPlaneSecret }}
+            - --mtls-ca
+            - /etc/ih2-mtls/ca.crt
+            - --mtls-cert
+            - /etc/ih2-mtls/tls.crt
+            - --mtls-key
+            - /etc/ih2-mtls/tls.key
+            {{- end }}
+          env:
+            {{- if .Values.auth.legacyAdminEnabled }}
+            - name: IH2_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "ih2.secretName" . }}, key: api-key } }
+            {{- end }}
+            - name: IH2_CLUSTER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "ih2.secretName" . }}, key: cluster-token } }
+            - name: IH2_STORE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ih2.secretName" . }}, key: store-password-control-plane } }
+            {{- if .Values.store.tlsSecret }}
+            # For a rediss:// store: its CA, and this pod's client certificate.
+            - { name: IH2_STORE_CA, value: /etc/ih2-store-tls/ca.crt }
+            - { name: IH2_STORE_CERT, value: /etc/ih2-store-tls/tls.crt }
+            - { name: IH2_STORE_KEY, value: /etc/ih2-store-tls/tls.key }
+            {{- end }}
+          ports:
+            - { name: api, containerPort: 5980 }
+            - { name: envd, containerPort: 5981 }
+          readinessProbe:
+            httpGet: { path: /health, port: api }
+          livenessProbe:
+            httpGet: { path: /health, port: api }
+            periodSeconds: 20
+          resources: {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          {{- if or .Values.mtls.controlPlaneSecret .Values.store.tlsSecret .Values.auth.apiKeysSecret }}
+          volumeMounts:
+            {{- if .Values.auth.apiKeysSecret }}
+            - { name: api-keys, mountPath: /etc/ih2-api-keys, readOnly: true }
+            {{- end }}
+            {{- if .Values.mtls.controlPlaneSecret }}
+            - { name: mtls, mountPath: /etc/ih2-mtls, readOnly: true }
+            {{- end }}
+            {{- if .Values.store.tlsSecret }}
+            - { name: store-tls, mountPath: /etc/ih2-store-tls, readOnly: true }
+            {{- end }}
+      volumes:
+        {{- if .Values.auth.apiKeysSecret }}
+        - name: api-keys
+          secret:
+            secretName: {{ .Values.auth.apiKeysSecret | quote }}
+            items:
+              - { key: {{ .Values.auth.apiKeysSecretKey | quote }}, path: keys.json }
+        {{- end }}
+        {{- if .Values.mtls.controlPlaneSecret }}
+        - name: mtls
+          secret: { secretName: {{ .Values.mtls.controlPlaneSecret | quote }} }
+        {{- end }}
+        {{- if .Values.store.tlsSecret }}
+        - name: store-tls
+          secret: { secretName: {{ .Values.store.tlsSecret | quote }} }
+        {{- end }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ih2.name" . }}
+  labels: {{- include "ih2.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.controlPlane.service.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: control-plane
+  ports:
+    # E2B_API_URL points here.
+    - { name: api, port: {{ .Values.controlPlane.service.apiPort }}, targetPort: api }
+    # E2B_SANDBOX_URL (or *.E2B_DOMAIN behind an ingress) points here.
+    - { name: envd, port: {{ .Values.controlPlane.service.proxyPort }}, targetPort: envd }

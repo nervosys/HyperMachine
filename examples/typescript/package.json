@@ -1,15 +1,15 @@
 {
-    "name": "hypermachine-client",
+    "name": "ironhypervisor-client",
     "version": "0.1.0",
-    "description": "TypeScript client for HyperMachine MCP HTTP server",
-    "main": "dist/hypermachine-client.js",
-    "types": "dist/hypermachine-client.d.ts",
+    "description": "TypeScript client for IronHypervisor MCP HTTP server",
+    "main": "dist/ironhypervisor-client.js",
+    "types": "dist/ironhypervisor-client.d.ts",
     "scripts": {
         "build": "tsc",
-        "example": "npx ts-node hypermachine-client.ts"
+        "example": "npx ts-node ironhypervisor-client.ts"
     },
     "keywords": [
-        "hypermachine",
+        "ironhypervisor",
         "mcp",
         "vm",
         "hypervisor",

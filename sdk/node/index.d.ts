@@ -1,4 +1,4 @@
-// Types for the request and response of `hm sandbox exec`, version 1.
+// Types for the request and response of `ih sandbox exec`, version 1.
 // The format's own definition is docs/schemas/sandbox-request-v1.schema.json.
 
 /** The request format this client writes. */
@@ -92,7 +92,7 @@ export interface Result {
   controls: ControlReport[];
 }
 
-/** What `hm sandbox exec` answers when the run did not happen. */
+/** What `ih sandbox exec` answers when the run did not happen. */
 export interface Refusal {
   version: 1;
   error: {
@@ -105,11 +105,11 @@ export interface Refusal {
 }
 
 export interface Options {
-  /** The `hm` binary. By default `HM_BIN`, then `hm` on `PATH`. */
-  hm?: string;
+  /** The `ih` binary. By default `IH_BIN`, then `ih` on `PATH`. */
+  ih?: string;
 }
 
-/** `hm` could not be run, or did not answer as `hm sandbox exec` does. */
+/** `ih` could not be run, or did not answer as `ih sandbox exec` does. */
 export class SandboxError extends Error {}
 
 /** The run did not happen. Nothing ran. */
@@ -121,6 +121,6 @@ export class SandboxRefused extends SandboxError {
 /**
  * Run one request. Resolves for any run that happened, whatever the
  * workload's exit; rejects with `SandboxRefused` when it did not happen and
- * with `SandboxError` when `hm` could not be used.
+ * with `SandboxError` when `ih` could not be used.
  */
 export function run(request: Request, options?: Options): Promise<Result>;

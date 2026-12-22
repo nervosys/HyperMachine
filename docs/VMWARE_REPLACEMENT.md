@@ -1,6 +1,6 @@
-# HyperMachine as a VMware replacement on AWS GovCloud
+# IronHypervisor as a VMware replacement on AWS GovCloud
 
-**Goal:** run HyperMachine where an organisation runs vSphere (ESXi hosts managed by
+**Goal:** run IronHypervisor where an organisation runs vSphere (ESXi hosts managed by
 vCenter): long-lived, general-purpose VMs, on a fleet of EC2 bare-metal hosts in AWS
 GovCloud (US). It must meet FedRAMP High / DoD IL4–5 expectations for cryptography,
 encryption at rest, audit and hardening.
@@ -11,14 +11,14 @@ that is archived under `docs/benchmarks/`.
 
 ## Where it starts (2026-10-07)
 
-HyperMachine today is an ephemeral microVM **sandbox** platform. It is fast KVM boot,
+IronHypervisor today is an ephemeral microVM **sandbox** platform. It is fast KVM boot,
 fork and checkpoints, teams, SSO, egress policy and block disks, built for E2B-style
 workloads. Against vSphere and GovCloud, the gaps found were:
 
 - **VMs:** sandboxes have a 24 h lifetime cap and a RAM root filesystem, boot only a
   Linux kernel and initramfs, and do not survive a host restart.
 - **Boot:**
-  - there is no UEFI/BIOS firmware path; `hv2-core/src/uefi` is type models only;
+  - there is no UEFI/BIOS firmware path; `ih2-core/src/uefi` is type models only;
   - there is no ISO install path;
   - disks are raw only (QCOW2 and VHDX are header parsers; there is no VMDK).
 - **Operations:**
@@ -64,7 +64,7 @@ Status is one of: not started, in progress, done (with evidence link).
 
 | Item | Status |
 |---|---|
-| A VM object separate from sandboxes: a definition, persistent state, no lifetime cap | **done**: [machines](MACHINES.md), [verified on real KVM](benchmarks/2026-10-07/machines-kvm/README.md) on a node and [through the control plane with two teams](benchmarks/2026-10-08/machines-cluster-kvm/README.md). The KVM run had one node; placement and lookup across several nodes are covered by a test against stand-in nodes. `hm sandbox vm machine` drives them from the CLI. No events for machines yet |
+| A VM object separate from sandboxes: a definition, persistent state, no lifetime cap | **done**: [machines](MACHINES.md), [verified on real KVM](benchmarks/2026-10-07/machines-kvm/README.md) on a node and [through the control plane with two teams](benchmarks/2026-10-08/machines-cluster-kvm/README.md). The KVM run had one node; placement and lookup across several nodes are covered by a test against stand-in nodes. `ih sandbox vm machine` drives them from the CLI. No events for machines yet |
 | Boot from a persistent root disk (raw), with root on `/dev/vda` | **done**: an ext4 root disk made from any template, [verified on real KVM](benchmarks/2026-10-07/machines-kvm/README.md) |
 | Restart policy and autostart; VMs come back after a host or daemon restart | **done for daemon restarts**, [verified on real KVM](benchmarks/2026-10-07/machines-kvm/README.md). A host reboot is not yet tested |
 | A network for a machine | **partial**: one NIC behind the node's egress gateway, with allow and deny rules kept with the machine, [verified on real KVM](benchmarks/2026-10-08/machine-network-kvm/README.md). Egress only: nothing can connect in, and bridged or VLAN networking is a Phase 3 item |
@@ -77,7 +77,7 @@ Status is one of: not started, in progress, done (with evidence link).
 | Item | Status |
 |---|---|
 | TLS through AWS-LC's FIPS module, with suites and groups restricted to approved ones | **done** in the [FIPS build](FIPS.md). The full suites of the six crates that carry the feature pass under it when run by hand (1,853 tests on Linux, 2026-10-08); CI runs only the provider tests under it. Distributing FIPS binaries waits on a licensing decision (`aws-lc-fips-sys` carries the OpenSSL license) |
-| A `--fips` strict mode in every binary that refuses non-approved algorithms | **partial**: `--fips` on `hv2-control-plane` and `hv2-sandboxd` refuses a non-FIPS build. It covers TLS only; [non-TLS primitives](FIPS.md#what-it-does-not-cover-yet) still run outside a validated module |
+| A `--fips` strict mode in every binary that refuses non-approved algorithms | **partial**: `--fips` on `ih2-control-plane` and `ih2-sandboxd` refuses a non-FIPS build. It covers TLS only; [non-TLS primitives](FIPS.md#what-it-does-not-cover-yet) still run outside a validated module |
 | Encryption at rest: KMS envelope keys for snapshots, memory images, disks and volumes; encrypted EBS | not started |
 | GovCloud infrastructure: partition-aware, private-only, IMDSv2, VPC endpoints, KMS; a hardened AMI | not started |
 | VMM isolation: per-VM unprivileged process, seccomp, no privileged root | not started |
@@ -93,7 +93,7 @@ Status is one of: not started, in progress, done (with evidence link).
 | Resource-aware placement (CPU, memory, affinity) | not started |
 | Shared datastores (EBS, FSx or Ceph); several disks per VM; hot-plug over virtio-pci | not started |
 | Several NICs per VM; bridged and VLAN networking; IPAM | not started |
-| Disk snapshots and clones | **partial**: snapshots exist for a stopped [machine's disk](MACHINES.md#snapshots) (`crates/hv2-sandboxd/src/machines/snapshots.rs`): taken, restored and downloaded as a raw image, files and not memory, refused while the machine runs; their files are read without booting it. [Checked on KVM](benchmarks/2026-10-12/machine-snapshots-kvm/README.md) in one run of 7 checks on a template machine with a 1 GiB disk on ext4, so block sharing on XFS or Btrfs was not run; a machine from a disk image, large disks, the control plane and an interrupted snapshot are not shown there. File reads of a snapshot: [snapshot-files-kvm](benchmarks/2026-10-12/snapshot-files-kvm/README.md); archive: [machine-snapshot-archive-kvm](benchmarks/2026-10-22/machine-snapshot-archive-kvm/README.md). Snapshots of a running machine, with memory, and clones: not started. Resizing a stopped machine (`resize.rs`) is a separate item, [checked on KVM](benchmarks/2026-10-11/machine-resize-kvm/README.md) in one run |
+| Disk snapshots and clones | **partial**: snapshots exist for a stopped [machine's disk](MACHINES.md#snapshots) (`crates/ih2-sandboxd/src/machines/snapshots.rs`): taken, restored and downloaded as a raw image, files and not memory, refused while the machine runs; their files are read without booting it. [Checked on KVM](benchmarks/2026-10-12/machine-snapshots-kvm/README.md) in one run of 7 checks on a template machine with a 1 GiB disk on ext4, so block sharing on XFS or Btrfs was not run; a machine from a disk image, large disks, the control plane and an interrupted snapshot are not shown there. File reads of a snapshot: [snapshot-files-kvm](benchmarks/2026-10-12/snapshot-files-kvm/README.md); archive: [machine-snapshot-archive-kvm](benchmarks/2026-10-22/machine-snapshot-archive-kvm/README.md). Snapshots of a running machine, with memory, and clones: not started. Resizing a stopped machine (`resize.rs`) is a separate item, [checked on KVM](benchmarks/2026-10-11/machine-resize-kvm/README.md) in one run |
 | VMDK and OVA import | not started |
 
 ### Phase 4: Enterprise and Windows

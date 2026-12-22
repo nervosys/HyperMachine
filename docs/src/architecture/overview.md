@@ -1,6 +1,6 @@
 # Architecture Overview
 
-HyperMachine is a modular hypervisor framework supporting both Type-1 (bare-metal) and Type-2 (hosted) virtualization.
+IronHypervisor is a modular hypervisor framework supporting both Type-1 (bare-metal) and Type-2 (hosted) virtualization.
 
 ## System Architecture
 
@@ -15,8 +15,8 @@ HyperMachine is a modular hypervisor framework supporting both Type-1 (bare-meta
 |     CPU     |     GPU     |   Network   |     Memory     |
 |  Emulation  |   Vulkan    |   TAP/TUN   |   Management   |
 +-------------+-------------+-------------+----------------+
-|                     HyperMachine Core                    |
-|         HV2 (KVM/WHPX/HVF) - HV1 (VMX/SVM bare-metal)  |
+|                     IronHypervisor Core                    |
+|         IH2 (KVM/WHPX/HVF) - IH1 (VMX/SVM bare-metal)  |
 +---------------------------------------------------------+
 |                      Hardware                            |
 |          CPU (VT-x/AMD-V) - GPU - NIC - Storage         |
@@ -25,7 +25,7 @@ HyperMachine is a modular hypervisor framework supporting both Type-1 (bare-meta
 
 ## Components
 
-### HyperMachine Core (`hv2-core`)
+### IronHypervisor Core (`ih2-core`)
 
 The core virtualization engine providing:
 
@@ -34,7 +34,7 @@ The core virtualization engine providing:
 - **Device Emulation** - virtio devices, ACPI, PCI passthrough
 - **Interrupt Handling** - APIC emulation, MSI/MSI-X support
 
-### Type-1 Hypervisor (`hv1-boot`)
+### Type-1 Hypervisor (`ih1-boot`)
 
 Bare-metal hypervisor booting directly on hardware:
 
@@ -43,7 +43,7 @@ Bare-metal hypervisor booting directly on hardware:
 - Minimal attack surface
 - Suitable for high-security deployments
 
-### Type-2 Hypervisor (`hv2-core`)
+### Type-2 Hypervisor (`ih2-core`)
 
 Hosted hypervisor running on existing OS:
 
@@ -51,7 +51,7 @@ Hosted hypervisor running on existing OS:
 - Easy installation and integration
 - Suitable for development and general use
 
-### API Layer (`hv2-api`)
+### API Layer (`ih2-api`)
 
 Multiple API interfaces for different use cases:
 
@@ -59,7 +59,7 @@ Multiple API interfaces for different use cases:
 - **gRPC API** - High-performance binary protocol
 - **WebSocket** - Real-time streaming and console access
 
-### AI Agent Interface (`hv2-agent`)
+### AI Agent Interface (`ih2-agent`)
 
 Specialized layer for AI agent integration:
 
@@ -67,7 +67,7 @@ Specialized layer for AI agent integration:
 - **Tool Definitions** - Native formats for OpenAI, Anthropic, Google
 - **Semantic Operations** - High-level VM operations as tools
 
-### CLI & GUI (`hm-cli`, `hm-gui`)
+### CLI & GUI (`ih-cli`, `ih-gui`)
 
 User interfaces:
 
@@ -110,17 +110,17 @@ User interfaces:
 
 ```
 crates/
-├── hm-cli          # CLI application + MCP server
-├── hm-gui          # Desktop GUI with automation API
-├── hv1-boot        # Type-1 bare-metal bootloader
-├── hv2-core        # Core virtualization engine
+├── ih-cli          # CLI application + MCP server
+├── ih-gui          # Desktop GUI with automation API
+├── ih1-boot        # Type-1 bare-metal bootloader
+├── ih2-core        # Core virtualization engine
 │   ├── cpu/        # CPU emulation and VMX/SVM
 │   ├── memory/     # Memory management
 │   ├── device/     # Device emulation
 │   ├── crypto/     # FIPS 140-3 cryptography
 │   └── network/    # Network stack
-├── hv2-api         # REST/gRPC API layer
-└── hv2-agent       # AI agent interface
+├── ih2-api         # REST/gRPC API layer
+└── ih2-agent       # AI agent interface
 ```
 
 ## Platform Support

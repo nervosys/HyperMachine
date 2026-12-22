@@ -1,4 +1,4 @@
-# HyperMachine Security Audit Report
+# IronHypervisor Security Audit Report
 
 > **Superseded by [`SECURITY_AUDIT_2026-09-16.md`](SECURITY_AUDIT_2026-09-16.md).**
 > This report is kept unedited as a record of 2026-02-02. Two of its statements
@@ -15,7 +15,7 @@
 
 ## Executive Summary
 
-This document provides a comprehensive security audit of HyperMachine, covering:
+This document provides a comprehensive security audit of IronHypervisor, covering:
 - Dependency vulnerability analysis (CVE/RUSTSEC)
 - Code security assessment
 - Attack surface analysis
@@ -63,8 +63,8 @@ These are transitive dependencies with no security vulnerabilities, only mainten
 
 | ID                | Crate   | Version | Root Cause                          | Risk Assessment                  |
 | ----------------- | ------- | ------- | ----------------------------------- | -------------------------------- |
-| RUSTSEC-2025-0141 | bincode | 1.3.3   | direct dependency of hv2-core       | Low - stable, serialization only |
-| RUSTSEC-2024-0436 | paste   | 1.0.15  | image/rav1e → eframe → hm-gui       | Low - macro utility, no CVEs     |
+| RUSTSEC-2025-0141 | bincode | 1.3.3   | direct dependency of ih2-core       | Low - stable, serialization only |
+| RUSTSEC-2024-0436 | paste   | 1.0.15  | image/rav1e → eframe → ih-gui       | Low - macro utility, no CVEs     |
 
 `fxhash` (RUSTSEC-2025-0057) and `instant` (RUSTSEC-2024-0384) were listed here
 previously. Neither is in the dependency graph any more: `fxhash` arrived through
@@ -99,12 +99,12 @@ audit_frequency = "weekly"
 
 | Component | Unsafe Blocks | Justification           | Audit Status |
 | --------- | ------------- | ----------------------- | ------------ |
-| hv1-core  | ~50           | Hardware VMX/SVM access | ✅ Reviewed   |
-| hv1-boot  | ~20           | Bootloader primitives   | ✅ Reviewed   |
-| hv2-core  | 0             | Pure safe Rust          | ✅ Auto-safe  |
-| hv2-agent | 0             | Pure safe Rust          | ✅ Auto-safe  |
-| hv2-api   | 0             | Pure safe Rust          | ✅ Auto-safe  |
-| hm-cli    | 0             | Pure safe Rust          | ✅ Auto-safe  |
+| ih1-core  | ~50           | Hardware VMX/SVM access | ✅ Reviewed   |
+| ih1-boot  | ~20           | Bootloader primitives   | ✅ Reviewed   |
+| ih2-core  | 0             | Pure safe Rust          | ✅ Auto-safe  |
+| ih2-agent | 0             | Pure safe Rust          | ✅ Auto-safe  |
+| ih2-api   | 0             | Pure safe Rust          | ✅ Auto-safe  |
+| ih-cli    | 0             | Pure safe Rust          | ✅ Auto-safe  |
 
 **Unsafe Code Guidelines:**
 - All unsafe blocks documented with `// SAFETY:` comments
@@ -133,7 +133,7 @@ audit_frequency = "weekly"
 
 ## 3. Attack Surface Analysis
 
-### 3.1 Type-1 Hypervisor (HV1)
+### 3.1 Type-1 Hypervisor (IH1)
 
 | Attack Vector                   | Exposure          | Mitigation                        |
 | ------------------------------- | ----------------- | --------------------------------- |
@@ -143,7 +143,7 @@ audit_frequency = "weekly"
 | Malicious firmware              | Boot chain        | Secure Boot validation            |
 | Hypervisor memory corruption    | Ring -1           | W^X enforcement, guard pages      |
 
-### 3.2 Type-2 Hypervisor (HV2)
+### 3.2 Type-2 Hypervisor (IH2)
 
 | Attack Vector         | Exposure      | Mitigation                              |
 | --------------------- | ------------- | --------------------------------------- |
@@ -260,7 +260,7 @@ warning: 4 allowed warnings found
 ---
 
 **Document Control:**
-- Author: HyperMachine Security Team
+- Author: IronHypervisor Security Team
 - Reviewers: CTO, VP Engineering
 - Approval: Security Review Board
 - Next Review: 2026-03-02

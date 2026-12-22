@@ -14,7 +14,7 @@ gc=importlib.util.module_from_spec(spec);spec.loader.exec_module(gc)
 
 class CollectionTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix='hm-image-gc-')
+        self.temp=tempfile.TemporaryDirectory(prefix='ih-image-gc-')
         self.root=Path(self.temp.name);(self.root/'.backup.lock').touch()
         (self.root/'snapshots').mkdir();(self.root/'paused').mkdir()
         self.image=self.root/'snapshots'/('source-'+'a'*32+'.snap.mem')

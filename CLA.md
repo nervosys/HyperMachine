@@ -1,8 +1,8 @@
 # Contributor License Agreement (CLA)
 
-**HyperMachine — NERVOSYS, LLC Contributor License Agreement v1.0**
+**IronHypervisor — NERVOSYS, LLC Contributor License Agreement v1.0**
 
-Thank you for your interest in contributing to HyperMachine, a project
+Thank you for your interest in contributing to IronHypervisor, a project
 maintained by NERVOSYS, LLC ("Nervosys", "We", "Us", or "the Project").
 This Contributor License Agreement ("Agreement") documents the rights
 granted by contributors to Nervosys.
@@ -51,7 +51,7 @@ work to which such Contribution(s) was submitted.
 
 ## 4. Dual-License Authorization
 
-You understand and agree that HyperMachine is dual-licensed under the GNU
+You understand and agree that IronHypervisor is dual-licensed under the GNU
 Affero General Public License v3 (AGPL-3.0) and a separate Commercial
 License. You expressly authorize Nervosys to distribute Your Contributions
 under either or both of these licenses, including the Commercial License
@@ -103,7 +103,7 @@ respect.
 
 ## 9. Agreement
 
-By submitting a pull request or other Contribution to HyperMachine, You
+By submitting a pull request or other Contribution to IronHypervisor, You
 indicate Your acceptance of this Contributor License Agreement. All
 contributors are required to sign this CLA before their contributions can
 be merged.

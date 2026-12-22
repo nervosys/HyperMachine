@@ -17,13 +17,13 @@ def main():
     spec = importlib.util.spec_from_file_location('prepared_boot_probe', Path(__file__).with_name('bench-prepared-engines.py'))
     warm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(warm)
-    binary = args.hypermachine.resolve(strict=True)
+    binary = args.ironhypervisor.resolve(strict=True)
     original_popen, original_argv = warm.subprocess.Popen, sys.argv
     launches = []
 
     def popen(argv, **kwargs):
         if Path(argv[0]).resolve() == binary:
-            kwargs['env'] = {**kwargs['env'], 'HM_BOOT_ALLOC_DIAGNOSTIC': '1'}
+            kwargs['env'] = {**kwargs['env'], 'IH_BOOT_ALLOC_DIAGNOSTIC': '1'}
             process = original_popen(argv, **kwargs)
             launches.append(process)
             return process
@@ -45,7 +45,7 @@ def main():
     cohort = json.loads(prepared.read_text())
     events = []
     for line in cohort.get('readiness_diagnostics', {}).get('node_log', '').splitlines():
-        if line.startswith('HM_BOOT_ALLOC '):
+        if line.startswith('IH_BOOT_ALLOC '):
             row = dict(field.split('=', 1) for field in line.split()[1:])
             events.append({key: value if key == 'stage' else int(value) for key, value in row.items()})
     required = {'image-read-before', 'image-read-live', 'highest-before', 'highest-live',

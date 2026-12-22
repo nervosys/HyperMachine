@@ -21,7 +21,7 @@ def verify(root):
         require(path.is_relative_to(root), 'manifest escapes archive')
         require(hashlib.sha256(path.read_bytes()).hexdigest() == expected, 'hash mismatch: '+name)
     context = json.loads((root/'build-context.json').read_text())
-    require(hashes['compiled-main.rs'] == context['compiled_overlays']['crates/hv2-sandboxd/src/main.rs'], 'compiled main differs')
+    require(hashes['compiled-main.rs'] == context['compiled_overlays']['crates/ih2-sandboxd/src/main.rs'], 'compiled main differs')
     spec = importlib.util.spec_from_file_location('frozen_budget_memory', root/'analyze-cold-budget-memory.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     attempts, cohorts, cleanup = 0, 0, True

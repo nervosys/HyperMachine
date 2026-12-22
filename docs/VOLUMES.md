@@ -1,7 +1,7 @@
 # Persistent shared volumes
 
 Volume management and content APIs are exposed by Linux sandbox nodes and
-forwarded by the sandbox control plane (`hv2-cluster`). Management requires an
+forwarded by the sandbox control plane (`ih2-cluster`). Management requires an
 authorized API key; content requests use the volume bearer token. The control
 plane chooses a live node by rendezvous hashing of the volume ID and forwards
 the query and streaming body. All eligible nodes must share the intended volume
@@ -50,9 +50,9 @@ node:
     claimName: sandbox-snapshots
 ```
 
-`volumeStore.claimName` mounts at `/var/lib/hv2-volumes` and configures
+`volumeStore.claimName` mounts at `/var/lib/ih2-volumes` and configures
 `--volume-dir`. `snapshotStore.claimName` mounts separately at
-`/var/lib/hv2-store`. Either can be configured alone. With only the snapshot
+`/var/lib/ih2-store`. Either can be configured alone. With only the snapshot
 claim, the existing `volumes/` fallback remains. With neither claim, volumes do
 not survive pod replacement.
 
@@ -99,7 +99,7 @@ Successful content uploads flush buffered writes, apply requested ownership/mode
 
 Use `PUT /volumecontent/{id}/file?path=/your/file&atomic=true` to preserve the previous file until the entire replacement is written and synced. Combine with `force=true` to create missing parent directories. Default uploads continue streaming in place. Atomic mode publishes a new inode; already-open readers and hard links retain the old inode. The replacement uses mode `0644` and service ownership unless `mode`, `uid` or `gid` are supplied, rather than inheriting old-file metadata.
 
-Before publication, ordinary request/write/metadata/sync errors remove the owned staging file and preserve previous bytes. After rename, a directory-sync error can return failure while the new file is visible. A hard kill can leave a private `.hm-upload-*` file; inspect it manually rather than deleting staging files while uploads are active. Aborted `force=true` requests can leave empty parent directories. Atomic uploads need disk space for the complete replacement; concurrent writers are last-publisher-wins and namespace changes require coordination.
+Before publication, ordinary request/write/metadata/sync errors remove the owned staging file and preserve previous bytes. After rename, a directory-sync error can return failure while the new file is visible. A hard kill can leave a private `.ih-upload-*` file; inspect it manually rather than deleting staging files while uploads are active. Aborted `force=true` requests can leave empty parent directories. Atomic uploads need disk space for the complete replacement; concurrent writers are last-publisher-wins and namespace changes require coordination.
 
 [Atomic upload evidence](benchmarks/2026-10-03/volume-atomic-upload/README.md) verifies incomplete HTTP upload refusal, previous-byte preservation, staging cleanup, successful binary replacement, cross-node reads, restart, and unchanged default behavior. Power-loss and network-storage guarantees remain unverified.
 
@@ -109,7 +109,7 @@ The [paired upload fixture](benchmarks/2026-10-03/volume-upload-timing/README.md
 
 ## Streaming operator upload helper
 
-Configure `HV2_VOLUME_TOKEN` in your environment using the volume's content token, then run from the repository root:
+Configure `IH2_VOLUME_TOKEN` in your environment using the volume's content token, then run from the repository root:
 
 ```sh
 python3 tools/upload-volume-file.py \
@@ -119,7 +119,7 @@ python3 tools/upload-volume-file.py \
   --source ./input.bin --force
 ```
 
-Use `--ca-cert /path/to/node-ca.pem` for a private CA. Loopback HTTP is available for local nodes. The helper defaults to atomic replacement; `--in-place` selects the compatibility behavior. It streams 128 KiB chunks rather than buffering the entire source, permits regular files up to 4 GiB, and prints the returned file stat. Keep the source stable while uploading. It sends the volume bearer token, never the platform API key, and does not follow redirects. The helper can use a node or the sandbox control-plane endpoint; volume content routes rely on the volume bearer token. It remains a standalone alternative; the integrated `hm` upload command is documented below. E2B SDK-specific atomic options are not added here. [Client evidence](benchmarks/2026-10-03/volume-upload-client/README.md) verifies an exact binary roundtrip on two local nodes.
+Use `--ca-cert /path/to/node-ca.pem` for a private CA. Loopback HTTP is available for local nodes. The helper defaults to atomic replacement; `--in-place` selects the compatibility behavior. It streams 128 KiB chunks rather than buffering the entire source, permits regular files up to 4 GiB, and prints the returned file stat. Keep the source stable while uploading. It sends the volume bearer token, never the platform API key, and does not follow redirects. The helper can use a node or the sandbox control-plane endpoint; volume content routes rely on the volume bearer token. It remains a standalone alternative; the integrated `ih` upload command is documented below. E2B SDK-specific atomic options are not added here. [Client evidence](benchmarks/2026-10-03/volume-upload-client/README.md) verifies an exact binary roundtrip on two local nodes.
 
 [Owned HTTPS client tests](benchmarks/2026-10-03/volume-client-tls/README.md) verify custom CA trust, certificate/hostname refusal, redirect refusal, query encoding and token handling, no platform API-key forwarding, empty uploads, invalid-input refusal, delayed-response timeout and wrong-size response refusal. These protocol fixtures complement the two-node storage check; public CA/proxy operation and successful maximum-size transfers remain unverified.
 
@@ -135,37 +135,37 @@ Use `overwrite=false` on the file PUT, or `--no-clobber` with the upload helper,
 
 [Create-only evidence](benchmarks/2026-10-03/volume-create-only-upload/README.md) verifies one winner and fifteen conflicts for concurrent uploads in each mode across two nodes, exact winner bytes and actual client refusal. This is exclusive creation, not compare-and-swap updates. In-place winners can leave partial new files if interrupted; atomic mode retains its staging-space and hard-kill recovery limits.
 
-## Volume management with hm
+## Volume management with ih
 
-Configure `HV2_API_KEY` for the management endpoint, then use the node or sandbox control plane:
+Configure `IH2_API_KEY` for the management endpoint, then use the node or sandbox control plane:
 
 ```sh
-hm sandbox vm --endpoint https://control.example volume create workspace
-hm sandbox vm --endpoint https://control.example volume list
-hm sandbox vm --endpoint https://control.example volume inspect vol-your-volume
-hm sandbox vm --endpoint https://control.example volume rotate vol-your-volume
-hm sandbox vm --endpoint https://control.example volume delete vol-your-volume
+ih sandbox vm --endpoint https://control.example volume create workspace
+ih sandbox vm --endpoint https://control.example volume list
+ih sandbox vm --endpoint https://control.example volume inspect vol-your-volume
+ih sandbox vm --endpoint https://control.example volume rotate vol-your-volume
+ih sandbox vm --endpoint https://control.example volume delete vol-your-volume
 ```
 
 Creation prints JSON including the content bearer token. Inspection prints the volume with its token (see [Volume tokens](#volume-tokens)). `volume rotate` replaces the content token and prints JSON with the new one (`volumeID`, `name`, `token`), as the HTTP route `POST /volumes/{id}/token` answers; the old token stops working once the new digest is published. Like `inspect`, it needs the platform API key, not the content token. Successful deletion prints nothing and removes the volume contents. Names and IDs accept 1–64 ASCII letters, digits, underscores or hyphens. Existing `--api-ca-cert` and `--request-timeout` options apply. Management responses are bounded to 64 KiB and listings to 1 MiB. Use the integrated streamed upload command below, or the Python helper, for atomic/create-only uploads. [Management CLI evidence](benchmarks/2026-10-03/volume-management-cli/README.md) verifies shipped-binary protocol behavior, existing CLI regressions, and real shared-storage operations through the control-plane router.
 
-## Streamed upload with hm
+## Streamed upload with ih
 
-Configure `HV2_VOLUME_TOKEN` with the content bearer token, then run:
+Configure `IH2_VOLUME_TOKEN` with the content bearer token, then run:
 
 ```sh
-hm sandbox vm --endpoint https://control.example volume upload \
+ih sandbox vm --endpoint https://control.example volume upload \
   vol-your-volume ./input.bin --path /workspace/input.bin --force --no-clobber
 ```
 
-Atomic replacement is default. `--no-clobber` refuses existing destinations; `--in-place` selects streaming in-place behavior. The command streams a regular file up to 4 GiB, uses the volume token without loading or forwarding `HV2_API_KEY`, and verifies the returned size. HTTPS or loopback HTTP is required, and `--api-ca-cert` / `--request-timeout` apply. Keep the source stable during upload. [Integrated upload evidence](benchmarks/2026-10-03/volume-cli-stream-upload/README.md) includes exact binary reads through the control plane and create-only refusal on real storage.
+Atomic replacement is default. `--no-clobber` refuses existing destinations; `--in-place` selects streaming in-place behavior. The command streams a regular file up to 4 GiB, uses the volume token without loading or forwarding `IH2_API_KEY`, and verifies the returned size. HTTPS or loopback HTTP is required, and `--api-ca-cert` / `--request-timeout` apply. Keep the source stable during upload. [Integrated upload evidence](benchmarks/2026-10-03/volume-cli-stream-upload/README.md) includes exact binary reads through the control plane and create-only refusal on real storage.
 
-## Streamed download with hm
+## Streamed download with ih
 
-With `HV2_VOLUME_TOKEN` configured, download into a new local file:
+With `IH2_VOLUME_TOKEN` configured, download into a new local file:
 
 ```sh
-hm sandbox vm --endpoint https://control.example volume download \
+ih sandbox vm --endpoint https://control.example volume download \
   vol-your-volume ./download.bin --path /workspace/input.bin
 ```
 
@@ -179,11 +179,11 @@ The integrated CLI also passed byte-verified 64 MiB and 256 MiB uploads and down
 
 The CLI subsequently passed exact 4 GiB uploads and downloads against the owned HTTP fixture, and refuses an upload source one byte over the limit before network contact. [Boundary verification](benchmarks/2026-10-03/volume-cli-size-boundary/README.md) supersedes the earlier unverified CLI size-boundary qualification. Maximum-sized transfers through the real control plane and volume store remain unverified.
 
-Browse volume contents with `hm sandbox vm volume ls VOLUME_ID --path / --depth 1`, or inspect a path with `hm sandbox vm volume stat VOLUME_ID --path /file`. Both require `HV2_VOLUME_TOKEN` and ignore `HV2_API_KEY`. Depth accepts 1–32; JSON responses are limited to 1 MiB and larger listings fail explicitly. [CLI browsing verification](benchmarks/2026-10-03/volume-cli-browse/README.md) covers the owned protocol fixture; real-route integration is pending.
+Browse volume contents with `ih sandbox vm volume ls VOLUME_ID --path / --depth 1`, or inspect a path with `ih sandbox vm volume stat VOLUME_ID --path /file`. Both require `IH2_VOLUME_TOKEN` and ignore `IH2_API_KEY`. Depth accepts 1–32; JSON responses are limited to 1 MiB and larger listings fail explicitly. [CLI browsing verification](benchmarks/2026-10-03/volume-cli-browse/README.md) covers the owned protocol fixture; real-route integration is pending.
 
 The browsing commands subsequently passed through the real control router to each of two real shared-volume daemons, including wrong-token refusal. [Real-route browsing evidence](benchmarks/2026-10-03/volume-cli-browse-real/README.md) supersedes the protocol-only integration qualification above; Redis, service-process TLS and guest mounts remain outside this check.
 
-Create a directory with `hm sandbox vm volume mkdir VOLUME_ID --path /nested/path --force`, using `HV2_VOLUME_TOKEN`. `--force` creates missing parents and accepts an existing directory; without it, either condition fails. [Real-route directory creation tests](benchmarks/2026-10-03/volume-cli-mkdir/README.md) verify these semantics. Directory power-loss durability is not established.
+Create a directory with `ih sandbox vm volume mkdir VOLUME_ID --path /nested/path --force`, using `IH2_VOLUME_TOKEN`. `--force` creates missing parents and accepts an existing directory; without it, either condition fails. [Real-route directory creation tests](benchmarks/2026-10-03/volume-cli-mkdir/README.md) verify these semantics. Directory power-loss durability is not established.
 
 `mkdir --force` accepts only an existing directory. An existing regular file is refused and its bytes preserved, as verified by the [real-route file conflict regression](benchmarks/2026-10-03/volume-mkdir-file-refusal/README.md). Concurrent namespace changes remain the caller’s responsibility.
 

@@ -1,6 +1,6 @@
 # Quick Start
 
-Get up and running with HyperMachine in under 5 minutes.
+Get up and running with IronHypervisor in under 5 minutes.
 
 ## Create Your First VM
 
@@ -8,29 +8,29 @@ Get up and running with HyperMachine in under 5 minutes.
 
 ```bash
 # Create a VM with 4 CPUs, 8GB RAM, and GPU support
-hm t2 create --name my-first-vm --cpu 4 --memory 8G --gpu
+ih t2 create --name my-first-vm --cpu 4 --memory 8G --gpu
 
 # List VMs
-hm t2 list
+ih t2 list
 
 # Start the VM
-hm t2 start my-first-vm
+ih t2 start my-first-vm
 
 # Connect to console
-hm t2 console my-first-vm
+ih t2 console my-first-vm
 
 # Stop the VM
-hm t2 stop my-first-vm
+ih t2 stop my-first-vm
 
 # Delete the VM
-hm t2 delete my-first-vm
+ih t2 delete my-first-vm
 ```
 
 ### Using the GUI
 
-1. Launch the HyperMachine GUI:
+1. Launch the IronHypervisor GUI:
    ```bash
-   hm-gui
+   ih-gui
    ```
 
 2. Click **Create VM** button
@@ -47,15 +47,15 @@ hm t2 delete my-first-vm
 
 ## Start the MCP Server
 
-The MCP (Model Context Protocol) server allows AI agents to control HyperMachine:
+The MCP (Model Context Protocol) server allows AI agents to control IronHypervisor:
 
 ```bash
 # Start the server with an API key
-hm mcp serve --api-key "your-secret-key" --port 8080
+ih mcp serve --api-key "your-secret-key" --port 8080
 
 # Or use environment variable
-export HM_API_KEY="your-secret-key"
-hm mcp serve
+export IH_API_KEY="your-secret-key"
+ih mcp serve
 ```
 
 ### Discover Available Tools
@@ -96,19 +96,19 @@ curl -X POST http://localhost:8080/mcp/call \
 Install the Python SDK:
 
 ```bash
-pip install hypermachine
+pip install ironhypervisor
 ```
 
 Use it in your code:
 
 ```python
-from hypermachine import HyperMachine
+from ironhypervisor import IronHypervisor
 
-# Connect to HyperMachine
-hm = HyperMachine("http://localhost:8080", api_key="your-secret-key")
+# Connect to IronHypervisor
+ih = IronHypervisor("http://localhost:8080", api_key="your-secret-key")
 
 # Create a VM
-vm = hm.create_vm(
+vm = ih.create_vm(
     name="python-vm",
     cpu=4,
     memory="8G",
@@ -135,7 +135,7 @@ vm.delete()
 import openai
 import requests
 
-# Get HyperMachine tools in OpenAI format
+# Get IronHypervisor tools in OpenAI format
 tools = requests.get("http://localhost:8080/agentic/tools/openai").json()
 
 # Use with OpenAI
@@ -165,7 +165,7 @@ if response.choices[0].message.tool_calls:
 import anthropic
 import requests
 
-# Get HyperMachine tools in Anthropic format
+# Get IronHypervisor tools in Anthropic format
 tools = requests.get("http://localhost:8080/agentic/tools/anthropic").json()
 
 # Use with Claude
@@ -180,6 +180,6 @@ response = client.messages.create(
 
 ## Next Steps
 
-- [Configuration](./configuration.md) - Customize HyperMachine settings
-- [Architecture Overview](../architecture/overview.md) - Understand how HyperMachine works
+- [Configuration](./configuration.md) - Customize IronHypervisor settings
+- [Architecture Overview](../architecture/overview.md) - Understand how IronHypervisor works
 - [AI Integration Guide](../ai/overview.md) - Deep dive into AI agent support

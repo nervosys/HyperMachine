@@ -2,7 +2,7 @@
 # Exercise Redis-backed shared FIFO admission with atomic core reservations:
 # - impossible-request fast rejection before queueing (422/400/404)
 # - mixed E2B + Daytona 0.x/2.x creates across two control-plane replicas
-# - cross-replica retry-in-place with x-hm-queue-ticket & Retry-After
+# - cross-replica retry-in-place with x-ih-queue-ticket & Retry-After
 # - replica SIGKILL during placement -> lease recovery with zero leaked reservations
 # - observability metrics (waiting, tickets, oldest_seconds, reserved_cores, expired_total)
 # - simulated Slurm pilot drain under load with replacement pilot respecting FIFO + CPU budget
@@ -16,7 +16,7 @@ busybox=$(realpath "$2")
 redis_url=$3
 node_ip=$4
 repo=$(cd "$(dirname "$0")/.." && pwd)
-agent=${HV2_GUEST_AGENTD:-$bin/hv2-guest-agentd}
+agent=${IH2_GUEST_AGENTD:-$bin/ih2-guest-agentd}
 agent=$(realpath "$agent")
 work=$(mktemp -d)
 pids=()
@@ -47,17 +47,17 @@ printf 'root:x:0:0:root:/root:/bin/sh\n' >"$work/root/etc/passwd"
 printf 'root:x:0:\n' >"$work/root/etc/group"
 
 export SLURM_JOB_ID=$$ SLURM_CPUS_PER_TASK=4 SLURM_MEM_PER_NODE=4096
-export HV2_SLURM_STORE=$redis_url HV2_SLURM_ADVERTISE_IP=$node_ip
-export HV2_SLURM_NAMESPACE="admission-rec-$(basename "$work")"
-export HV2_CLUSTER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-export HV2_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-export HV2_SLURM_ROOTFS="$work/root" HV2_SLURM_AGENT="$agent"
-export HV2_SLURM_DAEMON="$bin/hv2-sandboxd"
-export HV2_ADMISSION_LEASE_MS=2000
+export IH2_SLURM_STORE=$redis_url IH2_SLURM_ADVERTISE_IP=$node_ip
+export IH2_SLURM_NAMESPACE="admission-rec-$(basename "$work")"
+export IH2_CLUSTER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+export IH2_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+export IH2_SLURM_ROOTFS="$work/root" IH2_SLURM_AGENT="$agent"
+export IH2_SLURM_DAEMON="$bin/ih2-sandboxd"
+export IH2_ADMISSION_LEASE_MS=2000
 export NO_PROXY="127.0.0.1,$node_ip" no_proxy="127.0.0.1,$node_ip"
 
 # Start pilot-1 on 4860/4861.
-SLURMD_NODENAME=pilot1 HV2_SLURM_API_PORT=4860 HV2_SLURM_PROXY_PORT=4861 \
+SLURMD_NODENAME=pilot1 IH2_SLURM_API_PORT=4860 IH2_SLURM_PROXY_PORT=4861 \
     bash "$repo/deploy/slurm/pilot.sh" >"$work/pilot1.log" 2>&1 &
 pilot1_pid=$!
 pids+=("$pilot1_pid")
@@ -65,7 +65,7 @@ pids+=("$pilot1_pid")
 # Start two control-plane replicas on 4862/4863 and 4864/4865.
 for n in 0 1; do
     port=$((4862 + n * 2))
-    "$bin/hv2-control-plane" --store "$redis_url" --namespace "$HV2_SLURM_NAMESPACE" \
+    "$bin/ih2-control-plane" --store "$redis_url" --namespace "$IH2_SLURM_NAMESPACE" \
         --port "$port" --proxy-port "$((port+1))" \
         --admission-wait 3 --admission-ticket-ttl 4 \
         >"$work/replica-$n.log" 2>&1 &
@@ -90,11 +90,11 @@ pilot1_pid, rep0_pid, repo, work = int(sys.argv[1]), int(sys.argv[2]), sys.argv[
 def raw_call(replica, method, path, body=None, ticket=None, bearer=False, timeout=25):
     headers = {"Content-Type": "application/json"}
     if bearer:
-        headers["Authorization"] = f"Bearer {os.environ['HV2_API_KEY']}"
+        headers["Authorization"] = f"Bearer {os.environ['IH2_API_KEY']}"
     else:
-        headers["X-API-Key"] = os.environ["HV2_API_KEY"]
+        headers["X-API-Key"] = os.environ["IH2_API_KEY"]
     if ticket:
-        headers["x-hm-queue-ticket"] = ticket
+        headers["x-ih-queue-ticket"] = ticket
     data = None if body is None else json.dumps(body).encode()
     req = Request(f"http://127.0.0.1:{4862 + replica * 2}{path}", data=data, method=method, headers=headers)
     try:
@@ -135,7 +135,7 @@ for replica in (0, 1):
 print("[1/5] Impossible request fast rejection before queueing")
 st, hdrs, err = api(0, "POST", "/sandboxes", {"templateID": "base", "cpuCount": 8})
 assert st == 422, (st, err)
-assert "x-hm-queue-ticket" not in {k.lower() for k in hdrs}, hdrs
+assert "x-ih-queue-ticket" not in {k.lower() for k in hdrs}, hdrs
 
 st, _, _ = api(0, "POST", "/sandboxes", {"templateID": "base", "cpuCount": 0})
 assert st == 400, st
@@ -155,7 +155,7 @@ assert st == 200, (st, g_dt2)
 st, hdrs, body = api(0, "POST", "/api/sandbox", {"snapshot": "base", "cpu": 3}, bearer=True)
 assert st == 503, (st, body)
 low = {k.lower(): v for k, v in hdrs.items()}
-ticket = low.get("x-hm-queue-ticket")
+ticket = low.get("x-ih-queue-ticket")
 assert ticket and low.get("retry-after") == "1", (hdrs, body)
 
 # Submit younger 1-core E2B create on replica 0, and retry older 3-core Daytona ticket on replica 1.
@@ -166,10 +166,10 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     time.sleep(0.35)
     # Check live admission metrics while both are queued!
     mtxt = metrics_text(1)
-    assert metric_val(mtxt, "hv2_control_admission_waiting") >= 2.0, mtxt
-    assert metric_val(mtxt, "hv2_control_admission_oldest_seconds") > 0.0, mtxt
-    assert "hv2_control_admission_reserved_cores" in mtxt, mtxt
-    assert "hv2_control_admission_expired_total" in mtxt, mtxt
+    assert metric_val(mtxt, "ih2_control_admission_waiting") >= 2.0, mtxt
+    assert metric_val(mtxt, "ih2_control_admission_oldest_seconds") > 0.0, mtxt
+    assert "ih2_control_admission_reserved_cores" in mtxt, mtxt
+    assert "ih2_control_admission_expired_total" in mtxt, mtxt
 
     # Free 1 core -> younger (1 core) MUST NOT overtake older (3 cores)!
     api(0, "DELETE", f"/sandboxes/{g_dt0['id']}")
@@ -187,7 +187,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     api(0, "DELETE", f"/sandboxes/{sb_y['sandboxID']}")
 api(0, "DELETE", f"/sandboxes/{g_dt2['id']}")
 
-print("[3/5] Ticket expiry increments hv2_control_admission_expired_total")
+print("[3/5] Ticket expiry increments ih2_control_admission_expired_total")
 # Fill 4 cores, create a ticket, let it detach and expire after 4s TTL.
 fillers = []
 for _ in range(4):
@@ -199,22 +199,22 @@ assert st == 503
 # Wait past 4s ticket_ttl for expiry.
 time.sleep(4.6)
 mtxt = metrics_text(1)
-assert metric_val(mtxt, 'hv2_control_admission_expired_total{reason="ttl"}') >= 1.0, mtxt
+assert metric_val(mtxt, 'ih2_control_admission_expired_total{reason="ttl"}') >= 1.0, mtxt
 
 print("[4/5] Drain pilot-1 under load, retry ticket through other replica on pilot-2 with FIFO + CPU budget")
 # pilot-1 is currently full (4 x 1-core fillers). Obtain a 3-core Daytona ticket on replica-0.
 st, hdrs, body = api(0, "POST", "/api/sandbox", {"snapshot": "base", "cpu": 3}, bearer=True)
 assert st == 503, (st, body)
 low = {k.lower(): v for k, v in hdrs.items()}
-drain_ticket = low.get("x-hm-queue-ticket")
+drain_ticket = low.get("x-ih-queue-ticket")
 assert drain_ticket and low.get("retry-after") == "1", (hdrs, body)
 
 # Drain pilot-1 under load (SIGTERM) and launch replacement 4-core pilot-2.
 os.kill(pilot1_pid, signal.SIGTERM)
 env2 = dict(os.environ)
 env2["SLURMD_NODENAME"] = "pilot2"
-env2["HV2_SLURM_API_PORT"] = "4866"
-env2["HV2_SLURM_PROXY_PORT"] = "4867"
+env2["IH2_SLURM_API_PORT"] = "4866"
+env2["IH2_SLURM_PROXY_PORT"] = "4867"
 p2_log = open(f"{work}/pilot2.log", "wb")
 p2 = subprocess.Popen(["bash", f"{repo}/deploy/slurm/pilot.sh"], env=env2, stdout=p2_log, stderr=subprocess.STDOUT)
 try:
@@ -273,7 +273,7 @@ try:
         api(1, "DELETE", f"/sandboxes/{sid}")
     time.sleep(0.3)
     mtxt = metrics_text(1)
-    assert metric_val(mtxt, "hv2_control_admission_reserved_cores") == 0.0, mtxt
+    assert metric_val(mtxt, "ih2_control_admission_reserved_cores") == 0.0, mtxt
 finally:
     p2.terminate()
     try:

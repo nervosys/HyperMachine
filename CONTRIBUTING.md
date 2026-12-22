@@ -1,14 +1,14 @@
-# Contributing to HyperMachine
+# Contributing to IronHypervisor
 
-Thank you for your interest in contributing to HyperMachine! This document provides guidelines and information for contributors.
+Thank you for your interest in contributing to IronHypervisor! This document provides guidelines and information for contributors.
 
 ## Getting Started
 
 1. Fork the repository
-2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/HyperMachine.git`
+2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/IronHypervisor.git`
 3. Create a branch: `git checkout -b feature/my-feature`
 4. Make your changes
-5. Run tests: `cargo test --workspace --exclude hv1-core --exclude hv1-boot`
+5. Run tests: `cargo test --workspace --exclude ih1-core --exclude ih1-boot`
 6. Submit a pull request
 
 ## Development Setup
@@ -23,26 +23,26 @@ Thank you for your interest in contributing to HyperMachine! This document provi
 
 ```bash
 # Build all crates
-cargo build --workspace --exclude hv1-core --exclude hv1-boot
+cargo build --workspace --exclude ih1-core --exclude ih1-boot
 
 # Build with release optimizations
-cargo build --workspace --exclude hv1-core --exclude hv1-boot --release
+cargo build --workspace --exclude ih1-core --exclude ih1-boot --release
 
 # Run tests
-cargo test --workspace --exclude hv1-core --exclude hv1-boot
+cargo test --workspace --exclude ih1-core --exclude ih1-boot
 
 # Quick sanity check (same excludes -- see note below)
-cargo check --workspace --exclude hv1-core --exclude hv1-boot
+cargo check --workspace --exclude ih1-core --exclude ih1-boot
 # ...or the shorthand alias defined in .cargo/config.toml:
 cargo check-ws
 ```
 
-> **Note:** `hv1-core` and `hv1-boot` are Type-1, bare-metal, nightly-only
+> **Note:** `ih1-core` and `ih1-boot` are Type-1, bare-metal, nightly-only
 > crates. A bare `cargo check --workspace` (without the excludes above) will
 > fail on stable while building the `bootloader` crate with an error like
 > `` the `-Z` flag is only accepted on the nightly channel of Cargo ``. This
 > is expected -- those two crates are checked separately in CI on a pinned
-> nightly toolchain with `-Zbuild-std` (see the `hv1-check`/`hv1-clippy` jobs
+> nightly toolchain with `-Zbuild-std` (see the `ih1-check`/`ih1-clippy` jobs
 > in `.github/workflows/ci.yml`). It is not something to fix locally; always
 > pass the `--exclude` flags (or use `cargo check-ws`) when working outside
 > those two crates.
@@ -50,7 +50,7 @@ cargo check-ws
 ## Code Style
 
 - Follow Rust standard formatting: `cargo fmt --all -- --check`
-- Ensure no clippy warnings: `cargo clippy --workspace --exclude hv1-core --exclude hv1-boot -- -D warnings`
+- Ensure no clippy warnings: `cargo clippy --workspace --exclude ih1-core --exclude ih1-boot -- -D warnings`
 - Write documentation for public APIs
 - Add tests for new functionality
 

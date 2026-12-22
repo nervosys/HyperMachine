@@ -45,7 +45,7 @@ def analyze(report, directory):
         environment = dict(activation['environment'])
         require(environment.pop('MALLOC_MMAP_THRESHOLD_', None) == ('131072' if variant == 'candidate' else None),
                 'running threshold differs')
-        require(set(environment) == {'PATH', 'HV2_KERNEL', 'HV2_INITRD', 'RUST_LOG'}
+        require(set(environment) == {'PATH', 'IH2_KERNEL', 'IH2_INITRD', 'RUST_LOG'}
                 and environment['RUST_LOG'] == 'warn', 'unexpected environment')
         raw = row['cold_report']
         require(raw['lifecycle'] == 'native-cold-create-to-command-bursts' and raw['pairs'] == 2
@@ -53,7 +53,7 @@ def analyze(report, directory):
                 and raw['daemon_allocator_arena_max'] is None and raw['daemon_log_filter'] == 'warn', 'cold profile differs')
         require(raw['driver_cpu_affinity'] == report['cpu_affinity'] and raw['artifacts_unchanged'] is True
                 and raw['daemon_exit_code'] == 0, 'host identity or exit differs')
-        base = raw['hypermachine_template_preflight']
+        base = raw['ironhypervisor_template_preflight']
         require(base['snapshot'] is False and base['cpuCount'] == 1 and base['memoryMB'] == 1024
                 and 'base' in base['aliases'], 'cold template resources differ')
         argv = raw['daemon_argv']

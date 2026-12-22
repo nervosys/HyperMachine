@@ -1,0 +1,44 @@
+[package]
+name = "ih2-tls"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "The one place IronHypervisor chooses its TLS: rustls over IronCrypto (ic-rustls), TLS 1.3 only"
+
+[features]
+# `http_client`, a reqwest builder on the same provider. Off for crates that
+# only need `provider` and would rather not build an HTTP client for it.
+default = ["http-client"]
+http-client = ["dep:reqwest"]
+# `certs`: an IronCrypto ECDSA P-256 key that rcgen signs certificates with,
+# for the crates that mint them (node mTLS fixtures, the egress CA).
+certs = ["dep:rcgen"]
+# Offer only FIPS 140-3 approved suites and groups, and let `--fips` put
+# IronCrypto in approved mode. IronCrypto holds no CMVP certificate: this is
+# FIPS-approved algorithms, not a validated module. See docs/FIPS.md.
+fips = []
+
+[dependencies]
+rustls = { workspace = true }
+ic-rustls = "0.11.0"
+ic-mlkem = "0.11.0"
+ic-fips = "0.11.0"
+ic-core = "0.11.0"
+ic-ec = "0.11.0"
+ic-pkix = "0.11.0"
+ic-drbg = "0.11.0"
+reqwest = { workspace = true, optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["pem"], optional = true }
+webpki-roots = "1"
+# Only to verify a signature against a certificate (`keys_match`); no
+# crypto of its own, since neither its `ring` nor its `aws-lc-rs` is on.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

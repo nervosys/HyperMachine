@@ -13,7 +13,7 @@ def main():
     def option(name): return forwarded[forwarded.index(name) + 1]
     if option('--concurrency') != '1' or '--readiness-diagnostics' not in forwarded:
         raise ValueError('requires single-guest readiness-diagnostic profile')
-    binary = Path(option('--hypermachine')).resolve(strict=True)
+    binary = Path(option('--ironhypervisor')).resolve(strict=True)
     output = Path(option('--output'))
     context = json.loads(args.build_context.read_text())
     if context.get('diagnostic_only') is not True:
@@ -27,7 +27,7 @@ def main():
     activated = []
     def popen(command, **kwargs):
         if Path(command[0]).resolve() == binary:
-            kwargs['env'] = {**kwargs['env'], 'HM_RESTORE_MEMORY_DIAGNOSTICS': '1'}
+            kwargs['env'] = {**kwargs['env'], 'IH_RESTORE_MEMORY_DIAGNOSTICS': '1'}
             process = original(command, **kwargs)
             activated.append(process.pid)
             return process
@@ -42,7 +42,7 @@ def main():
         raise ValueError('owned diagnostic daemon activation differs')
     report = json.loads(output.read_text())
     report['artifact_sha256']['boundary_driver'] = warm.engines.digest(Path(__file__))
-    report['boundary_probe_activation'] = {'environment': 'HM_RESTORE_MEMORY_DIAGNOSTICS=1',
+    report['boundary_probe_activation'] = {'environment': 'IH_RESTORE_MEMORY_DIAGNOSTICS=1',
                                            'owned_daemon_count': 1, 'injected_before_launch': True}
     output.write_text(json.dumps(report, indent=2) + '\n')
     return code

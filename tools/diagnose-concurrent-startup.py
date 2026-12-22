@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use the concurrent benchmark CLI to collect matched HM startup-stage diagnostics.
+"""Use the concurrent benchmark CLI to collect matched IH startup-stage diagnostics.
 
 This wrapper leaves scored harness files unchanged. It enables daemon-only
 debug tracing, retains the owned log inode, and associates API IDs with rows.
@@ -130,7 +130,7 @@ def first_backend_cpu(log):
 def main():
     original_popen = burst.subprocess.Popen
     original_request = burst.engines.request
-    original_hm = burst.hm_attempt
+    original_ih = burst.ih_attempt
     original_memory = burst.engines.memory
     collect_cpu = "--collect-first-cpu" in sys.argv
     if collect_cpu: sys.argv.remove("--collect-first-cpu")
@@ -147,21 +147,21 @@ def main():
         sys.argv.remove("--collect-dispatch")
     if collect_dispatch:
         collect_cold = True
-    log_filter = "hv2_sandboxd=debug" + (",hv2_agent::cold_readiness=debug" if collect_cold else "")
-    if collect_dispatch: log_filter += ",hv2_core::cold_dispatch=debug"
+    log_filter = "ih2_sandboxd=debug" + (",ih2_agent::cold_readiness=debug" if collect_cold else "")
+    if collect_dispatch: log_filter += ",ih2_core::cold_dispatch=debug"
     local = threading.local()
     active = {}
     lock = threading.Lock()
     node = {}
     observations = []
-    with tempfile.TemporaryDirectory(prefix="hm-startup-diagnostic-", dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-startup-diagnostic-", dir="/var/tmp") as directory:
         retained = Path(directory)/"node.log"
         def launch(command, *args, **kwargs):
-            if Path(command[0]).name == "hv2-sandboxd" and "--no-template" in command:
+            if Path(command[0]).name == "ih2-sandboxd" and "--no-template" in command:
                 kwargs["env"] = {**kwargs["env"], "RUST_LOG":log_filter}
                 os.link(kwargs["stdout"].name, retained)
             process = original_popen(command, *args, **kwargs)
-            if Path(command[0]).name == "hv2-sandboxd" and "--no-template" in command:
+            if Path(command[0]).name == "ih2-sandboxd" and "--no-template" in command:
                 node.update(pid=process.pid, url="http://127.0.0.1:"+command[command.index("--port")+1])
             return process
         def request(url, method, path, body=None):
@@ -178,7 +178,7 @@ def main():
                     value["sandbox_id"] = local.sandbox
                     with lock: active[local.sandbox] = {"pair":value["pair"], "index":value["index"]}
                 ready(value, pid)
-            return original_hm(args, row, start, identified)
+            return original_ih(args, row, start, identified)
         def memory(pid):
             # The batch driver calls this after its readiness barrier, while
             # every guest remains held. Probes cannot extend measured boot.
@@ -211,7 +211,7 @@ def main():
             return original_memory(pid)
         burst.subprocess.Popen = launch
         burst.engines.request = request
-        burst.hm_attempt = attempt
+        burst.ih_attempt = attempt
         burst.engines.memory = memory
         output = io.StringIO()
         try:
@@ -219,11 +219,11 @@ def main():
         finally:
             burst.subprocess.Popen = original_popen
             burst.engines.request = original_request
-            burst.hm_attempt = original_hm
+            burst.ih_attempt = original_ih
             burst.engines.memory = original_memory
         report = json.loads(output.getvalue())
         report["diagnostic_only"] = True
-        report["hypermachine_log_filter"] = log_filter
+        report["ironhypervisor_log_filter"] = log_filter
         report["diagnostic_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         report["guest_boot_collected"] = collect_guest
         report["guest_observations"] = observations

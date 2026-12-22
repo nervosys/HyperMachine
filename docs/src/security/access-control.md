@@ -28,11 +28,11 @@ excluded_paths = ["/health", "/agentic"]
 Or by environment, which also turns authentication on:
 
 ```bash
-export HV2_API_KEYS="prod-key-xxxxx"
-export HV2_API_SCOPED_KEYS="operator:acme:ops-key-xxxxx,viewer::audit-key-xxxxx"
+export IH2_API_KEYS="prod-key-xxxxx"
+export IH2_API_SCOPED_KEYS="operator:acme:ops-key-xxxxx,viewer::audit-key-xxxxx"
 ```
 
-(`HV2_API_SCOPED_KEYS` entries are `role:tenant:key`; an empty tenant means
+(`IH2_API_SCOPED_KEYS` entries are `role:tenant:key`; an empty tenant means
 none.)
 
 | Role       | Reads (GET, HEAD, OPTIONS) | Writes                                                  |
@@ -58,10 +58,10 @@ sets it from its own authentication.
 
 **Where the server listens.** With no API key the server binds loopback only
 (`127.0.0.1`, the default) and **refuses to start** on any other address
-unless `server.allow_unauthenticated = true` (`hv2 serve --allow-unauthenticated`),
+unless `server.allow_unauthenticated = true` (`ih2 serve --allow-unauthenticated`),
 which says that every caller who can reach the port is an administrator.
 
-**Not wired.** `hv2-api` also contains a graph-based permission middleware
+**Not wired.** `ih2-api` also contains a graph-based permission middleware
 (`permission_middleware.rs`) that no router installs. It is not used: its route
 table maps only some routes to a permission and lets the rest through, and
 nothing maps a key to a principal. The roles above are what gates the API.
@@ -88,7 +88,7 @@ does not know which endpoint spent the token.
 Names of the form `vm.create`, `vm.exec`, `snapshot.restore` are **MCP tool
 names**, and the agent layer does gate them per agent — capabilities together
 with VM ownership are what decide whether an agent's call is permitted. That
-machinery lives in `hv2-agent` and is granted programmatically when an agent is
+machinery lives in `ih2-agent` and is granted programmatically when an agent is
 created. It is not read from the server's configuration file, and it does not
 scope an HTTP API key.
 
@@ -100,14 +100,14 @@ scope an HTTP API key.
 | **Snapshots**    | `snapshot.create`, `snapshot.restore`           |
 | **GPU**          | `gpu.attach`, `gpu.detach`, `gpu.list`          |
 
-Registered in `hv2-agent`'s MCP server (41 tools) and `hm-cli`'s ontology
+Registered in `ih2-agent`'s MCP server (41 tools) and `ih-cli`'s ontology
 (8). `vm.upload` and `vm.download` were in this table and are in neither: no
 file transfer to or from a guest exists, by any name.
 
 ## Not implemented
 
 Configuration this page used to document. None of it is read; a file
-containing it parses, validates, and does nothing. `hv2 config check <file>`
+containing it parses, validates, and does nothing. `ih2 config check <file>`
 names every such key.
 
 - **`[[api_keys]]`** with `permissions` and `quotas` per key. The real model is

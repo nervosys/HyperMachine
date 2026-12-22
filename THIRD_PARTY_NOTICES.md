@@ -1,6 +1,6 @@
 # Third-party notices
 
-Parts of HyperMachine are derived from other projects under their own
+Parts of IronHypervisor are derived from other projects under their own
 licenses. Each is listed with what was taken and its license.
 
 ## open-daytona
@@ -8,8 +8,8 @@ licenses. Each is listed with what was taken and its license.
 - Project: <https://github.com/andylizf/open-daytona>
 - Copyright 2026 Zhifei Li
 - License: Apache License 2.0 (text below)
-- Used in: `crates/hv2-cluster/src/daytona.rs` and the Daytona API it serves
-  (`crates/hv2-sandboxd/src/daytona.rs`, the control plane's `/api` routes).
+- Used in: `crates/ih2-cluster/src/daytona.rs` and the Daytona API it serves
+  (`crates/ih2-sandboxd/src/daytona.rs`, the control plane's `/api` routes).
   The mapping of the Daytona SDK's 0.x and 2.x protocols onto a sandbox
   service, and the persistent-session shell wrapper, follow its
   `gateway/daytona_compat.py` and `gateway/daytona_v2.py`, rewritten in Rust.

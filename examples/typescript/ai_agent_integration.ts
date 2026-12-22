@@ -1,7 +1,7 @@
 /**
- * HyperMachine AI Agent Integration Example
+ * IronHypervisor AI Agent Integration Example
  *
- * This example demonstrates how to use HyperMachine with OpenAI function
+ * This example demonstrates how to use IronHypervisor with OpenAI function
  * calling to let AI agents manage virtual machines autonomously.
  *
  * Requirements:
@@ -18,7 +18,7 @@ import type { ChatCompletionTool, ChatCompletionMessageParam } from "openai/reso
 // Type Definitions
 // ============================================================================
 
-interface HyperMachineToolsResponse {
+interface IronHypervisorToolsResponse {
   tools: ChatCompletionTool[];
 }
 
@@ -30,12 +30,12 @@ interface ToolCallResult {
 // Tool Execution
 // ============================================================================
 
-async function fetchHyperMachineTools(): Promise<ChatCompletionTool[]> {
+async function fetchIronHypervisorTools(): Promise<ChatCompletionTool[]> {
   const response = await fetch("http://localhost:8080/agentic/tools/openai");
   if (!response.ok) {
     throw new Error(`Failed to fetch tools: ${response.status}`);
   }
-  const data = (await response.json()) as HyperMachineToolsResponse;
+  const data = (await response.json()) as IronHypervisorToolsResponse;
   return data.tools;
 }
 
@@ -111,7 +111,7 @@ async function executeToolCall(
     if (error instanceof TypeError && error.message.includes("fetch")) {
       return JSON.stringify({
         error: "Connection failed",
-        message: "Could not connect to HyperMachine API",
+        message: "Could not connect to IronHypervisor API",
       });
     }
     throw error;
@@ -125,15 +125,15 @@ async function executeToolCall(
 async function runAiAgent(userMessage: string): Promise<void> {
   const client = new OpenAI();
 
-  // Fetch HyperMachine tools
-  console.log("Fetching HyperMachine tools...");
+  // Fetch IronHypervisor tools
+  console.log("Fetching IronHypervisor tools...");
   let tools: ChatCompletionTool[];
 
   try {
-    tools = await fetchHyperMachineTools();
+    tools = await fetchIronHypervisorTools();
     console.log(`Loaded ${tools.length} tools`);
   } catch {
-    console.log("Warning: Could not connect to HyperMachine API");
+    console.log("Warning: Could not connect to IronHypervisor API");
     console.log("Using mock tools for demonstration");
     tools = [
       {
@@ -160,7 +160,7 @@ async function runAiAgent(userMessage: string): Promise<void> {
       role: "system",
       content:
         "You are a helpful assistant that manages virtual machines using " +
-        "HyperMachine. When asked to perform VM operations, use the provided " +
+        "IronHypervisor. When asked to perform VM operations, use the provided " +
         "tools to complete the task.",
     },
     { role: "user", content: userMessage },
@@ -214,7 +214,7 @@ async function runAiAgent(userMessage: string): Promise<void> {
 // ============================================================================
 
 async function main(): Promise<void> {
-  console.log("HyperMachine AI Agent Integration Example");
+  console.log("IronHypervisor AI Agent Integration Example");
   console.log("=".repeat(50));
 
   // Check for API key

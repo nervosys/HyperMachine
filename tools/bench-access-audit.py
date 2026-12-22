@@ -97,14 +97,14 @@ def run(args, variant, concurrency, block, position):
     api, proxy = free_port(), free_port()
     while api == proxy: proxy = free_port()
     key = secrets.token_urlsafe(32)
-    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "HV2_API_KEY": key}
+    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "IH2_API_KEY": key}
     binary = args.previous if variant == "previous" else args.current
     audit = directory / "access.jsonl"
     audited = variant == "audit-on" or (variant == "previous" and args.previous_audit)
     if audited:
         key_file = directory / "fixture.key"
         key_file.write_text("42" * 32 + "\n")
-        environment.update(HV2_ACCESS_AUDIT=str(audit), HV2_ACCESS_AUDIT_KEY_FILE=str(key_file))
+        environment.update(IH2_ACCESS_AUDIT=str(audit), IH2_ACCESS_AUDIT_KEY_FILE=str(key_file))
     row = {"variant": variant, "concurrency": concurrency, "block": block, "position": position,
         "success": False, "cleanup_errors": [], "batches": [], "audited": audited}
     process = None

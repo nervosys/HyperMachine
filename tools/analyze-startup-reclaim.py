@@ -27,7 +27,7 @@ def analyze(report,directory):
         require(raw['artifact_sha256']['hypermachine']==report['artifact_sha256'][variant],'variant executable differs')
         require(all(raw['artifact_sha256'][k]==report['artifact_sha256'][k] for k in ['firecracker','kernel','initrd','coordinator','engines','firecracker_harness']),'nested inputs differ')
         result=warm.analyze(raw);require(row['success']==result['cohort_success'],'nested success inconsistent')
-        markers=re.findall(r'HV2_STARTUP_RECLAIM_EXPERIMENT released=([01]) duration_ns=(\d+)',raw.get('node_log_tail',''))
+        markers=re.findall(r'IH2_STARTUP_RECLAIM_EXPERIMENT released=([01]) duration_ns=(\d+)',raw.get('node_log_tail',''))
         require(len(markers)==(1 if variant=='candidate' else 0),'one-time startup intervention unverified')
         for batch in raw['runs']:
             samples=[s['ready_ms'] for s in batch['samples'] if s['success'] and s['cleanup_success']]

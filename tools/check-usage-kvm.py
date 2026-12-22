@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Usage on real KVM: what sandboxes ran, added up from their lifecycle.
 
-Runs an owned hv2-sandboxd with a template, makes sandboxes do known things
+Runs an owned ih2-sandboxd with a template, makes sandboxes do known things
 for known lengths of time, and checks `GET /usage` against a stopwatch held
 by this script:
 
@@ -44,8 +44,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-usage-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-usage-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")
@@ -204,7 +204,7 @@ def main():
             a_id, _ = state["a"]
             status, events = request("GET", "/events/sandboxes?limit=1000")
             assert status == 200 and events, (status, events)
-            assert "hm_usage" not in json.dumps(events), "the ledger is in E2B's events"
+            assert "ih_usage" not in json.dumps(events), "the ledger is in E2B's events"
             return {"events": len(events)}
         case("the usage ledger is not in what an E2B client is given", ledger_not_given_out)
 

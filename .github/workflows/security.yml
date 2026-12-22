@@ -1,5 +1,5 @@
 # Security CI/CD Pipeline
-# Automated security scanning for HyperMachine
+# Automated security scanning for IronHypervisor
 # Runs on every push and PR, plus weekly scheduled scans
 
 name: Security
@@ -110,9 +110,9 @@ jobs:
         with:
           components: clippy
 
-      # hv2-sandbox's library now passes; the step still fails on unwrap/expect
-      # in 10 other crates (hv2-core, hv2-jobs, hv2-infer, hv2-context, hm-gui,
-      # hm-tui, hv2-guest-agent, hv1-arm, hv1-core, hv2-agent-proto) and in tests.
+      # ih2-sandbox's library now passes; the step still fails on unwrap/expect
+      # in 10 other crates (ih2-core, ih2-jobs, ih2-infer, ih2-context, ih-gui,
+      # ih-tui, ih2-guest-agent, ih1-arm, ih1-core, ih2-agent-proto) and in tests.
       - name: Run Clippy with security lints (advisory - cannot fail the build)
         run: |
           set -o pipefail
@@ -152,13 +152,13 @@ jobs:
       # rust-toolchain.toml pins channel = "stable" for the repo and overrides
       # whatever the action above installed, so bare `cargo miri` runs on
       # stable -- which never ships the miri component. Naming the toolchain
-      # is the same fix the HV1 jobs already carry.
+      # is the same fix the IH1 jobs already carry.
       - name: Setup Miri
         run: cargo +nightly miri setup
 
       # That test is now ignored under Miri (it opens /dev/kvm), but other
       # kvm.rs tests also call KvmBackend::new(); no clean Miri run seen yet.
-      - name: Run Miri on hv2-core (advisory - cannot fail the build)
+      - name: Run Miri on ih2-core (advisory - cannot fail the build)
         run: |
           # Keep the whole run, then show the head and the tail of it. Piping
           # straight into `head -500` truncated the output before the summary
@@ -168,7 +168,7 @@ jobs:
           # deliberate choice for a first run on an unsafe-heavy codebase, but
           # a step that cannot fail should at least be readable.
           set -o pipefail
-          cargo +nightly miri test -p hv2-core --lib > miri.log 2>&1 || true
+          cargo +nightly miri test -p ih2-core --lib > miri.log 2>&1 || true
           echo "::group::Miri output (first 300 lines)"
           head -300 miri.log
           echo "::endgroup::"

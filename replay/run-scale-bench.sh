@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Reproducible local Linux episode record/replay/compare + scale benchmark
-# against rootless hv2-sandboxd (--backend process) + Redis + hv2-control-plane.
+# against rootless ih2-sandboxd (--backend process) + Redis + ih2-control-plane.
 #
 # Usage:
-#   ROOTFS=/path/to/rootfs OUT_DIR=/tmp/hv2-replay-bench bash replay/run-scale-bench.sh
+#   ROOTFS=/path/to/rootfs OUT_DIR=/tmp/ih2-replay-bench bash replay/run-scale-bench.sh
 #
 # Environment overrides:
-#   BIN_DIR          Directory containing hv2-sandboxd, hv2-guest-agentd,
-#                    hv2-control-plane, hv2-replay (defaults to target/release)
+#   BIN_DIR          Directory containing ih2-sandboxd, ih2-guest-agentd,
+#                    ih2-control-plane, ih2-replay (defaults to target/release)
 #   ROOTFS           Unpacked POSIX rootfs (busybox/alpine/debian)
 #   OUT_DIR          Output directory for reports and logs
-#   NODE_COUNT       Number of rootless hv2-sandboxd nodes (default: 2)
+#   NODE_COUNT       Number of rootless ih2-sandboxd nodes (default: 2)
 #   NODE_CAPACITY    Sandbox slot capacity per node (default: 64)
-#   NODE_CPUS        Advertised HV2_NODE_CPU_BUDGET per node (default: 64)
+#   NODE_CPUS        Advertised IH2_NODE_CPU_BUDGET per node (default: 64)
 #   FULL_EPISODES    Episode count for queued scale run (default: 1536)
 #   FULL_CONCURRENCY Concurrent in-flight clients for full run (default: 192)
 #   LIVE_CONCURRENCY High live-concurrency cohort (default: 128)
@@ -23,7 +23,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BIN_DIR="${BIN_DIR:-$REPO_ROOT/target/release}"
-OUT_DIR="${OUT_DIR:-/tmp/hv2-replay-bench}"
+OUT_DIR="${OUT_DIR:-/tmp/ih2-replay-bench}"
 NODE_COUNT="${NODE_COUNT:-2}"
 NODE_CAPACITY="${NODE_CAPACITY:-64}"
 NODE_CPUS="${NODE_CPUS:-64}"
@@ -32,7 +32,7 @@ FULL_CONCURRENCY="${FULL_CONCURRENCY:-192}"
 LIVE_CONCURRENCY="${LIVE_CONCURRENCY:-128}"
 PROCESS_DISK_FUSE="${PROCESS_DISK_FUSE:-off}"
 
-for bin in hv2-sandboxd hv2-guest-agentd hv2-control-plane hv2-replay; do
+for bin in ih2-sandboxd ih2-guest-agentd ih2-control-plane ih2-replay; do
     if [[ ! -x "$BIN_DIR/$bin" ]]; then
         echo "missing executable: $BIN_DIR/$bin" >&2
         exit 1
@@ -45,7 +45,7 @@ fi
 command -v redis-server >/dev/null || { echo "redis-server not found" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR"
-WORKDIR="$(mktemp -d /tmp/hv2-replay-work.XXXXXX)"
+WORKDIR="$(mktemp -d /tmp/ih2-replay-work.XXXXXX)"
 PIDS=()
 
 cleanup() {
@@ -79,9 +79,9 @@ for i in $(seq 1 "$NODE_COUNT"); do
     proxy_port=$((13981 + (i - 1) * 2))
     pdir="$WORKDIR/node-$i"
     mkdir -p "$pdir"
-    HV2_CLUSTER_TOKEN="$CLUSTER_TOK" \
-    HV2_NODE_CPU_BUDGET="$NODE_CPUS" \
-    "$BIN_DIR/hv2-sandboxd" \
+    IH2_CLUSTER_TOKEN="$CLUSTER_TOK" \
+    IH2_NODE_CPU_BUDGET="$NODE_CPUS" \
+    "$BIN_DIR/ih2-sandboxd" \
         --backend process \
         --bind 127.0.0.1 \
         --port "$api_port" \
@@ -94,7 +94,7 @@ for i in $(seq 1 "$NODE_COUNT"); do
         --process-disk-fuse "$PROCESS_DISK_FUSE" \
         --process-scope off \
         --process-ids off \
-        --guest-agent "$BIN_DIR/hv2-guest-agentd" \
+        --guest-agent "$BIN_DIR/ih2-guest-agentd" \
         --rootfs "$ROOTFS" \
         --cluster-store "$REDIS_URL" \
         --cluster-namespace "$NS" \
@@ -111,9 +111,9 @@ for idx in 1 2; do
     else
         ap="$CP2_API"; pp="$CP2_PROXY"
     fi
-    HV2_API_KEY="$API_KEY" \
-    HV2_CLUSTER_TOKEN="$CLUSTER_TOK" \
-    "$BIN_DIR/hv2-control-plane" \
+    IH2_API_KEY="$API_KEY" \
+    IH2_CLUSTER_TOKEN="$CLUSTER_TOK" \
+    "$BIN_DIR/ih2-control-plane" \
         --store "$REDIS_URL" \
         --namespace "$NS" \
         --port "$ap" \
@@ -126,7 +126,7 @@ for idx in 1 2; do
 done
 
 for _ in $(seq 1 60); do
-    nodes="$(curl -fsS "http://127.0.0.1:${CP1_API}/metrics" 2>/dev/null | awk '/^hv2_cluster_nodes / {print $2}' || true)"
+    nodes="$(curl -fsS "http://127.0.0.1:${CP1_API}/metrics" 2>/dev/null | awk '/^ih2_cluster_nodes / {print $2}' || true)"
     if [[ "$nodes" == "$NODE_COUNT" || "$nodes" == "${NODE_COUNT}.0" ]]; then
         break
     fi
@@ -136,7 +136,7 @@ done
 echo "Cluster ready ($NODE_COUNT nodes, $((NODE_COUNT * NODE_CAPACITY)) slots)"
 
 # 1. Generate deterministic 64-task POSIX RL corpus
-"$BIN_DIR/hv2-replay" record generate \
+"$BIN_DIR/ih2-replay" record generate \
     --episodes 64 \
     --steps-per-episode 6 \
     --seed 42 \
@@ -148,7 +148,7 @@ echo "Cluster ready ($NODE_COUNT nodes, $((NODE_COUNT * NODE_CAPACITY)) slots)"
     --out "$OUT_DIR/corpus-64.jsonl"
 
 # 2. Record a real episode through the transparent proxy
-"$BIN_DIR/hv2-replay" record proxy \
+"$BIN_DIR/ih2-replay" record proxy \
     --listen "127.0.0.1:${PROXY_REC_PORT}" \
     --upstream "http://127.0.0.1:${CP1_API}" \
     --out "$OUT_DIR/recorded-live.jsonl" \
@@ -157,8 +157,8 @@ PROXY_PID=$!
 PIDS+=($PROXY_PID)
 sleep 0.5
 
-HV2_API_KEY="$API_KEY" \
-"$BIN_DIR/hv2-replay" replay \
+IH2_API_KEY="$API_KEY" \
+"$BIN_DIR/ih2-replay" replay \
     --episodes "$OUT_DIR/corpus-64.jsonl" \
     --endpoint "http://127.0.0.1:${PROXY_REC_PORT}" \
     --api daytona-v0 \
@@ -172,8 +172,8 @@ kill -INT "$PROXY_PID" 2>/dev/null || true
 wait "$PROXY_PID" 2>/dev/null || true
 
 # 3. Replay recorded live episodes at LIVE_CONCURRENCY
-HV2_API_KEY="$API_KEY" \
-"$BIN_DIR/hv2-replay" replay \
+IH2_API_KEY="$API_KEY" \
+"$BIN_DIR/ih2-replay" replay \
     --episodes "$OUT_DIR/recorded-live.jsonl" \
     --endpoint "http://127.0.0.1:${CP1_API}" \
     --endpoint "http://127.0.0.1:${CP2_API}" \
@@ -188,8 +188,8 @@ HV2_API_KEY="$API_KEY" \
     --out "$OUT_DIR/report-live-c${LIVE_CONCURRENCY}.json"
 
 # 4. Full 1,536-episode queued admission workload across both replicas
-HV2_API_KEY="$API_KEY" \
-"$BIN_DIR/hv2-replay" replay \
+IH2_API_KEY="$API_KEY" \
+"$BIN_DIR/ih2-replay" replay \
     --episodes "$OUT_DIR/corpus-64.jsonl" \
     --endpoint "http://127.0.0.1:${CP1_API}" \
     --endpoint "http://127.0.0.1:${CP2_API}" \
@@ -204,7 +204,7 @@ HV2_API_KEY="$API_KEY" \
     --out "$OUT_DIR/report-${FULL_EPISODES}-c${FULL_CONCURRENCY}.json"
 
 # 5. Compare cohorts
-"$BIN_DIR/hv2-replay" compare \
+"$BIN_DIR/ih2-replay" compare \
     "$OUT_DIR/report-live-c${LIVE_CONCURRENCY}.json" \
     "$OUT_DIR/report-${FULL_EPISODES}-c${FULL_CONCURRENCY}.json" \
     --format markdown \

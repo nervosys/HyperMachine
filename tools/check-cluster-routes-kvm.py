@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Today's sandbox routes through the control plane, on one real KVM cluster.
 
-Runs an owned Redis, one hv2-sandboxd node and the hv2-control-plane over
+Runs an owned Redis, one ih2-sandboxd node and the ih2-control-plane over
 verified TLS and node mTLS, with a red key and a blue key on two teams. Then,
 through the control plane's API only, as red:
 
@@ -12,7 +12,7 @@ through the control plane's API only, as red:
 4. A checkpoint of another sandbox is listed and read from outside
    (GET .../checkpoints/{name}/files and .../file).
 5. A program in its guest reaches a port of the caller's, upgraded through
-   the control plane (GET .../ports/{port}/reverse, hv2-reverse/1).
+   the control plane (GET .../ports/{port}/reverse, ih2-reverse/1).
 6. Blue reaches none of it: every one of those routes on red's sandbox is
    refused.
 
@@ -102,7 +102,7 @@ def main():
         _, created = api("POST", "/v2/sandboxes", {"templateID": "base", "timeout": 900, **body}, key=key, status=201)
         return created["sandboxID"]
 
-    def upgrade(path, key="red", protocol="hv2-reverse/1"):
+    def upgrade(path, key="red", protocol="ih2-reverse/1"):
         raw = socket.create_connection(("127.0.0.1", state["api_port"]), timeout=60)
         sock = state["context"].wrap_socket(raw, server_hostname="127.0.0.1")
         sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n"
@@ -114,7 +114,7 @@ def main():
             head += chunk
         return sock, int(head.split(b" ", 2)[1]), head.decode(errors="replace")
 
-    with tempfile.TemporaryDirectory(prefix="hm-cluster-routes-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-cluster-routes-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -170,14 +170,14 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"
@@ -234,7 +234,7 @@ def main():
 
             def reverse():
                 sock, status, head = upgrade(f"/sandboxes/{state['b']}/ports/7000/reverse")
-                assert status == 101 and "hv2-reverse/1" in head, head
+                assert status == 101 and "ih2-reverse/1" in head, head
                 result = {}
                 program = threading.Thread(target=lambda: result.update(stdout=run(
                     state["b"], "printf 'hello through the plane\\n' | nc -w 5 127.0.0.1 7000")))

@@ -22,8 +22,8 @@ fc = engines.fc
 
 def daemon_environment(args):
     """Explicit child environment; allocator experiment never reaches other engines."""
-    environment = {"PATH":"/usr/local/bin:/usr/bin:/bin", "HV2_KERNEL":str(args.kernel),
-                   "HV2_INITRD":str(args.initrd), "RUST_LOG":getattr(args, "daemon_log_filter", "warn")}
+    environment = {"PATH":"/usr/local/bin:/usr/bin:/bin", "IH2_KERNEL":str(args.kernel),
+                   "IH2_INITRD":str(args.initrd), "RUST_LOG":getattr(args, "daemon_log_filter", "warn")}
     arena_max = getattr(args, "daemon_allocator_arena_max", None)
     if arena_max is not None:
         environment["MALLOC_ARENA_MAX"] = str(arena_max)
@@ -37,14 +37,14 @@ def daemon_environment(args):
     return environment
 
 
-def hm_attempt(args, row, batch_start, ready):
+def ih_attempt(args, row, batch_start, ready):
     sandbox = None
     phase = "create"
     started = None
     try:
         started = time.perf_counter()
         row["start_offset_ms"] = (started - batch_start) * 1000
-        marker = "hm-concurrent-" + uuid.uuid4().hex
+        marker = "ih-concurrent-" + uuid.uuid4().hex
         value = engines.request(args.url, "POST", "/v2/sandboxes",
             {"templateID":"base", "timeout":300, "allowInternetAccess":False})
         sandbox = value.get("sandboxID")
@@ -84,13 +84,13 @@ def fc_attempt(args, row, batch_start, ready):
     started = None
     phase = "prepare"
     try:
-        directory = tempfile.TemporaryDirectory(prefix="hm-fc-burst-", dir="/var/tmp")
+        directory = tempfile.TemporaryDirectory(prefix="ih-fc-burst-", dir="/var/tmp")
         path = Path(directory.name)
         socket, vsock = path/"api.sock", path/"vsock.sock"
         log = (path/"console.log").open("wb")
         started = time.perf_counter()
         row["start_offset_ms"] = (started - batch_start) * 1000
-        marker = "hm-concurrent-" + uuid.uuid4().hex
+        marker = "ih-concurrent-" + uuid.uuid4().hex
         deadline = started + args.timeout
         phase = "api-setup"
         process = subprocess.Popen([str(args.firecracker), "--api-sock", str(socket)],
@@ -137,7 +137,7 @@ def fc_attempt(args, row, batch_start, ready):
 
 def batch(args, engine, index, attempt=None, memory_reader=None, memory_baseline=None, idle_wait=None):
     """Barrier-release arrivals and retain all owned guests through measurement."""
-    attempt = attempt or (hm_attempt if engine == "hypermachine" else fc_attempt)
+    attempt = attempt or (ih_attempt if engine == "hypermachine" else fc_attempt)
     memory_reader = memory_reader or engines.memory
     idle_seconds = getattr(args, "memory_idle_seconds", 0)
     idle_wait = idle_wait or time.sleep
@@ -224,7 +224,7 @@ def batch(args, engine, index, attempt=None, memory_reader=None, memory_baseline
 
 def arrival_run(args, engine, index, attempt=None):
     """Fixed-rate arrivals; worker limits queue work instead of hiding demand."""
-    attempt = attempt or (hm_attempt if engine == "hypermachine" else fc_attempt)
+    attempt = attempt or (ih_attempt if engine == "hypermachine" else fc_attempt)
     started = time.perf_counter()
     rows = [{"index":slot, "pair":index, "engine":engine, "success":False,
              "cleanup_success":False, "scheduled_offset_ms":slot / args.arrival_rate * 1000}
@@ -279,15 +279,15 @@ def main():
     parser.add_argument("--daemon-jemalloc-library", type=Path,
         help="opt-in local jemalloc library for owned daemon; background purge and 1-second decay")
     parser.add_argument("--daemon-guest-transport", choices=("mmio", "pci"), default="mmio",
-        help="explicit owned HyperMachine agent transport; Firecracker configuration is unchanged")
+        help="explicit owned IronHypervisor agent transport; Firecracker configuration is unchanged")
     parser.add_argument("--daemon-allocator-arena-max", type=int,
-        help="opt-in glibc arena limit for the owned HyperMachine daemon only")
+        help="opt-in glibc arena limit for the owned IronHypervisor daemon only")
     parser.add_argument("--daemon-allocator-mmap-threshold", type=int,
-        help="opt-in static glibc mmap threshold in bytes for the owned HyperMachine daemon only")
+        help="opt-in static glibc mmap threshold in bytes for the owned IronHypervisor daemon only")
     parser.add_argument("--daemon-log-filter", default="warn",
         help="explicit diagnostic tracing filter; changes timing, default warn for comparisons")
     parser.add_argument("--cold-start-concurrency", type=int,
-        help="opt-in HyperMachine cold boot budget (1..1024); readiness includes queue time")
+        help="opt-in IronHypervisor cold boot budget (1..1024); readiness includes queue time")
     args = parser.parse_args()
     if args.daemon_jemalloc_library is not None:
         args.daemon_jemalloc_library = args.daemon_jemalloc_library.resolve()
@@ -331,7 +331,7 @@ def main():
         "firecracker_total_startup_timeout_s":args.timeout, "common_boot_args":fc.BOOT_ARGS,
         "batches":[], "setup_error":None, "cleanup_errors":[], "success":False,
         "limitations":["Shared nested-KVM host; no dedicated hardware",
-            "Persistent HyperMachine HTTP daemon versus fresh Firecracker processes and Unix APIs",
+            "Persistent IronHypervisor HTTP daemon versus fresh Firecracker processes and Unix APIs",
             "Barrier-released arrivals have measured scheduling spread; not sustained arrivals",
             "All guests held until last validation; earlier guests have longer idle time",
             "Aggregate process PSS includes guest/VMM memory but excludes kernel allocations; no long idle/density test",
@@ -339,7 +339,7 @@ def main():
     process = None
     if args.memory_idle_seconds:
         report["memory_idle_seconds"] = args.memory_idle_seconds
-        report["memory_method"] = "HM held daemon minus same-batch empty daemon PSS; FC summed fresh VMM PSS minus zero-process baseline"
+        report["memory_method"] = "IH held daemon minus same-batch empty daemon PSS; FC summed fresh VMM PSS minus zero-process baseline"
         report["limitations"].append("Fixed idle hold starts after all readiness checks; individual guest idle ages and sequential read duration are recorded; PSS excludes kernel memory and does not prove density")
     if args.arrival_rate is not None:
         report["lifecycle"] = "native-cold-create-to-command-fixed-rate-arrivals"
@@ -350,14 +350,14 @@ def main():
         report["limitations"].append("Fixed-rate offered arrivals include measured submission lag and client worker queueing; guests cleaned immediately after validation; bounded one-node runs do not prove sustainable capacity")
     if args.daemon_log_filter != "warn":
         report["limitations"].append("Diagnostic daemon tracing is enabled and changes timing; this run is not a scored performance comparison")
-    with tempfile.TemporaryDirectory(prefix="hm-concurrent-", dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-concurrent-", dir="/var/tmp") as directory:
         directory = Path(directory)
         port, proxy = engines.free_port(), engines.free_port()
         while proxy == port: proxy = engines.free_port()
         args.url = f"http://127.0.0.1:{port}"
         try:
             with (directory/"node.log").open("wb") as log:
-                daemon_argv = [str(args.hypermachine), "--port", str(port), "--proxy-port", str(proxy),
+                daemon_argv = [str(args.ironhypervisor), "--port", str(port), "--proxy-port", str(proxy),
                     "--memory-mb", "1024", "--cpu-cores", "1", "--capacity", "128", "--no-template",
                     "--volume-dir", str(directory/"volumes"), "--snapshot-store", str(directory/"snapshots")]
                 if args.daemon_guest_transport != "mmio":
@@ -383,7 +383,7 @@ def main():
                 base = next((item for item in templates if "base" in item.get("aliases", [])), None)
                 if not base or base.get("snapshot") is not False or base.get("cpuCount") != 1 or base.get("memoryMB") != 1024:
                     raise RuntimeError("cold base template must use 1 vCPU/1024 MiB")
-                report["hypermachine_template_preflight"] = base
+                report["ironhypervisor_template_preflight"] = base
                 report["node_memory_baseline_kib"] = engines.memory(process.pid)
                 for index in range(args.pairs):
                     order = ("hypermachine", "firecracker") if index % 2 == 0 else ("firecracker", "hypermachine")

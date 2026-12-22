@@ -1,6 +1,6 @@
-# HyperMachine cross-hypervisor benchmark harness
+# IronHypervisor cross-hypervisor benchmark harness
 
-A reproducible suite for comparing **HyperMachine** against other hypervisors
+A reproducible suite for comparing **IronHypervisor** against other hypervisors
 (QEMU/KVM, Firecracker, Cloud Hypervisor, VirtualBox, Microsoft Hyper-V) on
 the same hardware with the same guest image.
 
@@ -23,14 +23,14 @@ in-process on any platform — no guest image or external hypervisor required:
 
 | Bench           | Crate      | Measures                                                                |
 | --------------- | ---------- | ----------------------------------------------------------------------- |
-| `crypto_bench`  | `hv2-core` | AES-256-GCM, SHA-256/512, HMAC, HKDF, RNG throughput                     |
-| `vm_bench`      | `hv2-core` | guest-memory read/write and VM lifecycle latency                        |
-| `vswitch_bench` | `hv2-core` | virtual-switch MAC learn/lookup and VLAN membership checks              |
-| `api_bench`     | `hv2-api`  | ontology (de)serialization, LLM tool-format conversion, request parsing |
+| `crypto_bench`  | `ih2-core` | AES-256-GCM, SHA-256/512, HMAC, HKDF, RNG throughput                     |
+| `vm_bench`      | `ih2-core` | guest-memory read/write and VM lifecycle latency                        |
+| `vswitch_bench` | `ih2-core` | virtual-switch MAC learn/lookup and VLAN membership checks              |
+| `api_bench`     | `ih2-api`  | ontology (de)serialization, LLM tool-format conversion, request parsing |
 
 ```bash
-cargo bench -p hv2-core   # crypto_bench, vm_bench, vswitch_bench
-cargo bench -p hv2-api    # api_bench
+cargo bench -p ih2-core   # crypto_bench, vm_bench, vswitch_bench
+cargo bench -p ih2-api    # api_bench
 ```
 
 Unlike the cross-hypervisor figures, these are reproducible anywhere; criterion
@@ -52,7 +52,7 @@ $EDITOR config.toml
 python3 report/aggregate.py results/<run-id>
 ```
 
-### Windows host (Hyper-V / WHPX-HyperMachine / VirtualBox)
+### Windows host (Hyper-V / WHPX-IronHypervisor / VirtualBox)
 
 ```powershell
 cd benchmarks
@@ -102,7 +102,7 @@ benchmarks/
 │   │   ├── firecracker.sh
 │   │   ├── cloud_hypervisor.sh
 │   │   ├── virtualbox.sh
-│   │   ├── hypermachine.sh    ← uses hm-cli
+│   │   ├── ironhypervisor.sh    ← uses ih-cli
 │   │   └── hyper_v.ps1
 │   └── workloads/
 │       ├── boot_time.sh
@@ -174,7 +174,7 @@ results/<run-id>/
 
 - It does **not** install hypervisors. You must have them installed and
   accessible (`qemu-system-x86_64 --version`, `VBoxManage --version`,
-  `hm-cli --version`, etc.) before running.
+  `ih-cli --version`, etc.) before running.
 - It does **not** download large guest images automatically — see
   `images/README.md`.
 - It does **not** publish results anywhere.

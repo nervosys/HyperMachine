@@ -1,6 +1,6 @@
 # REST API
 
-HyperMachine provides a RESTful HTTP API for VM management.
+IronHypervisor provides a RESTful HTTP API for VM management.
 
 ## Base URL
 

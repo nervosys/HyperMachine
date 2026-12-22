@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-HyperMachine AI Agent Integration Example
+IronHypervisor AI Agent Integration Example
 
-This example shows how to use HyperMachine with OpenAI function calling
+This example shows how to use IronHypervisor with OpenAI function calling
 to let AI agents manage virtual machines autonomously.
 
 Requirements:
@@ -19,15 +19,15 @@ import httpx
 from openai import OpenAI
 
 
-def get_hypermachine_tools():
-    """Fetch OpenAI-compatible tool definitions from HyperMachine."""
+def get_ironhypervisor_tools():
+    """Fetch OpenAI-compatible tool definitions from IronHypervisor."""
     response = httpx.get("http://localhost:8080/agentic/tools/openai")
     response.raise_for_status()
     return response.json()["tools"]
 
 
 def execute_tool_call(tool_name: str, arguments: dict) -> str:
-    """Execute a HyperMachine tool call."""
+    """Execute an IronHypervisor tool call."""
     base_url = "http://localhost:8080/api/v1"
 
     try:
@@ -83,21 +83,21 @@ def execute_tool_call(tool_name: str, arguments: dict) -> str:
     except httpx.ConnectError:
         return json.dumps({
             "error": "Connection failed",
-            "message": "Could not connect to HyperMachine API"
+            "message": "Could not connect to IronHypervisor API"
         })
 
 
 def run_ai_agent(user_message: str):
-    """Run an AI agent with HyperMachine tools."""
+    """Run an AI agent with IronHypervisor tools."""
     client = OpenAI()
 
-    # Get HyperMachine tools
-    print("Fetching HyperMachine tools...")
+    # Get IronHypervisor tools
+    print("Fetching IronHypervisor tools...")
     try:
-        tools = get_hypermachine_tools()
+        tools = get_ironhypervisor_tools()
         print(f"Loaded {len(tools)} tools")
     except httpx.ConnectError:
-        print("Warning: Could not connect to HyperMachine API")
+        print("Warning: Could not connect to IronHypervisor API")
         print("Using mock tools for demonstration")
         tools = [
             {
@@ -123,7 +123,7 @@ def run_ai_agent(user_message: str):
             "role": "system",
             "content": (
                 "You are a helpful assistant that manages virtual machines "
-                "using HyperMachine. When asked to perform VM operations, "
+                "using IronHypervisor. When asked to perform VM operations, "
                 "use the provided tools to complete the task."
             )
         },
@@ -172,7 +172,7 @@ def run_ai_agent(user_message: str):
 
 def main():
     """Main function demonstrating AI agent integration."""
-    print("HyperMachine AI Agent Integration Example")
+    print("IronHypervisor AI Agent Integration Example")
     print("=" * 50)
 
     # Check for API key

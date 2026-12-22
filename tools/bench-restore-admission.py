@@ -32,14 +32,14 @@ def main():
     paths['candidate_context']=args.candidate_context.resolve(strict=True);hashes['candidate_context']=warm.engines.digest(paths['candidate_context'])
     affinity=sorted(os.sched_getaffinity(0))[:8];require(len(affinity)==8,'requires eight CPUs');os.sched_setaffinity(0,affinity)
     args.output.parent.mkdir(parents=True,exist_ok=True)
-    report={'pairs':args.pairs,'concurrency':args.concurrency,'cpu_affinity':affinity,'artifact_sha256':hashes,'runs':[],'success':False,'runtime_change_adopted':False,'managed_competitor_win_established':False,'order':'fresh-daemon baseline/candidate AB/BA with internal HM/FC AB/BA','limitations':['Shared WSL/KVM host with uncontrolled background load','Fresh prepared sources and daemon per variant; preparation excluded from restore timing','Two internal engine pairs per variant; nested batches are not independent hosts','Candidate bounds simultaneous prepared launch/readiness; admission wait remains included in client latency','No allocator helper preload; distinct source-bound binaries']}
+    report={'pairs':args.pairs,'concurrency':args.concurrency,'cpu_affinity':affinity,'artifact_sha256':hashes,'runs':[],'success':False,'runtime_change_adopted':False,'managed_competitor_win_established':False,'order':'fresh-daemon baseline/candidate AB/BA with internal IH/FC AB/BA','limitations':['Shared WSL/KVM host with uncontrolled background load','Fresh prepared sources and daemon per variant; preparation excluded from restore timing','Two internal engine pairs per variant; nested batches are not independent hosts','Candidate bounds simultaneous prepared launch/readiness; admission wait remains included in client latency','No allocator helper preload; distinct source-bound binaries']}
     report['intervention']={'kind':'prepared_restore_admission','slots':context['limit'],'candidate_main_sha256':context['candidate_main_sha256']}
     original_argv=sys.argv
     try:
         for pair in range(args.pairs):
             for variant in (['baseline','candidate'] if pair%2==0 else ['candidate','baseline']):
                 path=args.output.parent/f'{pair}-{variant}.json';row={'pair':pair,'variant':variant,'success':False}
-                sys.argv=['bench-prepared-engines.py','--pairs','2','--concurrency',str(args.concurrency),'--hypermachine',str(getattr(args,variant)),'--output',str(path)]
+                sys.argv=['bench-prepared-engines.py','--pairs','2','--concurrency',str(args.concurrency),'--ironhypervisor',str(getattr(args,variant)),'--output',str(path)]
                 for name in ['firecracker','kernel','initrd']:sys.argv += ['--'+name,str(getattr(args,name))]
                 try:
                     code=warm.main()

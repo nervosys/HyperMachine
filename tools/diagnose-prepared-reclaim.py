@@ -30,8 +30,8 @@ def run(args, variant, pair, directory):
     node=None;observations=[];operations=[]
     def popen(argv, **kwargs):
         nonlocal node
-        if Path(argv[0]).resolve()==args.hypermachine:
-            kwargs['env']={**kwargs['env'],'LD_PRELOAD':str(args.helper),'HM_MEMORY_PROBE_FD':str(child.fileno())}
+        if Path(argv[0]).resolve()==args.ironhypervisor:
+            kwargs['env']={**kwargs['env'],'LD_PRELOAD':str(args.helper),'IH_MEMORY_PROBE_FD':str(child.fileno())}
             kwargs['pass_fds']=(child.fileno(),)
             node=original_popen(argv,**kwargs)
             child.close()

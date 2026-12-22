@@ -391,7 +391,7 @@ test result: ok. 8 passed; 0 failed
 ### Loading and Running
 
 ```rust
-use hv2_core::vm::{Vm, VmConfig};
+use ih2_core::vm::{Vm, VmConfig};
 use std::fs;
 
 // Read protected mode bootloader

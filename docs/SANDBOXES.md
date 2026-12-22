@@ -2,8 +2,8 @@
 
 Two things in this repository were named like sandboxes and confined nothing.
 
-`hv2-agent`'s `Sandbox` says so itself: it is a policy object whose limits take
-effect only where a caller consults them. `hv2-core`'s `container` module is
+`ih2-agent`'s `Sandbox` says so itself: it is a policy object whose limits take
+effect only where a caller consults them. `ih2-core`'s `container` module is
 3,866 lines of namespace, cgroup and seccomp data structures whose
 `ContainerRuntime::start` reads:
 
@@ -17,7 +17,7 @@ A container reported as `Running` with a fabricated PID. Between them, a
 repo-wide search for `seccomp|setrlimit|unshare|prctl|CreateJobObject` found
 prose and struct fields, and not one confinement syscall.
 
-`hv2-sandbox` makes some.
+`ih2-sandbox` makes some.
 
 ## The rule the design is built around
 
@@ -43,7 +43,7 @@ refusal.
 | --- | --- | --- |
 | Boundary | the host kernel's | a different kernel |
 | Start-up | milliseconds | a VM boot |
-| Where | `hv2-sandbox` | `hv2-agent` |
+| Where | `ih2-sandbox` | `ih2-agent` |
 
 Both implement `Sandbox`, so choosing isolation strength does not change how a
 caller asks for it.
@@ -226,7 +226,7 @@ Three things come with the container that nobody asked for by name:
 
 The profile is made for one run and deleted after it, with its folder.
 
-`hm sandbox run` denies the network unless told otherwise, so on Windows it now
+`ih sandbox run` denies the network unless told otherwise, so on Windows it now
 runs its program in a container by default. Grant it what it needs with `--ro`
 and `--rw`, or pass `--net host` to run it uncontained as before.
 
@@ -272,27 +272,27 @@ the proxy says yes or no.
   the proxy.
 
 ```sh
-hm sandbox run --strict --net proxy:3128 \
+ih sandbox run --strict --net proxy:3128 \
                --env HTTPS_PROXY=http://127.0.0.1:3128 -- curl https://example.com
 ```
 
 ### Allowed hosts
 
-`hm` can be that proxy. `--allow-host HOST`, repeatable, or `"allow"` in a
+`ih` can be that proxy. `--allow-host HOST`, repeatable, or `"allow"` in a
 request's `network`, lists the hosts a workload may reach, and with any
 listed they are the only ones:
 
 ```sh
-hm sandbox run --strict --allow-host pypi.org --allow-host '*.pythonhosted.org' \
+ih sandbox run --strict --allow-host pypi.org --allow-host '*.pythonhosted.org' \
                -- pip download requests
 ```
 
-`hm` listens on a port of the system's choosing on loopback for the length of
+`ih` listens on a port of the system's choosing on loopback for the length of
 the run, keeps the workload to that port as above, and sets `HTTP_PROXY`,
 `HTTPS_PROXY` and their lower-case forms to it unless the workload's
 environment already sets them. Each request the workload makes of the proxy
 is put to the same egress policy the microVM gateway asks
-(`hv2_net::network_policy`), by `hv2_net::forward_proxy`.
+(`ih2_net::network_policy`), by `ih2_net::forward_proxy`.
 
 - **An entry** is a name (`example.com`), every name under one
   (`*.example.com`, which is not `example.com` itself), an address, or a CIDR
@@ -307,8 +307,8 @@ is put to the same egress policy the microVM gateway asks
   address itself. That is what keeps a workload from using the proxy to reach
   the host's own services.
 - **What is refused is said.** The workload gets a 403 with the reason, and
-  `hm sandbox run` prints `refused HOST:PORT (reason)` on its standard error
-  unless `--report none`. A response from `hm sandbox exec` does not list
+  `ih sandbox run` prints `refused HOST:PORT (reason)` on its standard error
+  unless `--report none`. A response from `ih sandbox exec` does not list
   refusals.
 - **Only what goes through a proxy works.** `CONNECT`, which is how HTTPS is
   sent through one, and plain HTTP. A program that does not read the proxy
@@ -409,11 +409,11 @@ keeps it from one.
 
 A spec can name paths the workload must be able to reach where its containment
 would otherwise hide them (`SandboxSpec::grants`; `--ro PATH` and `--rw PATH` on
-`hm sandbox run`): readable, or readable and writable, with everything under
+`ih sandbox run`): readable, or readable and writable, with everything under
 them.
 
 ```sh
-hm sandbox run --ro C:\tools\mytool --rw C:\work\out -- C:\tools\mytool\run.exe
+ih sandbox run --ro C:\tools\mytool --rw C:\work\out -- C:\tools\mytool\run.exe
 ```
 
 - **On Windows** a grant is an entry on the path's access-control list for that
@@ -441,7 +441,7 @@ no root for the caller to build. It is a control of its own, `path
 confinement`, reported and refused like the rest.
 
 ```sh
-hm sandbox run --confine-paths --ro /usr --ro /lib --ro /lib64 --ro /bin \
+ih sandbox run --confine-paths --ro /usr --ro /lib --ro /lib64 --ro /bin \
                --rw /work --net host -- /usr/bin/python3 /work/job.py
 ```
 
@@ -473,8 +473,8 @@ closes a path to the workload, with everything under it, whatever else would
 let it in. It is the control `path denial`.
 
 ```sh
-hm sandbox run --deny ~/.ssh --deny ~/.aws -- ./build.sh
-hm sandbox run --confine-paths --ro /usr --ro /lib --rw /work --deny /work/.git -- /usr/bin/make -C /work
+ih sandbox run --deny ~/.ssh --deny ~/.aws -- ./build.sh
+ih sandbox run --confine-paths --ro /usr --ro /lib --rw /work --deny /work/.git -- /usr/bin/make -C /work
 ```
 
 - **On Linux** the path is covered by a mount in the workload's own mount
@@ -526,11 +526,11 @@ here against what those controls promise, so they stay reported as unavailable.
 
 ## One JSON request
 
-A caller that is a program, in any language, can hand `hm` one document and get
+A caller that is a program, in any language, can hand `ih` one document and get
 one back:
 
 ```sh
-hm sandbox exec request.json      # or on standard input
+ih sandbox exec request.json      # or on standard input
 ```
 
 ```json
@@ -560,14 +560,14 @@ hm sandbox exec request.json      # or on standard input
   would otherwise run with the default the caller did not mean.
 - **The environment is exactly `env`.** Nothing is inherited, so a request with
   no `PATH` has none.
-- **The exit code is `hm`'s, not the workload's.** 0 means the run happened and
+- **The exit code is `ih`'s, not the workload's.** 0 means the run happened and
   the response has `exitCode`, `stdout` and `stderr`; 2 means it did not, and
   the response has `error.kind` (`invalid`, `unsupported`, `spawn`,
   `confinement` or `runtime`) and `error.message`.
 - Output that is not UTF-8 is given as text with the bad bytes replaced, and
   whole in `stdoutBase64` or `stderrBase64`.
 
-In Rust the same document is `hv2_sandbox::request::Request`. From Node,
+In Rust the same document is `ih2_sandbox::request::Request`. From Node,
 [`sdk/node`](../sdk/node/README.md) sends it and types it.
 
 ## The empty environment
@@ -643,14 +643,14 @@ over-reached instead of under-delivering.
    It went unseen because no host that had ever run the tests delegated the
    pids controller, so the tests that would have failed skipped.
 
-`cargo run -p hv2-sandbox --example probe` prints what the machine you are on
+`cargo run -p ih2-sandbox --example probe` prints what the machine you are on
 can enforce, and asks a confined workload what it can see. Run it on any host
 before trusting a limit there.
 
-## From the command line: `hm sandbox run`
+## From the command line: `ih sandbox run`
 
 ```
-hm sandbox run [--memory 4G] [--cpu-time SECS] [--wall-clock SECS] [--max-processes N]
+ih sandbox run [--memory 4G] [--cpu-time SECS] [--wall-clock SECS] [--max-processes N]
                [--net deny|host|proxy:PORT] [--allow-host HOST]...
                [--fs host|isolated:ROOT] [--ro PATH]... [--rw PATH]...
                [--deny PATH]... [--confine-paths]
@@ -661,7 +661,7 @@ hm sandbox run [--memory 4G] [--cpu-time SECS] [--wall-clock SECS] [--max-proces
 
 Runs a host program under `ProcessSandbox`. Output is streamed as it arrives, through
 `Sandbox::run_with` and a `RunIo` sink, and none of it is buffered, so a run can last hours.
-`hm` exits with the program's exit code.
+`ih` exits with the program's exit code.
 
 **The enforcement report.** Before the program starts, stderr lists every control the flags
 asked for, marked `enforced` or `NOT ENFORCED` with the reason and the fix. An example is the
@@ -696,22 +696,22 @@ Checked by hand on this repo's hosts:
     it gets that name (200) and is refused another (the proxy's 403); told to ignore the
     proxy it cannot resolve the name, reach an address, or reach another port of the host's
     loopback; the same with `--isolate-processes --confine-paths`; no process is left after
-    the run, or after `hm` is killed during one;
+    the run, or after `ih` is killed during one;
   - under `--allow-host example.com`: `curl` gets it over HTTPS and over plain HTTP (200),
-    and another name is refused with `hm`'s 403 and a `refused` line; `*.wikipedia.org`
+    and another name is refused with `ih`'s 403 and a `refused` line; `*.wikipedia.org`
     lets `www.wikipedia.org` through and not `wikipedia.org`; a listener on the host's
     loopback and `169.254.169.254` are refused as reserved, the first even when `127.0.0.1`
-    or `localhost` is listed; the same list in a request to `hm sandbox exec` runs;
+    or `localhost` is listed; the same list in a request to `ih sandbox exec` runs;
   - the program is PID 1 under `--isolate-processes`;
   - `--cpu-time 1` kills a spin loop (137);
   - a variable in the caller's environment does not reach the program;
   - without a delegated cgroup, the report marks the memory and process limits NOT ENFORCED
     and says what to change.
 
-## From the command line: `hm sandbox vm`
+## From the command line: `ih sandbox vm`
 
-`hm sandbox vm` drives a node's sandbox API (`--endpoint`, `HV2_SANDBOX_URL`,
-`HV2_API_KEY`). Every successful command prints one JSON document on stdout, with
+`ih sandbox vm` drives a node's sandbox API (`--endpoint`, `IH2_SANDBOX_URL`,
+`IH2_API_KEY`). Every successful command prints one JSON document on stdout, with
 two exceptions that are raw bytes by design: `exec` (the guest command's stdout
 and stderr, and its exit code) and `checkpoint cat` (the file's bytes). Errors go
 to stderr as text with a non-zero exit code (1 for an API or guest failure, 2 for
@@ -738,7 +738,7 @@ An API error with a message prints it: `sandbox API returned 409 Conflict: <mess
 One with an empty body names the request instead, `sandbox API returned 404 Not Found
 for PUT /sandboxes/ID/names/NAME with no message`, and for a 404 adds that the
 daemon may not serve the route: reserved aliases, domains, usage and cluster routes
-need a control plane, and a standalone `hv2-sandboxd` has none.
+need a control plane, and a standalone `ih2-sandboxd` has none.
 
 ## Where a node listens
 
@@ -750,7 +750,7 @@ where to listen by whether it asks its callers to prove who they are:
 | The node has | `--bind` unset | `--bind ADDR` |
 |---|---|---|
 | nothing (standalone) | **`127.0.0.1`**: this host only | loopback only; a non-loopback `ADDR` is **refused at start**, unless `--allow-unauthenticated` |
-| a cluster token (`--cluster-token` or `HV2_CLUSTER_TOKEN`) or mTLS | `0.0.0.0`: the control plane can dial it | `ADDR` |
+| a cluster token (`--cluster-token` or `IH2_CLUSTER_TOKEN`) or mTLS | `0.0.0.0`: the control plane can dial it | `ADDR` |
 
 `--bind ADDR` is one IP address, for the API (`--port`, 3980) and the proxy
 (`--proxy-port`, 3981) both. There is no separate flag for each.
@@ -766,9 +766,9 @@ where to listen by whether it asks its callers to prove who they are:
 - **`/metrics` is on the API's port**, so a scraper on another host needs the node
   to be bound beyond loopback: with a token, or `--bind` and `--allow-unauthenticated`.
 - **The token guards the proxy too.** A node with a token requires every
-  connection to its proxy port (3981) to open with one line, `HV2-PROXY <hmac>
+  connection to its proxy port (3981) to open with one line, `IH2-PROXY <hmac>
   <nonce> <unix-time>` and CRLF, where `<hmac>` is the hex HMAC-SHA256, keyed by the
-  token, of `hv2-proxy-v1;<nonce>;<unix-time>`. The control plane sends it first
+  token, of `ih2-proxy-v1;<nonce>;<unix-time>`. The control plane sends it first
   on every connection it relays (it has the same `--cluster-token`); the node
   reads it with a 5 s limit and a 256-byte cap, compares in constant time, refuses
   a time more than 60 s from its own clock (keep node and control-plane clocks in
@@ -820,7 +820,7 @@ Unknown request fields are rejected rather than ignored, because a misspelled
 
 ## Exec in a microVM sandbox without a shell
 
-`hv2-sandboxd`'s `POST /sandboxes/{id}/exec` takes either `cmd` (a shell line, run as
+`ih2-sandboxd`'s `POST /sandboxes/{id}/exec` takes either `cmd` (a shell line, run as
 `/bin/sh -c`, with `args` as `$0`, `$1`, ...) or `argv`, never both and never neither (400). `argv` is
 for a guest image that has no shell: `argv[0]` must be an absolute path, and that program is run
 directly by the guest agent with the remaining elements as its arguments, so nothing is interpreted
@@ -835,7 +835,7 @@ Several node-initiated guest commands go through the guest agent's filesystem op
 process listing (`GET /sandboxes/{id}/processes`, `GET /machines/{name}/processes`), the
 environment's Git/Lit repository unpack, the checkpoint file listing (`.../files`) and file read
 (`.../file`), and the desktop screenshot cleanup. Only an agent from before those operations
-(`hv2_agent::is_unsupported_op`) falls back to the old shell command, so images with a shell
+(`ih2_agent::is_unsupported_op`) falls back to the old shell command, so images with a shell
 behave as before. What still needs a shell in the guest, and on such an image does not work:
 checkpoint `.../archive` (it answers 400 naming the missing `/bin/sh`; the agent has no
 readlink, so a tar built on the host would lose symlinks), builds, disks and `set_guest_clock`.
@@ -847,8 +847,8 @@ there are whatever its agent started.
 
 ## Volumes: how much a guest may write
 
-A volume is a host directory that `hv2-sandboxd` shares into guests over 9P
-(`crates/hv2-sandboxd/src/ninep.rs`) and that the content API
+A volume is a host directory that `ih2-sandboxd` shares into guests over 9P
+(`crates/ih2-sandboxd/src/ninep.rs`) and that the content API
 (`/volumecontent/...`) reads and writes. Both spend the same allowance, kept in
 `ninep/quota.rs`, and both are checked *before* an operation that grows storage:
 a write past the end of a file, a create, `mkdir`, `symlink`, `link`, a truncate
@@ -878,7 +878,7 @@ filling its own disks or its sandbox's memory, which have their own limits.
 
 ## A GPU backend: GCPU
 
-`hv2_sandbox::GpuSandbox` (`hm sandbox exec --backend gpu`, and the
+`ih2_sandbox::GpuSandbox` (`ih sandbox exec --backend gpu`, and the
 `sandbox.gpu.*` MCP tools) does not confine anything itself. It fronts an
 external GCPU sandbox server (`gcpu_sandbox_serve.py` / `libsbx_sandbox_gpu.so`),
 which is not part of this repository, and the five GPU controls (VRAM arena,
@@ -902,7 +902,7 @@ as with every backend.
 
 What is checked here, and what is not: the client, its HTTP parsing, the
 tenant rule and the MCP tools are tested against a mock GCPU server on
-loopback (`crates/hv2-agent/tests/mcp_gpu_sandbox.rs`), with no GPU. Nothing has
+loopback (`crates/ih2-agent/tests/mcp_gpu_sandbox.rs`), with no GPU. Nothing has
 run against a real GCPU server or a CUDA device, so none of the GPU controls'
 enforcement has been verified by this repository.
 
@@ -917,7 +917,7 @@ unsealed unchecked.
 
 ## What this does not replace
 
-`hv2-agent`'s `Sandbox` still bounds Rhai scripts in-process, and that is a
+`ih2-agent`'s `Sandbox` still bounds Rhai scripts in-process, and that is a
 different job: those limits are engine limits, not OS limits, and the module is
-honest about which is which. `hv2-core`'s `container` module remains a model.
+honest about which is which. `ih2-core`'s `container` module remains a model.
 Nothing here changes either.

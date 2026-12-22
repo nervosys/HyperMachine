@@ -3,9 +3,9 @@
 A webhook delivery carries two signatures. Verify whichever your receiver
 already speaks.
 
-- **`hv2-signature`** (use this one). `v1=<hex>`, where hex is
+- **`ih2-signature`** (use this one). `v1=<hex>`, where hex is
   HMAC-SHA256, keyed by the webhook's secret, over `<timestamp>.<body>`, with
-  the timestamp from the **`hv2-signature-timestamp`** header (Unix seconds).
+  the timestamp from the **`ih2-signature-timestamp`** header (Unix seconds).
   Reject a delivery whose timestamp is too old for you (five minutes is
   usual): the timestamp is signed, so a replay cannot change it.
 - **`e2b-signature`**, for E2B's own SDKs and verifiers: base64, unpadded, of
@@ -17,7 +17,7 @@ already speaks.
 
 `PATCH /events/webhooks/{id}` with a new `signatureSecret` (16 characters at
 least). The old secret **keeps signing for `overlapSeconds`** (a day if
-absent, 0 for none, a week at most): while it does, `hv2-signature` holds two
+absent, 0 for none, a week at most): while it does, `ih2-signature` holds two
 space-separated `v1=` values, one for each secret, and a receiver that has
 either finds its own. Change the receiver's secret in that window and no
 delivery is lost. A second rotation inside the window replaces the older
@@ -51,8 +51,8 @@ with two teams.
 
 ## The node API's event webhooks (`/api/v1/events/webhooks`)
 
-The `hv2-api` server's own event webhooks (not the control plane's, above) sign
-with one header, **`X-HyperMachine-Signature: sha256=<hex>`**: HMAC-SHA256,
+The `ih2-api` server's own event webhooks (not the control plane's, above) sign
+with one header, **`X-IronHypervisor-Signature: sha256=<hex>`**: HMAC-SHA256,
 keyed by the webhook's `secret`, over the exact request body, in the form of
 GitHub's `X-Hub-Signature-256`. A webhook registered without a `secret` is
 sent unsigned (an empty secret is refused). It signs no timestamp, so it does
@@ -75,7 +75,7 @@ receiver, set `allow_private_webhooks = true` in the `[server]` section (or
 `ServerConfig::allow_private_webhooks`); it defaults to off and still requires
 http or https.
 
-Custom `headers` cannot set `X-HyperMachine-*`, `Host`, `Content-Type`,
+Custom `headers` cannot set `X-IronHypervisor-*`, `Host`, `Content-Type`,
 `Content-Length`, `Transfer-Encoding` or `Connection`. Their values are
 returned as `[redacted]` by every read (names are kept). `failure_count`
 counts consecutive failed deliveries (a non-2xx answer or no answer) and resets

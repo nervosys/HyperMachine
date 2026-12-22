@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Firmware boot on real KVM: a stock cloud image, from firmware to login.
 
-Runs hv2-core's `pvh_firmware_probe` example, which enters a firmware image by
+Runs ih2-core's `pvh_firmware_probe` example, which enters a firmware image by
 the PVH boot protocol with a raw disk image attached over PCI, and checks the
 guest's serial console:
 
@@ -40,7 +40,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["probe", "firmware", "image"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-firmware-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-firmware-check-", dir="/var/tmp"))
 
     def case(name, action):
         row = {"name": name, "success": False}
@@ -52,9 +52,9 @@ def main():
         print("ok:", name, flush=True)
 
     def run(label, disk, until, seconds):
-        env = dict(os.environ, RUST_LOG="warn", HV2_SETTLE_SECS=str(seconds), HV2_UNTIL=until)
+        env = dict(os.environ, RUST_LOG="warn", IH2_SETTLE_SECS=str(seconds), IH2_UNTIL=until)
         if disk:
-            env["HV2_DISK"] = str(disk)
+            env["IH2_DISK"] = str(disk)
         done = subprocess.run([str(args.probe), str(args.firmware)], env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds + 60)
         raw = done.stdout.decode(errors="replace").replace("\x00", "")

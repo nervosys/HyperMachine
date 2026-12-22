@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-HyperMachine Python SDK Example
+IronHypervisor Python SDK Example
 
-This example demonstrates how to use the HyperMachine REST API from Python
+This example demonstrates how to use the IronHypervisor REST API from Python
 to create, manage, and interact with virtual machines.
 
 Requirements:
@@ -17,7 +17,7 @@ import httpx
 from dataclasses import dataclass
 from typing import Optional, List
 
-# HyperMachine API client
+# IronHypervisor API client
 BASE_URL = "http://localhost:8080/api/v1"
 
 
@@ -41,8 +41,8 @@ class Vm:
     memory_mb: int
 
 
-class HyperMachineClient:
-    """HyperMachine API client."""
+class IronHypervisorClient:
+    """IronHypervisor API client."""
 
     def __init__(self, base_url: str = BASE_URL, api_key: Optional[str] = None):
         self.base_url = base_url
@@ -145,11 +145,11 @@ class HyperMachineClient:
 
 async def main():
     """Main example function."""
-    print("HyperMachine Python SDK Example")
+    print("IronHypervisor Python SDK Example")
     print("=" * 40)
 
     # Create client
-    client = HyperMachineClient()
+    client = IronHypervisorClient()
 
     try:
         # Check health
@@ -192,7 +192,7 @@ async def main():
         print("\n6. Executing script...")
         script_result = await client.execute_script(
             vm.id,
-            'print("Hello from HyperMachine!");'
+            'print("Hello from IronHypervisor!");'
         )
         print(f"   Output: {script_result.get('output', 'N/A')}")
 
@@ -213,8 +213,8 @@ async def main():
         print(f"\nAPI Error: {e.response.status_code}")
         print(f"Response: {e.response.text}")
     except httpx.ConnectError:
-        print("\nError: Could not connect to HyperMachine API")
-        print("Make sure the server is running: hm serve --rest-port 8080")
+        print("\nError: Could not connect to IronHypervisor API")
+        print("Make sure the server is running: ih serve --rest-port 8080")
     finally:
         await client.close()
 

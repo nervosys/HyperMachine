@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reboot real KVM sandboxes in place, and check what survives.
 
-Runs an owned hv2-sandboxd with a template, and checks:
+Runs an owned ih2-sandboxd with a template, and checks:
 
 1. A guest that reboots itself (`reboot -f`, which ends in a triple fault and
    a stopped VM) is brought back without being asked: the same sandbox ID and
@@ -16,7 +16,7 @@ Runs an owned hv2-sandboxd with a template, and checks:
 4. `POST /sandboxes/{id}/reboot` reboots a running guest on request.
 5. A sandbox rebooted more than the limit within its window is ended as
    lost, rather than rebooted forever.
-6. `hv2_node_transitions_total{kind="reboot"}` counts them.
+6. `ih2_node_transitions_total{kind="reboot"}` counts them.
 
 Writes a JSON report to --output.
 """
@@ -55,10 +55,10 @@ def main():
     require(os.access("/dev/kvm", os.R_OK | os.W_OK), "this check needs /dev/kvm")
     require(shutil.which("mkfs.ext4"), "this check needs mkfs.ext4 (e2fsprogs)")
 
-    work = Path(tempfile.mkdtemp(prefix="hm-reboot-check-"))
+    work = Path(tempfile.mkdtemp(prefix="ih-reboot-check-"))
     report = {"daemon": str(args.daemon), "kernel": str(args.kernel),
               "initrd": str(args.initrd), "checks": []}
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd))
     api, proxy = port(), port()
     while api == proxy:
         proxy = port()
@@ -127,7 +127,7 @@ def main():
     def metric_reboots():
         with urllib.request.urlopen(base + "/metrics", timeout=10) as response:
             for line in response.read().decode().splitlines():
-                if line.startswith('hv2_node_transitions_total{kind="reboot"}'):
+                if line.startswith('ih2_node_transitions_total{kind="reboot"}'):
                     return int(float(line.split()[-1]))
         return None
 
@@ -146,7 +146,7 @@ def main():
 
         # 1 and 2: a guest that reboots itself.
         status, created = request("POST", "/sandboxes", {
-            "timeout": 600, "envVars": {"HM_REBOOT_CHECK": "kept-across-reboot"}})
+            "timeout": 600, "envVars": {"IH_REBOOT_CHECK": "kept-across-reboot"}})
         require(status == 201, f"create answered {status}: {created}")
         sandbox, token = created["sandboxID"], created["envdAccessToken"]
         serve(sandbox, "before-reboot")
@@ -158,7 +158,7 @@ def main():
         require(status == 200 and detail["envdAccessToken"] == token,
                 f"identity changed: {detail}")
         up = uptime(sandbox)
-        env_value = execute(sandbox, "echo $HM_REBOOT_CHECK")
+        env_value = execute(sandbox, "echo $IH_REBOOT_CHECK")
         require(env_value == "kept-across-reboot", f"envVars after reboot: {env_value!r}")
         check("a guest that reboots itself comes back as the same sandbox",
               sandbox=sandbox, back_after_seconds=seconds, guest_uptime_after=up,
@@ -173,7 +173,7 @@ def main():
         execute(sandbox, "touch /tmp/marker-panic && "
                          "(sleep 1; echo c > /proc/sysrq-trigger) >/dev/null 2>&1 &")
         seconds = wait_rebooted(sandbox, "/tmp/marker-panic")
-        env_value = execute(sandbox, "echo $HM_REBOOT_CHECK")
+        env_value = execute(sandbox, "echo $IH_REBOOT_CHECK")
         require(env_value == "kept-across-reboot", f"envVars after panic: {env_value!r}")
         check("a kernel panic comes back the same way", back_after_seconds=seconds)
 
@@ -222,7 +222,7 @@ def main():
 
         count = metric_reboots()
         require(count is not None and count >= 6, f"reboot metric: {count}")
-        check("reboots are counted", hv2_node_transitions_total_reboot=count)
+        check("reboots are counted", ih2_node_transitions_total_reboot=count)
 
         request("DELETE", f"/sandboxes/{held}")
         report["result"] = "pass"

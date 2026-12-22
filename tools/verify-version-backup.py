@@ -38,8 +38,8 @@ def main():
                     and old['version_id'] != new['version_id'] and old['version_id'] != 'null'
                     and old['sha256'] != new['sha256'] and check['wrong_response_refused'] and check['deleted_version_refused'], 'version recovery incomplete')
             for receipt in [old, new]:
-                require('GET /hm-owned-multipart-fixture/' + receipt['object'] + '?versionId=' + receipt['version_id'] + ' HTTP/1.1" 200' in log, 'version GET wire evidence missing')
-            require('DELETE /hm-owned-multipart-fixture/' + old['object'] + '?versionId=' + old['version_id'] in log, 'explicit version deletion not exercised')
+                require('GET /ih-owned-multipart-fixture/' + receipt['object'] + '?versionId=' + receipt['version_id'] + ' HTTP/1.1" 200' in log, 'version GET wire evidence missing')
+            require('DELETE /ih-owned-multipart-fixture/' + old['object'] + '?versionId=' + old['version_id'] in log, 'explicit version deletion not exercised')
     report = json.loads((root / 'kvm/report.json').read_text())
     require(report['success'] and report['artifacts_unchanged'] and not report['cleanup_errors']
             and len(report['checks']) == 15 and all(p['exit_code'] == 0 for p in report['processes_stopped']), 'KVM recovery failed')
@@ -50,8 +50,8 @@ def main():
     receipt = report['kvm']['backup_receipt']
     require(receipt['upload_method'] == 'multipart' and receipt['parts'] >= 2 and receipt['version_id'] != 'null', 'KVM version receipt missing')
     log = re.sub(r'\x1b\[[0-9;]*m', '', (root / 'kvm/s3.log').read_text())
-    deleted = log.index('DELETE /hm-owned-backup-fixture/kvm.hmb HTTP/1.1" 204')
-    fetched = log.index('GET /hm-owned-backup-fixture/kvm.hmb?versionId=' + receipt['version_id'] + ' HTTP/1.1" 200')
+    deleted = log.index('DELETE /ih-owned-backup-fixture/kvm.hmb HTTP/1.1" 204')
+    fetched = log.index('GET /ih-owned-backup-fixture/kvm.hmb?versionId=' + receipt['version_id'] + ' HTTP/1.1" 200')
     require(deleted < fetched, 'KVM version not fetched after current-key deletion')
     print(json.dumps({'success': True, 'hashed_files': len(manifest), 'failed_fixture_cohorts_retained': 2, 'managed_store_durability_verified': False}))
 

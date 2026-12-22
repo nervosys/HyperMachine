@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files read out of a sandbox's checkpoint from outside, on real KVM.
 
-Runs an owned hv2-sandboxd, with a template of one vCPU and 512 MiB, and
+Runs an owned ih2-sandboxd, with a template of one vCPU and 512 MiB, and
 checks through its API:
 
 1. A directory in a checkpoint lists each entry's type, mode, owner and
@@ -53,8 +53,8 @@ def main():
               "host_cpus": os.cpu_count(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-checkpoint-files-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-checkpoint-files-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

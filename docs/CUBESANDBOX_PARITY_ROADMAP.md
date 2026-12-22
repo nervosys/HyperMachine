@@ -2,7 +2,7 @@
 
 Status: **Phases 0-6 built and verified, except arm64 execution.** Phase 0 benchmarked honestly
 before anything was promised; Phase 1 met its exit criterion, an unmodified
-E2B SDK client running against a HyperMachine endpoint by changing only where
+E2B SDK client running against an IronHypervisor endpoint by changing only where
 it points; Phase 2 moves a guest between VMs through a file and restores
 faster than that guest boots; Phase 3 gives a sandbox a network whose every
 connection and DNS query passes E2B's own egress policy, with credentials
@@ -15,17 +15,17 @@ with E2B's pause, resume, auto-pause, traffic-driven resume and fork, and
 runs 240 stateful sandboxes on 8 VM slots. Each
 section below carries its own status and the measurements behind it.
 
-`e2b_compat`, which the Phase 1-3 sections run, is now the `hv2-sandboxd`
-crate: same code, same flags, `cargo run -p hv2-sandboxd` instead of
+`e2b_compat`, which the Phase 1-3 sections run, is now the `ih2-sandboxd`
+crate: same code, same flags, `cargo run -p ih2-sandboxd` instead of
 `--example e2b_compat`.
 
 This began as a planning document -- the line here read "nothing built as a
 result of it yet" until 2026-09-22, long after that stopped being true.
 Written
 after reading CubeSandbox's README, architecture doc, and network model doc
-(not just its marketing copy), and after confirming which of HyperMachine's
+(not just its marketing copy), and after confirming which of IronHypervisor's
 own more ambitious-sounding crates are real and tested rather than
-aspirational — this repo has a documented history of the latter (`hv2-sandbox`
+aspirational — this repo has a documented history of the latter (`ih2-sandbox`
 exists specifically because two other things "looked like sandboxes and
 confined nothing," see `docs/SANDBOXES.md`), so nothing here is taken on
 faith from a doc comment alone.
@@ -56,52 +56,52 @@ overhead** per sandbox, thousands of sandboxes per node. Plus: K8s and
 Terraform deploy, native ARM64, a pluggable volume framework, and a stated
 roadmap toward full E2B spec compatibility and cross-node live migration.
 
-**HyperMachine today**, checked directly rather than assumed:
+**IronHypervisor today**, checked directly rather than assumed:
 
-- `hv2-sandbox` — OS-level process confinement (Linux namespaces/cgroups,
+- `ih2-sandbox` — OS-level process confinement (Linux namespaces/cgroups,
   Windows job objects, macOS `rlimit`). Real and honestly-scoped (see
   `docs/SANDBOXES.md`'s own account of bugs found by actually running it on a
   kernel), but **this is not a VM** — it is the CubeSandbox-Docker row in
   their own comparison table, not the CubeSandbox row. No snapshot, no CoW,
   no cluster, no egress filtering, no credential vault.
-- `hv2-core` + `hv2-unikernel` — a genuine KVM/WHPX/HVF microVM path exists,
+- `ih2-core` + `ih2-unikernel` — a genuine KVM/WHPX/HVF microVM path exists,
   and a Multiboot `no_std` guest was boot-verified for the first time only
   last week (a 57-byte frame round-tripped through a virtio-net driver in
   2.3ms — the round trip, not the boot time). No cold-start benchmark exists.
   No snapshot/restore. No density testing. One guest booted, by hand, once.
-- `hv2-net` — TAP/virtio-net/vswitch plus a hand-written NAT module (this
+- `ih2-net` — TAP/virtio-net/vswitch plus a hand-written NAT module (this
   week's work). Pure userspace, no eBPF, no per-sandbox policy enforcement,
   no connection tracking at line rate.
 - No CoW/snapshot engine anywhere in the tree.
 - No egress security proxy, no credential vault, no TLS interception.
 - No E2B API compatibility.
-- No multi-node cluster orchestrator — `hv2-runtime` claims "VM pools...
+- No multi-node cluster orchestrator — `ih2-runtime` claims "VM pools...
   scales from a single agent to thousands" and has 61 passing unit tests, but
   that is one host's process pool under test, not a scheduled multi-node
   cluster with a stateless control plane the way CubeMaster/Cubelet are.
 - No K8s/Terraform deploy path, no WebUI, no ARM64 story (checked, not
   attempted).
 
-**Where HyperMachine already has something CubeSandbox has nothing like** —
+**Where IronHypervisor already has something CubeSandbox has nothing like** —
 this is the actual opening, and it's worth stating plainly rather than
 burying it under the infrastructure gap above:
 
-- `hv2-swarm` — enforced agent-to-agent permission graph (208 passing tests).
+- `ih2-swarm` — enforced agent-to-agent permission graph (208 passing tests).
   CubeSandbox has no concept of *which agents may talk to which* — it hosts
   arbitrary sandboxed workloads, agent-aware only at the API-compatibility
   layer.
-- `hv2-context` — an addressable, append-only event log with externalized
+- `ih2-context` — an addressable, append-only event log with externalized
   payloads an agent queries at read time instead of re-summarizing at write
   time (29 tests). This is agent-cognition infrastructure; CubeSandbox has
   none.
-- `hv2-runtime` — durable workflow state, scheduling, autoscaling *of agent
+- `ih2-runtime` — durable workflow state, scheduling, autoscaling *of agent
   workloads specifically* (not just VMs) (8 tests, thinner coverage than the
   others — flagged, not hidden).
-- `hv2-infer` — a real transformer forward pass as a host-side capability a
+- `ih2-infer` — a real transformer forward pass as a host-side capability a
   sandbox invokes, with the scheduling reasoning for why it lives in the host
   and not the guest already written down (15 tests). CubeSandbox runs
   arbitrary code; it does not run *inference* as a first-class primitive.
-- `hv2-gpu` — GPU virtualization (Vulkan/WebGPU passthrough path). Not
+- `ih2-gpu` — GPU virtualization (Vulkan/WebGPU passthrough path). Not
   mentioned anywhere in CubeSandbox's docs.
 
 None of this closes the production-infrastructure gap above. It does mean
@@ -114,14 +114,14 @@ roadmap should not pretend they're the same project:
    infrastructure program, not something a design doc turns into working
    software.
 2. **Beat CubeSandbox at hosting multi-agent workflows specifically** —
-   where HyperMachine already has real (if unevenly tested) primitives
+   where IronHypervisor already has real (if unevenly tested) primitives
    CubeSandbox has never built, because CubeSandbox's product is
    "sandbox for arbitrary agent-generated code," not "runtime for a
    coordinated fleet of agents that need to know who may talk to whom."
 
 ## Strategic considerations before committing to (1)
 
-- **License.** CubeSandbox is Apache 2.0. HyperMachine (and everything this
+- **License.** CubeSandbox is Apache 2.0. IronHypervisor (and everything this
   roadmap would build on) is `AGPL-3.0-only OR LicenseRef-Commercial`. That is
   a real adoption-friction difference for anyone evaluating both as
   open-source infrastructure to self-host, independent of feature parity —
@@ -131,7 +131,7 @@ roadmap should not pretend they're the same project:
   incidental feature — "change one environment variable" is how they capture
   existing E2B users with zero migration cost. Matching that specific
   compatibility layer is disproportionately high-leverage versus building
-  every other component first: a HyperMachine backend that speaks the E2B
+  every other component first: an IronHypervisor backend that speaks the E2B
   wire protocol captures the same switching-cost advantage regardless of
   which other gaps remain open.
 - **Tencent Cloud has a cloud business subsidizing this.** Terraform
@@ -145,12 +145,12 @@ roadmap should not pretend they're the same project:
 Sequenced so each phase produces something independently measurable, and
 nothing later blocks on a phase whose scope hasn't been validated first —
 the same discipline `docs/arena/SANDBOX_DESIGN.md` (in the Botnet repo, a
-downstream consumer of `hv2-sandbox`) used, and for the same reason: this
+downstream consumer of `ih2-sandbox`) used, and for the same reason: this
 repo has already paid once for treating an unverified claim as a plan.
 
 ### Phase 0 — Benchmark honestly, before promising anything — **done**
 
-Built `hv2-core/examples/unikernel_cold_start.rs` (reusing `cold_start.rs`'s
+Built `ih2-core/examples/unikernel_cold_start.rs` (reusing `cold_start.rs`'s
 phase-breakdown and percentile-reporting shape) and ran it against a real
 `/dev/kvm` (via this machine's WSL2 Debian instance — 24 cores, 45GB RAM, not
 dedicated bare metal, and not idle: another session's build was competing
@@ -203,7 +203,7 @@ That something turned out to be the test environment itself:
 `systemd-detect-virt` on this WSL2 instance reports `wsl`, and
 `kvm_amd`'s `nested` parameter is `1` — every boot in this benchmark ran
 **KVM nested inside WSL2's own Hyper-V virtualization**, a third layer
-(Hyper-V → WSL2's KVM → `hv2-unikernel`), not the direct bare-metal KVM
+(Hyper-V → WSL2's KVM → `ih2-unikernel`), not the direct bare-metal KVM
 CubeSandbox benchmarks on. Nested virtualization has well-documented,
 disproportionate overhead specifically under concurrent load (every VM-exit
 during boot gets trapped and re-injected through an extra hypervisor layer),
@@ -216,7 +216,7 @@ every process down.
 **This does not resolve the question — it changes what the next
 measurement has to be.** The concurrency-50 numbers above are real
 measurements of *something*, but not, on this evidence, a clean measurement
-of HyperMachine's own scaling behavior. That requires re-running this same
+of IronHypervisor's own scaling behavior. That requires re-running this same
 benchmark on real bare-metal Linux with non-nested KVM before either
 believing "there's a serialization bug" or "we're fine at scale" — neither
 claim is supported by a nested-virtualized test run, and asserting one
@@ -225,12 +225,12 @@ to repeat.
 
 **Two honest caveats, not asterisks to bury:**
 
-1. **Not a capability-equivalent comparison.** `hv2-unikernel` is a bare
+1. **Not a capability-equivalent comparison.** `ih2-unikernel` is a bare
    `no_std` guest with no filesystem, no shell, no ability to run arbitrary
    user code yet — it boots to a vsock control channel and nothing else.
    CubeSandbox's <60ms is for a guest that can actually run an agent's code.
    The concurrency-1 result says the underlying KVM-boot mechanism has very
-   low inherent overhead, not that HyperMachine has a deployable sandbox
+   low inherent overhead, not that IronHypervisor has a deployable sandbox
    that's 20x faster.
 2. **Not measured on comparable hardware.** CubeSandbox's numbers are bare
    metal; every number in this section came from nested KVM inside a WSL2
@@ -252,11 +252,11 @@ build that claim on either way.
 
 ### Phase 1 — E2B compatibility layer (highest leverage-to-effort ratio) — **exit criterion met**
 
-Built `crates/hv2-api/examples/e2b_compat.rs`: a real (not mocked) `POST
+Built `crates/ih2-api/examples/e2b_compat.rs`: a real (not mocked) `POST
 /sandboxes` against E2B's actual `NewSandbox`/`Sandbox` schemas (field names
 — `templateID`, `sandboxID`, `clientID`, `envdVersion` — taken directly from
 `e2b-dev/E2B`'s `spec/openapi.yml`, not guessed), backed by a real
-`hv2-agent` VM boot on the Linux guest-agent path this roadmap's Phase 0
+`ih2-agent` VM boot on the Linux guest-agent path this roadmap's Phase 0
 already verified (923ms cold start). A companion `exec` endpoint
 (deliberately **not** E2B's real envd wire protocol — see below) proves the
 same underlying capability envd's `run_code` depends on, and a `delete`
@@ -266,7 +266,7 @@ endpoint tears the VM down.
 
 ```
 $ curl -X POST localhost:3980/sandboxes -d '{"templateID":"base"}'
-{"templateID":"base","sandboxID":"sbx_18d5a9b4324ee231","clientID":"sbx_18d5a9b4324ee231","envdVersion":"hv2-guest-agentd/0 (not envd)"}
+{"templateID":"base","sandboxID":"sbx_18d5a9b4324ee231","clientID":"sbx_18d5a9b4324ee231","envdVersion":"ih2-guest-agentd/0 (not envd)"}
 HTTP 201
 
 $ curl -X POST localhost:3980/sandboxes/sbx_.../exec -d '{"cmd":"echo hello; uname -a; id"}'
@@ -289,20 +289,20 @@ for the process-execution half of envd's protocol:
 **envd's actual `process.Process` service, implemented and live-verified.**
 Fetched the real `process.proto` from `e2b-dev/runtime`'s
 `packages/envd/spec/process/process.proto` and copied it verbatim into
-`crates/hv2-api/proto/process.proto` — not reconstructed from
+`crates/ih2-api/proto/process.proto` — not reconstructed from
 documentation. Compiled it with `tonic_prost_build` (server only: the
 proto's own `Connect` RPC collides with the generated client's inherent
 `connect()` constructor, E0592, if the client is built too — a real, minor
 codegen wrinkle worth knowing about, not a proto bug). Implemented `Start`
 (the RPC `run_code` depends on) in a new example,
-`crates/hv2-api/examples/envd_process.rs`, wired to `AgentVM::exec_in_guest`
+`crates/ih2-api/examples/envd_process.rs`, wired to `AgentVM::exec_in_guest`
 against the same Linux guest-agent path Phase 0 measured.
 
 Tested with `grpcurl` — a real, independent gRPC client, not code that only
 talks to itself — against the real compiled service:
 
 ```
-$ grpcurl -plaintext -import-path crates/hv2-api/proto -proto process.proto \
+$ grpcurl -plaintext -import-path crates/ih2-api/proto -proto process.proto \
     -d '{"process":{"cmd":"/bin/sh","args":["-c","echo hello from real envd protocol; uname -a"]}}' \
     localhost:8081 process.Process/Start
 
@@ -421,14 +421,14 @@ for the next person who hits the same "File not found" error).
 
 **The two halves are now joined — done, live-verified.** The service
 implementation moved out of the standalone example and into the crate
-itself (`hv2_api::envd_process`, with `serve_for_sandbox(vm, addr,
+itself (`ih2_api::envd_process`, with `serve_for_sandbox(vm, addr,
 shutdown_rx)`), shared by both `envd_process.rs` (still the standalone,
 one-VM case) and `e2b_compat.rs`. `POST /sandboxes` now also spawns a
 per-sandbox `process.Process` gRPC listener on its own port (starting at
 9000, incrementing) and returns it as a non-standard `processPort` field
 — not a real E2B field, but a real, working port. Real E2B routes to a
 per-sandbox envd through a shared proxy keyed by domain; that is
-`hv2_api::sandbox_proxy`, added later and described under the exit
+`ih2_api::sandbox_proxy`, added later and described under the exit
 criterion below, so `processPort` is now the direct route and the hostname
 is the one an SDK would use.
 `DELETE /sandboxes/{id}` shuts that listener down via a oneshot channel.
@@ -437,9 +437,9 @@ Verified the full loop live:
 
 ```
 $ curl -X POST localhost:3980/sandboxes -d '{"templateID":"base"}'
-{"templateID":"base","sandboxID":"sbx_...","clientID":"sbx_...","envdVersion":"hv2-guest-agentd/0 (not envd)","processPort":9000}
+{"templateID":"base","sandboxID":"sbx_...","clientID":"sbx_...","envdVersion":"ih2-guest-agentd/0 (not envd)","processPort":9000}
 
-$ grpcurl -plaintext -import-path crates/hv2-api/proto -proto process.proto \
+$ grpcurl -plaintext -import-path crates/ih2-api/proto -proto process.proto \
     -d '{"process":{"cmd":"/bin/sh","args":["-c","echo integrated test via real grpc port; hostname"]}}' \
     localhost:9000 process.Process/Start
 {"event":{"start":{}}}
@@ -463,19 +463,19 @@ actually reading the curl response rather than assuming the struct
 definition matched the doc comment above it.
 
 **Found and fixed along the way, unrelated to this crate's own code:**
-`hv2-api`'s gRPC build script needs `protoc`, absent on this dev machine —
+`ih2-api`'s gRPC build script needs `protoc`, absent on this dev machine —
 installed from the upstream release zip into `~/.local/bin`, no root
 needed, since this particular `sudo` did not have a live credential and a
 non-interactive shell has no way to supply a password. Same approach for
 `grpcurl`, needed only for this verification, not a runtime dependency.
 
 **Exit criterion — met.** An existing E2B SDK client (Python, unmodified)
-runs against a HyperMachine-backed endpoint by changing only where it
+runs against an IronHypervisor-backed endpoint by changing only where it
 points. The run, and the two caveats it came with, are below.
 
 Every `process.Process` RPC but `Update`, every `filesystem.Filesystem` RPC
 including all four watch RPCs, and domain routing are built and
-live-verified. `hv2_api::sandbox_proxy` terminates HTTP/2 on one port,
+live-verified. `ih2_api::sandbox_proxy` terminates HTTP/2 on one port,
 reads the authority the client asked for, and forwards to the sandbox's own
 listener — it has to terminate rather than splice, because the authority
 lives in an HPACK-compressed HEADERS frame that no TCP-level forwarder can
@@ -521,7 +521,7 @@ Code.UNKNOWN: invalid content-type: 'application/json';
 
 So the thing that blocked the exit criterion was a Connect-protocol
 surface, not domain routing and not any missing RPC. **That is now built**
-(`hv2_api::connect`), and the criterion is met — see below.
+(`ih2_api::connect`), and the criterion is met — see below.
 
 **Two real bugs in the proxy, both found by this and both fixed.**
 
@@ -560,7 +560,7 @@ That single line is the whole remaining gap, isolated.
 
 #### The Connect surface, and the criterion met
 
-`hv2_api::connect` is a second surface over the *same* service objects, not
+`ih2_api::connect` is a second surface over the *same* service objects, not
 a second implementation: `EnvdProcess` and `EnvdFilesystem` clone into
 shared state, so a process started over gRPC is visible to a `List` over
 Connect. gRPC and Connect share every path, so the dispatch is by
@@ -604,12 +604,12 @@ since `ListDir` had been reporting a missing directory as `internal`.
 **And again over the path a deployment actually uses.** The run above set
 `E2B_DEBUG=true`, which makes the SDK talk to `http://localhost:49983` and
 skip both TLS and hostname routing. Repeating it without that — a CA and a
-leaf for `*.hm.local`, the proxy on 443 with the leaf, `E2B_DOMAIN` set, the
+leaf for `*.ih.local`, the proxy on 443 with the leaf, `E2B_DOMAIN` set, the
 SDK told to trust the CA through `SSL_CERT_FILE` — worked:
 
 ```text
 connected: sbx-18d5ec42a320f4e4
-host it will use: 49983-sbx-18d5ec42a320f4e4.hm.local
+host it will use: 49983-sbx-18d5ec42a320f4e4.ih.local
 OK   files.make_dir('/tmp/tls'): True
 OK   files.list('/tmp'): [EntryInfo(name='tls', type=DIR, path='/tmp/tls', ...)]
 OK   commands.run('echo over tls'): CommandResult(stdout='over tls\n', exit_code=0)
@@ -628,7 +628,7 @@ have shown:
   Every error, including the router's fallback, is now
   `{"code", "message"}`.
 - **`envdVersion` has to be a version.** The honest string this returned
-  — `"hv2-guest-agentd/0 (not envd)"` — made `Sandbox.connect()` raise
+  — `"ih2-guest-agentd/0 (not envd)"` — made `Sandbox.connect()` raise
   `InvalidVersion` before doing anything. It is now `0.6.3`, with the
   capability table that number claims, and which parts of it are real,
   written out beside the constant.
@@ -860,8 +860,8 @@ names that one item.
 ### Phase 3 — Network security (CubeVS/CubeEgress-equivalent) — **built, on the live path, verified with the real SDK**
 
 A sandbox can now have a network, and every packet of it passes a policy.
-`hv2-sandboxd --network` gives each sandbox a virtio-net NIC whose far end is
-`hv2_net::gateway::Gateway`: a userspace TCP/IP stack (smoltcp) that is the
+`ih2-sandboxd --network` gives each sandbox a virtio-net NIC whose far end is
+`ih2_net::gateway::Gateway`: a userspace TCP/IP stack (smoltcp) that is the
 guest's router (10.0.2.2) and DNS server (10.0.2.3), ends every TCP connection
 the guest opens, and opens the corresponding one from the host only if the
 sandbox's policy allows it. The guest configures itself from the kernel
@@ -875,7 +875,7 @@ default.
 `network.allowOut` (CIDRs, addresses, `name`, `*.name`), `network.denyOut`
 (addresses only, as the spec says), `network.rules[name].transform.headers`,
 `network.egressProxy` (SOCKS5), and `PUT /sandboxes/{id}/network` to replace
-it on a running sandbox. `hv2_net::network_policy` implements the spec's
+it on a running sandbox. `ih2_net::network_policy` implements the spec's
 semantics -- allow beats deny, wildcards cover subdomains but not the apex,
 exact rules beat the longest matching wildcard, rule sets are not merged.
 
@@ -1033,7 +1033,7 @@ guidance](https://developer.nvidia.com/blog/practical-security-guidance-for-sand
 which puts blocking "outbound network access to unknown destinations" first
 among its mandatory controls, and recommends full virtualization over
 kernel-sharing for this workload because agentic tools "perform arbitrary
-code execution by design". `hv2_core::networking::filter`, a packet filter
+code execution by design". `ih2_core::networking::filter`, a packet filter
 with connection tracking, is still called by no data path; the gateway is
 the control that is.
 
@@ -1041,28 +1041,28 @@ the control that is.
 
 CubeMaster's shape, and CubeMaster's store. Two new crates:
 
-- **`hv2-sandboxd`** -- the node daemon. What was `hv2-api/examples/e2b_compat.rs`
+- **`ih2-sandboxd`** -- the node daemon. What was `ih2-api/examples/e2b_compat.rs`
   (moved with `git mv`, so its history follows), now with what a node needs:
   a capacity it enforces, E2B sandbox lifetimes, and cluster membership.
-- **`hv2-cluster`** -- a shared store (Redis or Valkey; in-memory for tests
+- **`ih2-cluster`** -- a shared store (Redis or Valkey; in-memory for tests
   and one host), the node agent, a scheduler, a reaper, and
-  **`hv2-control-plane`**: E2B's API for the whole cluster, stateless.
+  **`ih2-control-plane`**: E2B's API for the whole cluster, stateless.
 
 ```text
                      E2B SDK / any HTTP client
                  X-API-Key │           │ envd (X-Access-Token)
           ┌────────────────┴─┐   ┌─────┴────────────┐
-          │ hv2-control-plane│ … │ hv2-control-plane│   any number, no state
+          │ ih2-control-plane│ … │ ih2-control-plane│   any number, no state
           └────────┬─────────┘   └─────────┬────────┘
                    │  schedule, forward,   │  route envd to the owning
                    │  list from the store  │  node's proxy
           ┌────────┴─────── Redis / Valkey ┴────────────┐
           │ node:{id} (TTL) · sandbox:{id} · events      │
           └────────┬───────────────────────────┬────────┘
-       heartbeat,  │ x-hv2-cluster-token        │
+       heartbeat,  │ x-ih2-cluster-token        │
        records     │                            │
           ┌────────┴────────┐          ┌────────┴────────┐
-          │  hv2-sandboxd   │   …      │  hv2-sandboxd   │  microVMs
+          │  ih2-sandboxd   │   …      │  ih2-sandboxd   │  microVMs
           └─────────────────┘          └─────────────────┘
 ```
 
@@ -1087,7 +1087,7 @@ CubeMaster's shape, and CubeMaster's store. Two new crates:
   per-sandbox calls go to the owning node, list and detail come from the
   store, and envd traffic is proxied to the owning node's proxy.
 
-**Verified on a live cluster** -- Valkey, two `hv2-sandboxd` nodes (capacity
+**Verified on a live cluster** -- Valkey, two `ih2-sandboxd` nodes (capacity
 3, networking on) booting real microVMs, two control planes -- with the
 unmodified E2B SDK (`e2b` 2.51.0):
 
@@ -1138,13 +1138,13 @@ and 300 s on v2, capped at 24 h), expiry, `POST /sandboxes/{id}/timeout`,
 pagination, `GET /sandboxes/{id}` (`SandboxDetail`), and
 `/v2/sandboxes/{id}/connect`.
 
-**Why not `hv2-runtime`**, which this section proposed extending: its own
+**Why not `ih2-runtime`**, which this section proposed extending: its own
 scaling table promises "Multi-host: per-host runtime, shared state store",
 and its store is an in-process `BTreeMap` behind a lock whose external
 backend is documented as "Placeholder for etcd, Postgres, S3". The shared
 store is the whole of a stateless control plane, so there was nothing to
 extend. The prediction above -- that this phase would find gaps between
-`hv2-runtime`'s doc comments and its code -- held.
+`ih2-runtime`'s doc comments and its code -- held.
 
 **Not built:** pause/resume and snapshots through the cluster API (Phase 2
 works per VM; nothing moves a sandbox between nodes yet), templates (every
@@ -1236,7 +1236,7 @@ Two defects that predated all of this, found by measuring it:
   defconfig with a fixed build identity. A kernel built by it on this machine
   is the same size as the one the measurements above used, boots, and restores
   to an answering agent in 11.9 ms median.
-- **Kubernetes** (`deploy/helm/hypermachine-sandbox`): control planes, a
+- **Kubernetes** (`deploy/helm/ironhypervisor-sandbox`): control planes, a
   node DaemonSet on labelled KVM nodes, Valkey, generated-once secrets, and
   NetworkPolicies so only control planes reach nodes and the store. Lints,
   and all rendered resources pass `kubeconform -strict` against 1.30. Not
@@ -1290,7 +1290,7 @@ saturation rather than refusing them. Its GKE documentation also lists what
 it does not do yet: EgressPolicy hostname and IP rules, GPUs, and keeping
 open connections across a suspend.
 
-Before this phase HyperMachine had no per-sandbox pause at all. Now, all
+Before this phase IronHypervisor had no per-sandbox pause at all. Now, all
 through E2B's own API:
 
 - **Pause** (`POST /sandboxes/{id}/pause`): the sandbox is written to the
@@ -1323,7 +1323,7 @@ through E2B's own API:
 Measured on the same nested-KVM development box as every other phase, with
 the unmodified E2B Python SDK (2.51) unless it says HTTP:
 
-| | HyperMachine | Agent Substrate (published) |
+| | IronHypervisor | Agent Substrate (published) |
 | --- | --- | --- |
 | resume a paused sandbox, alone | **18-23 ms** | "sub-500ms", "under a second" |
 | resume, 96 at once, 24 in flight (HTTP) | p50 117 ms, p99 242 ms, **188/s** | -- |
@@ -1398,7 +1398,7 @@ Secrets):
 - a node serves its API **and** its envd proxy only to a peer presenting a
   certificate the cluster's CA signed; a control plane talks only to a node
   whose certificate it signed too, and relays envd traffic over TLS;
-- nodes are verified by one shared DNS name (`hv2-node`) rather than by
+- nodes are verified by one shared DNS name (`ih2-node`) rather than by
   address, since a node's address is whatever its pod got -- the chain, the
   signatures and validity are all still checked;
 - the cluster token still rides every request: TLS says the peer holds a
@@ -1413,7 +1413,7 @@ SIGKILLed and its sandbox resumed elsewhere, a node drained -- pass over
 mTLS unchanged. A unit test does real handshakes for each case.
 
 The store too: a `rediss://` URL is TLS, verified against the system's
-roots or `HV2_STORE_CA`, with `HV2_STORE_CERT`/`HV2_STORE_KEY` for a store
+roots or `IH2_STORE_CA`, with `IH2_STORE_CERT`/`IH2_STORE_KEY` for a store
 that requires client certificates (the chart's `store.tlsSecret`), through
 rustls on the same `ring` provider. Verified against Valkey built with TLS
 and `--tls-auth-clients yes`: it refused a plaintext client and a TLS client
@@ -1505,7 +1505,7 @@ template itself: `POST /templates {"templateID": "node", "image":
 - writes the initramfs itself, `newc` cpio, deterministic, hard links kept
   as links (busybox's image is ~400 links to one binary: as copies it was
   270 MiB, as links 4 MiB), with the guest kit (`--guest-kit`, in the node
-  image at `/opt/hv2/kit`) added where the image lacks it -- an image's own
+  image at `/opt/ih2/kit`) added where the image lacks it -- an image's own
   busybox is kept;
 - snapshots it and offers it; `GET /templates` shows `building`, `ready` or
   `error`.
@@ -1604,7 +1604,7 @@ sandbox restored from it, and every template built on it, is that size; a
 build asking to resize one is refused and told to build from the image. An
 image is pulled once per size.
 
-Sizing CPUs found that no guest had ever had more than one. hv2-core wrote
+Sizing CPUs found that no guest had ever had more than one. ih2-core wrote
 no MP table and no ACPI MADT, so Linux said "SMP disabled" whatever the vCPU
 count. A VM of more than one vCPU now gets an MP table (spec 1.4, at
 `0x9FC00`, up to 32 processors, the I/O APIC routing ISA IRQs 0-23) and
@@ -1649,7 +1649,7 @@ Not done: logs of the guest's own processes (only lifecycle events are logged), 
 
 #### E2B's Code Interpreter template, and what building it taught the builder
 
-E2B's own open-source Code Interpreter template (`e2b-dev/code-interpreter`, `template/template.py`) builds on HyperMachine through the SDK's `Template.build`, with its Docker variant and Python kernels, at 4 vCPU and 8 GiB:
+E2B's own open-source Code Interpreter template (`e2b-dev/code-interpreter`, `template/template.py`) builds on IronHypervisor through the SDK's `Template.build`, with its Docker variant and Python kernels, at 4 vCPU and 8 GiB:
 - 29 steps: apt, NodeSource, the full pip requirements, the IJavascript kernel, E2B's server and its virtualenv, configuration;
 - then its start command.
 
@@ -1718,7 +1718,7 @@ Verified, through the unmodified SDK's `get_host`:
 
 #### Cloud registry logins
 
-E2B's `from_aws_registry` and `from_gcp_registry` work. For AWS the node signs `ecr:GetAuthorizationToken` with Signature Version 4 and logs in with the token it answers; `HV2_ECR_ENDPOINT` points at a FIPS or VPC endpoint instead of the region's. For Google the service account's key signs an RS256 JWT, which its token endpoint exchanges for an access token, used as the password of `oauth2accesstoken`. Neither credential is stored or logged.
+E2B's `from_aws_registry` and `from_gcp_registry` work. For AWS the node signs `ecr:GetAuthorizationToken` with Signature Version 4 and logs in with the token it answers; `IH2_ECR_ENDPOINT` points at a FIPS or VPC endpoint instead of the region's. For Google the service account's key signs an RS256 JWT, which its token endpoint exchanges for an access token, used as the password of `oauth2accesstoken`. Neither credential is stored or logged.
 
 Verified:
 - the SigV4 code reproduces AWS's published worked example (IAM `ListUsers`) to the signature;
@@ -1848,7 +1848,7 @@ reading:
 
 Two things tried and not kept on by default: the guest agent logged two
 lines to the serial console per request, ~250 VM exits, and those are now
-opt-in (`HV2_AGENT_TRACE`) -- which made no measurable latency difference;
+opt-in (`IH2_AGENT_TRACE`) -- which made no measurable latency difference;
 and prefaulting a restore's measured working set (`KVM_PRE_FAULT_MEMORY`,
 `--prefault`) halves a restore's page faults and exits, and also made no
 measurable latency difference here. Under nested virtualisation the cost
@@ -1858,7 +1858,7 @@ both are left for a bare-metal host to measure.
 ## What this roadmap deliberately does not do
 
 - It does not commit to building all five phases — that is a resourcing
-  decision for whoever owns HyperMachine's priorities, not something a
+  decision for whoever owns IronHypervisor's priorities, not something a
   planning document should presume.
 - It does not claim a head-to-head result. Every number here was measured
   on one nested-KVM development box; CubeSandbox's are its own published

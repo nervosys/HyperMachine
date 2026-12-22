@@ -83,7 +83,7 @@ def main():
     report["apt_packages"] = args.apt
     if args.bins:
         report["bins_sha256"] = {p.name: digest(p) for p in sorted(args.bins.iterdir()) if p.is_file()}
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-script-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-script-check-", dir="/var/tmp"))
     images = work / "images"
     images.mkdir()
     subprocess.run(["cp", "--sparse=always", str(args.image), str(images / "distro.raw")], check=True)
@@ -94,7 +94,7 @@ def main():
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--no-template",
          "--machine-dir", str(work / "machines"), "--firmware", str(args.firmware), "--image-dir", str(images),
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "4", "--guest-agent", str(args.guest_agent)],
-        env=dict(os.environ, RUST_LOG="info", HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd)),
+        env=dict(os.environ, RUST_LOG="info", IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd)),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def case(name, action):

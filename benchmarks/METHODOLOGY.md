@@ -1,6 +1,6 @@
 # Cross-hypervisor benchmark methodology
 
-This document specifies **how** HyperMachine is to be compared against other
+This document specifies **how** IronHypervisor is to be compared against other
 hypervisors, **what** each workload measures, and **why this repository ships
 no published comparison numbers**. It is the rigorous companion to the
 user-facing [`README.md`](README.md) and the harness internals in
@@ -44,7 +44,7 @@ Defined in `[hypervisor.*]` blocks; each maps to an adapter under
 
 | Hypervisor | Adapter | Class | Notes |
 | --- | --- | --- | --- |
-| **hypermachine** | `hypermachine.sh` | Type-2 (this repo) | Reference implementation; `cargo build --release -p hm-cli`. |
+| **ironhypervisor** | `ironhypervisor.sh` | Type-2 (this repo) | Reference implementation; `cargo build --release -p ih-cli`. |
 | **qemu_kvm** | `qemu_kvm.sh` | Type-2 / KVM | `-cpu host -machine q35,accel=kvm`. |
 | **firecracker** | `firecracker.sh` | microVM / KVM | Needs uncompressed kernel + ext4 rootfs. |
 | **cloud_hypervisor** | `cloud_hypervisor.sh` | microVM / KVM | |
@@ -158,7 +158,7 @@ Consequently:
   deliberately ships **no `results/`** (the directory is `.gitignore`d) and
   quotes no comparison figures in the README or docs.
 - The performance numbers that *do* appear (e.g. the crypto throughput table in
-  the top-level README) are **single-tool microbenchmarks** of HyperMachine's
+  the top-level README) are **single-tool microbenchmarks** of IronHypervisor's
   own code via `cargo bench`/criterion on a stated CPU — not cross-hypervisor
   comparisons — and are labelled as such.
 

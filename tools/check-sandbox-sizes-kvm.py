@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A sandbox's own size on real KVM: processors and memory chosen at create.
 
-Runs an owned hv2-sandboxd whose template is one vCPU and 256 MiB, and
+Runs an owned ih2-sandboxd whose template is one vCPU and 256 MiB, and
 checks, through its API and from inside each guest:
 
 1. A sandbox created without a size is the template's, restored.
@@ -43,8 +43,8 @@ def main():
               "host_cpus": os.cpu_count(),
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-sandbox-sizes-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-sandbox-sizes-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

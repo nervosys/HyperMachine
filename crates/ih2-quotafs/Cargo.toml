@@ -1,0 +1,19 @@
+[package]
+name = "ih2-quotafs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "A FUSE filesystem that holds a directory to a size, for a process sandbox's writable layer without root"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tracing = { workspace = true }
+
+[lints]
+workspace = true

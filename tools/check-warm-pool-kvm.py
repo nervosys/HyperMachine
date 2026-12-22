@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The warm pool on real KVM: creates that take a sandbox restored beforehand.
 
-Runs two owned hv2-sandboxd daemons from one binary, alike except that one has
+Runs two owned ih2-sandboxd daemons from one binary, alike except that one has
 `--warm-pool`. Through their APIs it checks, on the one with the pool:
 
 1. The pool fills, and its spares are not listed as sandboxes.
@@ -48,7 +48,7 @@ class Node:
     def __init__(self, args, label, extra):
         self.api = port()
         self.base = f"http://127.0.0.1:{self.api}"
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
         self.log = (args.output / f"{label}.log").open("wb")
         self.process = subprocess.Popen(
             [str(args.daemon), "--port", str(self.api), "--proxy-port", str(port()), "--memory-mb", "512",
@@ -132,7 +132,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "host_load_1m_at_start": os.getloadavg()[0], "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-pool-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-pool-check-", dir="/var/tmp"))
     pooled = Node(args, "with-pool", ["--warm-pool", str(args.spares)])
     plain = Node(args, "without-pool", [])
 
@@ -159,13 +159,13 @@ def main():
 
         def a_sandbox_of_its_own():
             before = pooled.pool()
-            first = pooled.create(envVars={"HM_POOL_CHECK": "first"})
-            second = pooled.create(envVars={"HM_POOL_CHECK": "second"})
+            first = pooled.create(envVars={"IH_POOL_CHECK": "first"})
+            second = pooled.create(envVars={"IH_POOL_CHECK": "second"})
             after = pooled.pool()
             assert after["handedOut"] == before["handedOut"] + 2, (before, after)
             assert first != second
-            assert pooled.execute(first, "echo $HM_POOL_CHECK") == "first"
-            assert pooled.execute(second, "echo $HM_POOL_CHECK") == "second"
+            assert pooled.execute(first, "echo $IH_POOL_CHECK") == "first"
+            assert pooled.execute(second, "echo $IH_POOL_CHECK") == "second"
             randoms = [pooled.execute(s, "head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n'")
                        for s in (first, second)]
             assert len(randoms[0]) == 32 and randoms[0] != randoms[1], randoms

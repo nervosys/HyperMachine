@@ -2,7 +2,7 @@
 """An environment's Lit repositories, in a sandbox on real KVM.
 
 Makes a Lit repository with two branches, serves it with `lit server serve`
-on loopback with one account, and runs an owned hv2-sandboxd given `--lit`
+on loopback with one account, and runs an owned ih2-sandboxd given `--lit`
 and that server as its one `--lit-remote`. Then checks:
 
 1. An environment with the repository twice, once on its default branch and
@@ -44,7 +44,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd", "lit"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-lit-repos-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-lit-repos-check-", dir="/var/tmp"))
     procs, logs = {}, {}
 
     def lit(*argv, cwd, stdin=None):
@@ -87,7 +87,7 @@ def main():
     start("daemon", [str(args.daemon), "--port", str(api), "--proxy-port", str(port()),
                      "--lit", str(args.lit), "--lit-remote", remote,
                      "--memory-mb", "256", "--cpu-cores", "1", "--capacity", "4"],
-          dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info"))
+          dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info"))
 
     def request(method, path, body=None, timeout=300):
         req = urllib.request.Request(base + path, method=method, headers={"content-type": "application/json"},
@@ -156,7 +156,7 @@ def main():
             owners = sh(sandbox, "stat -c '%u' /srv/app /srv/app/src/app.py /srv/app/.lit /srv/feature")
             uid = sh(sandbox, "id -u").strip()
             assert set(owners.split()) == {uid}, (owners, uid)
-            assert sh(sandbox, "ls /tmp | grep -c hm-repository || true").strip() == "0", "an archive was left"
+            assert sh(sandbox, "ls /tmp | grep -c ih-repository || true").strip() == "0", "an archive was left"
             request("DELETE", f"/sandboxes/{sandbox}")
             return {"main": main.splitlines()[:2], "owners_uid": uid}
         case("a sandbox has each tree in its place, on its branch, with .lit, owned by its user", in_the_sandbox)

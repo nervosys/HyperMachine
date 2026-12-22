@@ -32,8 +32,8 @@ def analyze(path):
     histogram = Counter((kinds[name]["kind"], kinds[name]["io_port"]) for name in matched)
     return {"diagnostic_only": True, "performance_comparison": False,
         "cohort_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "cohort_success": report["success"], "hm_attempted": len(rows),
-        "hm_passed_and_cleaned": len(passed), "matched_successful_ids": len(matched),
+        "cohort_success": report["success"], "ih_attempted": len(rows),
+        "ih_passed_and_cleaned": len(passed), "matched_successful_ids": len(matched),
         "unmatched_passed_ids": sorted(passed - set(matched)),
         "other_first_exit_ids": sorted(kinds.keys() - passed),
         "first_exit_histogram": [{"kind": kind, "io_port": port, "n": count}

@@ -64,7 +64,7 @@ def main():
                   'nonfinite-command', 'over-budget-command', 'failed-command', 'wrong-phase')}
     mutations.update({
         'scored-top-level': lambda r: r.update(diagnostic_only=False),
-        'wrong-binary': lambda r: r['runs'][0]['prepared_report']['artifact_sha256'].update(hypermachine='0' * 64),
+        'wrong-binary': lambda r: r['runs'][0]['prepared_report']['artifact_sha256'].update(ironhypervisor='0' * 64),
         'activation-after-scoring': lambda r: r['runs'][0]['activation'][0].update(captured_before_scoring=False),
         'bad-guest-cleanup': lambda r: r['runs'][0]['prepared_report']['runs'][0]['samples'][0].update(cleanup_success=False),
         'unmatched-clock-rng': lambda r: r['runs'][0]['prepared_report']['guest_restore_contract'].update(clock_rng_resynchronised=False),

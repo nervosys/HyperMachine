@@ -1,18 +1,18 @@
-/* HyperMachine Documentation Theme */
+/* IronHypervisor Documentation Theme */
 
 :root {
-  --hm-primary: #6366f1;
-  --hm-primary-dark: #4f46e5;
-  --hm-accent: #22d3ee;
-  --hm-bg-dark: #0f172a;
-  --hm-bg-card: #1e293b;
-  --hm-text: #e2e8f0;
-  --hm-text-muted: #94a3b8;
+  --ih-primary: #6366f1;
+  --ih-primary-dark: #4f46e5;
+  --ih-accent: #22d3ee;
+  --ih-bg-dark: #0f172a;
+  --ih-bg-card: #1e293b;
+  --ih-text: #e2e8f0;
+  --ih-text-muted: #94a3b8;
 }
 
 /* Hero section styling */
 .hero {
-  background: linear-gradient(135deg, var(--hm-primary) 0%, var(--hm-accent) 100%);
+  background: linear-gradient(135deg, var(--ih-primary) 0%, var(--ih-accent) 100%);
   padding: 2rem;
   border-radius: 12px;
   margin: 1rem 0 2rem 0;
@@ -35,7 +35,7 @@ table {
 }
 
 thead {
-  background: var(--hm-primary);
+  background: var(--ih-primary);
   color: white;
 }
 
@@ -57,7 +57,7 @@ tbody tr:hover {
 /* Code block styling */
 pre {
   border-radius: 8px;
-  border-left: 4px solid var(--hm-primary);
+  border-left: 4px solid var(--ih-primary);
 }
 
 code {
@@ -74,23 +74,23 @@ code {
 
 /* Links */
 a {
-  color: var(--hm-primary);
+  color: var(--ih-primary);
   text-decoration: none;
   transition: color 0.2s;
 }
 
 a:hover {
-  color: var(--hm-accent);
+  color: var(--ih-accent);
 }
 
 /* Headers */
 h1, h2, h3, h4 {
-  color: var(--hm-text);
+  color: var(--ih-text);
   margin-top: 2rem;
 }
 
 h1 {
-  border-bottom: 2px solid var(--hm-primary);
+  border-bottom: 2px solid var(--ih-primary);
   padding-bottom: 0.5rem;
 }
 
@@ -101,7 +101,7 @@ h2 {
 
 /* Blockquotes for notes/warnings */
 blockquote {
-  border-left: 4px solid var(--hm-accent);
+  border-left: 4px solid var(--ih-accent);
   background: rgba(34, 211, 238, 0.1);
   padding: 1rem;
   margin: 1rem 0;
@@ -110,7 +110,7 @@ blockquote {
 
 /* Architecture diagrams */
 pre:has(code:contains("┌")) {
-  background: var(--hm-bg-card);
+  background: var(--ih-bg-card);
   border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
@@ -135,7 +135,7 @@ img[src*="badge"] {
 }
 
 .chapter li.active > a {
-  background: var(--hm-primary);
+  background: var(--ih-primary);
   color: white;
 }
 
@@ -147,7 +147,7 @@ img[src*="badge"] {
 }
 
 #searchbar:focus {
-  border-color: var(--hm-primary);
+  border-color: var(--ih-primary);
   outline: none;
 }
 

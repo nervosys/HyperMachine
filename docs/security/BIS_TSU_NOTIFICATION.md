@@ -1,7 +1,7 @@
-# BIS TSU Notification — HyperMachine v1.0.0
+# BIS TSU Notification — IronHypervisor v1.0.0
 
 **To:** `crypt@bis.doc.gov`, `enc@nsa.gov`
-**Subject:** TSU Notification — Publicly Available Encryption Source Code — HyperMachine v1.0.0
+**Subject:** TSU Notification — Publicly Available Encryption Source Code — IronHypervisor v1.0.0
 
 ---
 
@@ -13,10 +13,10 @@ Pursuant to 15 CFR §742.15(b) and §740.13(e), this notification is to inform t
 
 | Field | Detail |
 |-------|--------|
-| **Product Name** | HyperMachine |
+| **Product Name** | IronHypervisor |
 | **Version** | 1.0.0 |
 | **Developer** | Nervosys (nervosys.ai) |
-| **Repository URL** | https://github.com/nervosys/HyperMachine |
+| **Repository URL** | https://github.com/nervosys/IronHypervisor |
 | **License** | AGPL-3.0-only (no restrictions on redistribution of source code) |
 | **Language** | Rust |
 | **Primary Function** | General-purpose hypervisor framework with AI agent support |

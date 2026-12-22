@@ -2,12 +2,12 @@
 
 ## Overview
 
-The HyperMachine Agent API provides a safe, scriptable interface for AI agents to control virtual machines. All operations are subject to capability checks and resource limits.
+The IronHypervisor Agent API provides a safe, scriptable interface for AI agents to control virtual machines. All operations are subject to capability checks and resource limits.
 
 ## Quick Start
 
 ```rust
-use hv2_agent::AgentVM;
+use ih2_agent::AgentVM;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -36,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
 
 ## Scripting Language
 
-HyperMachine uses [Rhai](https://rhai.rs/) as its scripting language - a simple, safe, embedded scripting language for Rust.
+IronHypervisor uses [Rhai](https://rhai.rs/) as its scripting language - a simple, safe, embedded scripting language for Rust.
 
 ### Basic Syntax
 
@@ -184,7 +184,7 @@ Scripts are subject to capability checks. Agents must have the required capabili
 ### Setting Capabilities
 
 ```rust
-use hv2_agent::{AgentVM, CapabilitySet, Capability};
+use ih2_agent::{AgentVM, CapabilitySet, Capability};
 
 let mut caps = CapabilitySet::new();
 caps.add(Capability::VmRead);
@@ -314,7 +314,7 @@ Memory usage tracking requires guest OS cooperation:
 
 ```python
 from langchain import LLMChain
-from hv2_agent import AgentVM
+from ih2_agent import AgentVM
 
 vm = AgentVM.create(name="langchain-vm")
 
@@ -330,7 +330,7 @@ result = vm.execute_script(script)
 
 ```python
 from autogpt import Agent
-from hv2_agent import AgentVM
+from ih2_agent import AgentVM
 
 class VMManager(Agent):
     def __init__(self):
@@ -343,4 +343,4 @@ class VMManager(Agent):
 
 ## API Reference
 
-For complete API documentation, see the [rustdoc](https://docs.rs/hv2-agent).
+For complete API documentation, see the [rustdoc](https://docs.rs/ih2-agent).

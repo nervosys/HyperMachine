@@ -1,10 +1,10 @@
 # TCP over stdin/stdout
 
-`hm sandbox vm tcp-stdio SANDBOX_ID --port 22` connects standard input and
+`ih sandbox vm tcp-stdio SANDBOX_ID --port 22` connects standard input and
 output to a guest TCP service through the authenticated sandbox API. The
 default guest port is 22. Standard output contains only guest bytes; errors
 and diagnostics go to standard error. It creates no local listening socket.
-API keys come from `HV2_API_KEY`, and `--endpoint`, `--api-ca-cert` and
+API keys come from `IH2_API_KEY`, and `--endpoint`, `--api-ca-cert` and
 `--request-timeout` have the same meaning as for the
 [loopback TCP forwarder](benchmarks/2026-10-01/tcp-tunnel.md).
 
@@ -15,8 +15,8 @@ the API endpoint and sandbox ID with their values:
 Host my-sandbox
     HostName SANDBOX_ID
     User sandbox
-    ProxyCommand hm sandbox vm --endpoint https://sandbox-api.example.com tcp-stdio %h --port %p
-    HostKeyAlias hypermachine-SANDBOX_ID
+    ProxyCommand ih sandbox vm --endpoint https://sandbox-api.example.com tcp-stdio %h --port %p
+    HostKeyAlias ironhypervisor-SANDBOX_ID
 ```
 
 Then `ssh my-sandbox` uses the tunnel. The guest must already have an SSH
@@ -26,12 +26,12 @@ The local SSH alias is configuration on the client. Resume paused sandboxes
 before connecting. Set an appropriate lifetime before long sessions.
 
 To persist a label in the sandbox API, create with
-`hm sandbox vm create --name my-sandbox`, then use
-`hm sandbox vm tcp-stdio --name my-sandbox --port 22`. In the SSH configuration
+`ih sandbox vm create --name my-sandbox`, then use
+`ih sandbox vm tcp-stdio --name my-sandbox --port 22`. In the SSH configuration
 above, set `HostName my-sandbox` and replace `tcp-stdio %h` with
 `tcp-stdio --name %h`. Keep a guest-specific `HostKeyAlias` and verify its key.
 Names use 1–64 ASCII letters, digits, hyphens, underscores or dots, excluding
-`.` and `..`. They are stored as `hm.name` metadata. Lookup includes running
+`.` and `..`. They are stored as `ih.name` metadata. Lookup includes running
 and paused sandboxes and refuses missing or duplicate names, without opening
 a tunnel. It resolves to a fixed sandbox ID before connection.
 
@@ -61,7 +61,7 @@ The executable integration fixture checks authenticated HTTP upgrade,
 open, and rejection without stdout contamination. Run:
 
 ```text
-cargo test -p hm-cli --test sandbox_vm_client
+cargo test -p ih-cli --test sandbox_vm_client
 ```
 
 The protocol fixtures are complemented by [real KVM SSH verification](benchmarks/2026-10-01/ssh-stdio.md)
@@ -71,6 +71,6 @@ establishes no performance comparison.
 
 Named connections now prefer authenticated `GET /sandbox-names/{name}` resolution when a bound reservation exists. Pending reservations and authorization or server errors stop the connection. Metadata fallback is limited to an explicitly unreserved name or an older server with an empty route-not-found response; it continues to refuse duplicate names. See [reservation status and remaining creation work](SANDBOX_NAME_RESERVATIONS.md).
 
-To assign a reserved alias to an existing VM, use `hm sandbox vm alias bind VM_ID NAME`; inspect it with `hm sandbox vm alias inspect NAME`. Both use the normal endpoint, API key environment and CA options. Then `tcp-stdio --name NAME` uses the bound reservation. Alias assignment does not rename the guest or set `hm.name` metadata. Separately, the current control plane reserves metadata names before VM creation; [creation enforcement and recovery limits](SANDBOX_NAME_RESERVATIONS.md) apply.
+To assign a reserved alias to an existing VM, use `ih sandbox vm alias bind VM_ID NAME`; inspect it with `ih sandbox vm alias inspect NAME`. Both use the normal endpoint, API key environment and CA options. Then `tcp-stdio --name NAME` uses the bound reservation. Alias assignment does not rename the guest or set `ih.name` metadata. Separately, the current control plane reserves metadata names before VM creation; [creation enforcement and recovery limits](SANDBOX_NAME_RESERVATIONS.md) apply.
 
-The new daemon omits the parent's `hm.name` when forking, while preserving other metadata. [Real KVM/TLS verification](benchmarks/2026-10-02/fork-name/README.md) confirms that reserved named SSH still reaches the parent while the child is alive. Older nodes retain the conflicting inheritance behavior until upgraded.
+The new daemon omits the parent's `ih.name` when forking, while preserving other metadata. [Real KVM/TLS verification](benchmarks/2026-10-02/fork-name/README.md) confirms that reserved named SSH still reaches the parent while the child is alive. Older nodes retain the conflicting inheritance behavior until upgraded.

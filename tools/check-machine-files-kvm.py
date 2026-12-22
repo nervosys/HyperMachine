@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on real KVM: bytes put into a machine's guest and taken out of it.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine from the base
+Runs an owned ih2-sandboxd with a --machine-dir and one machine from the base
 template, then checks, through its API:
 
 1. A file goes in and comes out the same: text, every byte value, nothing at
@@ -44,8 +44,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-files-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-files-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

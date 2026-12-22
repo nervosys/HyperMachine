@@ -46,7 +46,7 @@ def main():
         file_route = ["files", sandbox, "--envd-endpoint", envd]
         if args.envd_proxy:
             file_route.extend(["--envd-host", f"{created['envdHost']}.sandbox.local"])
-        with tempfile.TemporaryDirectory(prefix="hm-cli-files-") as directory:
+        with tempfile.TemporaryDirectory(prefix="ih-cli-files-") as directory:
             source = os.path.join(directory, "source.bin")
             destination = os.path.join(directory, "destination.bin")
             payload = bytes(range(256)) * 1024

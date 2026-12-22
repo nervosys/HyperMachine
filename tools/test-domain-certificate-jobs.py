@@ -39,7 +39,7 @@ class Jobs(unittest.TestCase):
     def test_guarded_jobs_revalidate_owner_and_port_and_require_credential(self):
         binding = self.binding('app.example.test')
         job = planner.jobs(self.config, self.template, ['example.test'], [binding], 'https://localhost')[0]
-        with patch.dict(planner.worker.os.environ, {'HV2_DOMAIN_DISCOVERY_API_KEY': 'owned-key'}):
+        with patch.dict(planner.worker.os.environ, {'IH2_DOMAIN_DISCOVERY_API_KEY': 'owned-key'}):
             planner.worker.verify_claim(job, lambda *args: [binding])
             for rows in ([], [dict(binding, sandbox_id='sandbox-2')], [dict(binding, port=3000)]):
                 with self.assertRaises(ValueError): planner.worker.verify_claim(job, lambda *args: rows)
@@ -98,7 +98,7 @@ class Jobs(unittest.TestCase):
         candidates = planner.retirement_candidates(config, desired, [], state, settings)
         self.assertEqual(candidates[0]['expected_leaf_sha256'], 'a' * 64)
         before = planner.worker.canonical(state)
-        with patch.dict(os.environ, HV2_DOMAIN_DISCOVERY_API_KEY='owned-key'):
+        with patch.dict(os.environ, IH2_DOMAIN_DISCOVERY_API_KEY='owned-key'):
             with self.assertRaisesRegex(ValueError, 'journal retained'):
                 planner.worker.discovered_configuration(config, state,
                     dict(settings, allowed_suffixes=['example.test']), collect=lambda *args: [])
@@ -203,7 +203,7 @@ class Jobs(unittest.TestCase):
                     'allowed_suffixes': ['example.test'], 'template': self.template}))
                 result = subprocess.run([sys.executable, str(Path(__file__).with_name('renew-tls-certificates.py')),
                     '--config', str(config), '--state', str(journal / 'state.json'), '--discovery-config', str(settings)],
-                    env=dict(os.environ, HV2_DOMAIN_DISCOVERY_API_KEY='owned-key'), capture_output=True, timeout=15, check=True)
+                    env=dict(os.environ, IH2_DOMAIN_DISCOVERY_API_KEY='owned-key'), capture_output=True, timeout=15, check=True)
                 self.assertEqual(json.loads(result.stdout), {'jobs': []})
                 self.assertEqual(json.loads((journal / 'state.json').read_bytes()), {'version': 1, 'jobs': {}})
                 self.assertNotIn('owned-key', (journal / 'state.json').read_text())

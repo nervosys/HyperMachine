@@ -1,4 +1,4 @@
-# HyperMachine Agentic Ontology
+# IronHypervisor Agentic Ontology
 
 **Version:** 1.0.0  
 **Last Updated:** 2026-02-02  
@@ -7,9 +7,9 @@
 
 ## Overview
 
-HyperMachine is designed as an **agent-first** hypervisor. AI agents (Claude, GPT, Gemini, etc.) are primary users, with human operators providing oversight and strategic direction.
+IronHypervisor is designed as an **agent-first** hypervisor. AI agents (Claude, GPT, Gemini, etc.) are primary users, with human operators providing oversight and strategic direction.
 
-This document describes the **Agentic Ontology** - a machine-readable API description that enables AI agents to discover and use HyperMachine capabilities autonomously.
+This document describes the **Agentic Ontology** - a machine-readable API description that enables AI agents to discover and use IronHypervisor capabilities autonomously.
 
 ---
 
@@ -19,28 +19,28 @@ This document describes the **Agentic Ontology** - a machine-readable API descri
 
 ```bash
 # Get the full ontology (JSON-LD)
-curl https://hypermachine.local/agentic/ontology
+curl https://ironhypervisor.local/agentic/ontology
 
 # Get OpenAI function calling format
-curl https://hypermachine.local/agentic/tools/openai
+curl https://ironhypervisor.local/agentic/tools/openai
 
 # Get Anthropic MCP format
-curl https://hypermachine.local/agentic/tools/anthropic
+curl https://ironhypervisor.local/agentic/tools/anthropic
 
 # Get Google Gemini format
-curl https://hypermachine.local/agentic/tools/gemini
+curl https://ironhypervisor.local/agentic/tools/gemini
 ```
 
 ### 2. Authenticate
 
 ```bash
 # Request a token
-curl -X POST https://hypermachine.local/api/v1/auth/token \
+curl -X POST https://ironhypervisor.local/api/v1/auth/token \
   -H "Content-Type: application/json" \
   -d '{"api_key": "your-api-key"}'
 
 # Use the token
-curl https://hypermachine.local/api/v1/vms \
+curl https://ironhypervisor.local/api/v1/vms \
   -H "Authorization: Bearer <token>"
 ```
 
@@ -48,13 +48,13 @@ curl https://hypermachine.local/api/v1/vms \
 
 ```bash
 # Create a VM
-curl -X POST https://hypermachine.local/api/v1/vms \
+curl -X POST https://ironhypervisor.local/api/v1/vms \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{"name": "ai-worker", "vcpu_count": 4, "memory_gb": 16}'
 
 # Execute an agent script
-curl -X POST https://hypermachine.local/api/v1/vms/ai-worker/script \
+curl -X POST https://ironhypervisor.local/api/v1/vms/ai-worker/script \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{"script": "let metrics = get_metrics(); metrics.cpu_usage"}'
@@ -71,9 +71,9 @@ The ontology uses JSON-LD for semantic web compatibility:
 ```json
 {
   "@context": {
-    "@vocab": "https://schema.nervosys.ai/hypermachine#",
+    "@vocab": "https://schema.nervosys.ai/ironhypervisor#",
     "schema": "https://schema.org/",
-    "hm": "https://nervosys.ai/hypermachine/ontology/",
+    "ih": "https://nervosys.ai/ironhypervisor/ontology/",
     "dcterms": "http://purl.org/dc/terms/"
   }
 }
@@ -158,7 +158,7 @@ Collect and query performance metrics.
 ### Managed API Keys (`managed_api_keys`)
 
 Make, list and revoke API keys at run time. These routes are served by the
-**cluster control plane** (`hv2-control-plane`), not by `hv2-api`; the
+**cluster control plane** (`ih2-control-plane`), not by `ih2-api`; the
 ontology models them as data. They authenticate with the `X-API-Key` header.
 Keys live in the cluster store, sealed under `--managed-key-secret-file`;
 without it every route answers 503. Only an administrator (the legacy admin
@@ -185,15 +185,15 @@ provider, from a browser or the CLI. Served by the **control plane**, outside
 its API key check (they are how a person without a key gets a session), and
 modelled as data like the key routes. Every route answers 404 unless the
 control plane was started with `--sso-issuer` and the related `--sso-*`
-options ([SSO.md](SSO.md)). Handlers: `crates/hv2-cluster/src/sso_login.rs`
+options ([SSO.md](SSO.md)). Handlers: `crates/ih2-cluster/src/sso_login.rs`
 and `sso_guest.rs`.
 
 | Operation (`id`)    | Method and path       | Notes |
 | ------------------- | --------------------- | ----- |
 | `sso_login`         | `GET /auth/login`     | 303 to the provider; `returnTo` (own paths only, else `/ui`); CLI: `cliPort` (from 1024), `cliChallenge`, `cliState`; 400 on malformed CLI parameters |
-| `sso_callback`      | `GET /auth/callback`  | Browser-only. 303 with `__Host-hm_session` (or, for the CLI, to `127.0.0.1:{cliPort}/callback?code=…`); 400 no sign-in or bad state, 401 provider/ID token refused, 403 not in the members file |
+| `sso_callback`      | `GET /auth/callback`  | Browser-only. 303 with `__Host-ih_session` (or, for the CLI, to `127.0.0.1:{cliPort}/callback?code=…`); 400 no sign-in or bad state, 401 provider/ID token refused, 403 not in the members file |
 | `sso_session`       | `GET /auth/session`   | `Authorization: Bearer hms1.…` or the cookie; 200 `{email, principalID, teamID, expiresAt}`, 401 not signed in |
-| `sso_guest_handoff` | `GET /auth/guest?url=` | Cookie session only. 303 to the guest host's `/__hm/auth` with a one-minute handoff; 400 if not under a `--guest-domain`, 403 if the member may not view the sandbox |
+| `sso_guest_handoff` | `GET /auth/guest?url=` | Cookie session only. 303 to the guest host's `/__ih/auth` with a one-minute handoff; 400 if not under a `--guest-domain`, 403 if the member may not view the sandbox |
 | `sso_logout`        | `POST /auth/logout`   | 204 and the cookie cleared; 403 without a matching `Origin`. Revokes nothing server-side |
 | `sso_cli_token`     | `POST /auth/cli-token` | `{code, verifier}` for `{token, email, expiresAt}`; 401 bad or expired code or verifier, 403 member removed |
 
@@ -210,8 +210,8 @@ Let another team start sandboxes from a team's snapshot. Served by the
 `templates` scope. Only the snapshot's own team (or an administrator) may use
 these; every other team gets 404 ([TEAMS.md](TEAMS.md#sharing-a-snapshot-with-another-team)).
 Handlers: `template_shares` and `share_template` in
-`crates/hv2-cluster/src/control.rs`, and `snapshots::share` in
-`crates/hv2-sandboxd/src/snapshots.rs`.
+`crates/ih2-cluster/src/control.rs`, and `snapshots::share` in
+`crates/ih2-sandboxd/src/snapshots.rs`.
 
 | Operation (`id`)            | Method and path                       | Notes |
 | --------------------------- | ------------------------------------- | ----- |
@@ -224,16 +224,16 @@ Handlers: `template_shares` and `share_template` in
 ### Sandboxes (`sandbox_lifecycle`, `sandbox_commands`, `node_sandbox_lifecycle`, `node_sandbox_commands`)
 
 The microVM sandbox API, E2B-shaped, described once for each component that
-serves it. The **control plane** (`hv2-control-plane`) takes `X-API-Key` (or a
+serves it. The **control plane** (`ih2-control-plane`) takes `X-API-Key` (or a
 signed-in session) with the `sandboxes` scope, picks a node, records the
 owner and team from the credential and forwards to the sandbox's node; a team
 key sees its own team's sandboxes only and an observer or viewer may read the
-two listings alone ([TEAMS.md](TEAMS.md)). The **node** (`hv2-sandboxd`, port
+two listings alone ([TEAMS.md](TEAMS.md)). The **node** (`ih2-sandboxd`, port
 3980) serves the same paths itself; its ids start `node_`. It has no users or
-teams: it checks the cluster token (`x-hv2-cluster-token`) when it has one
+teams: it checks the cluster token (`x-ih2-cluster-token`) when it has one
 and otherwise answers whoever can reach it ([SANDBOXES.md](SANDBOXES.md#where-a-node-listens)).
-Handlers: `crates/hv2-cluster/src/control.rs` (`create`, `list_v1`, `list_v2`,
-`detail`, `forward`, `adopt_owner`), `crates/hv2-sandboxd/src/main.rs`,
+Handlers: `crates/ih2-cluster/src/control.rs` (`create`, `list_v1`, `list_v2`,
+`detail`, `forward`, `adopt_owner`), `crates/ih2-sandboxd/src/main.rs`,
 `reboot.rs`, `history.rs`, `processes.rs`. Most control plane routes forward
 verbatim to the node, so their success bodies are the node's; the control plane
 adds 401/403 (key, scope, ownership), 400 for a bad ID, 404 for an unknown
@@ -270,14 +270,14 @@ machine and relays; a machine of another team is a 404, and while a node is not
 answering the answer is 503 rather than 404. It lists by asking the nodes and
 leaves out one that does not answer. It routes 35 of the node's 45 routes:
 **conversations and the desktop are the node's only.** The **node** answers 501
-off Linux/KVM, takes the team from `x-hv2-sandbox-team` and checks the cluster
-token. Handlers: `crates/hv2-cluster/src/control.rs` (`list_machines`,
+off Linux/KVM, takes the team from `x-ih2-sandbox-team` and checks the cluster
+token. Handlers: `crates/ih2-cluster/src/control.rs` (`list_machines`,
 `create_machine`, `to_machine_node`, `machine_reverse_tunnel`) and
-`crates/hv2-sandboxd/src/machines.rs` and `machines/`.
+`crates/ih2-sandboxd/src/machines.rs` and `machines/`.
 
 | Operation (`id`, control plane / node) | Method and path | Notes |
 | -------------------------------------- | --------------- | ----- |
-| `list_machines`, `create_machine` | `GET`, `POST /machines` | Create: 201; 409 name exists; 503 when it was made and did not start (it stays, stopped). Control plane: the body is read to 64 KiB, `x-hv2-node` names the node, and the node is chosen by template even for an `image` machine |
+| `list_machines`, `create_machine` | `GET`, `POST /machines` | Create: 201; 409 name exists; 503 when it was made and did not start (it stays, stopped). Control plane: the body is read to 64 KiB, `x-ih2-node` names the node, and the node is chosen by template even for an `image` machine |
 | `get_machine`, `resize_machine`, `delete_machine` | `GET`, `PATCH`, `DELETE /machines/{name}` | Resize and delete need it stopped (409); a disk only grows |
 | `control_machine` | `POST /machines/{name}/{action}` | `start`, `stop`, `restart`; any other action is 404 |
 | `get_machine_console`, `send_machine_console_input` | `GET`, `POST /machines/{name}/console` | `tail=N` bytes; input 1 to 4096 bytes |
@@ -286,7 +286,7 @@ token. Handlers: `crates/hv2-cluster/src/control.rs` (`list_machines`,
 | `read_machine_file`, `write_machine_file` | `GET`, `PUT .../files?path=` | Up to 64 MiB; 403, 404, 413 as the guest says |
 | `list_machine_runs`, `start_machine_run`, `get_machine_run`, `write_machine_run_stdin`, `signal_machine_run` | `.../runs[/{runID}[/stdin or /signal]]` | Newest 4 MiB per stream, kept on the node's disk; `cmd` is not masked, `env` is not kept |
 | `list_machine_prompts`, `start_machine_prompt`, `get_machine_prompt`, `interrupt_machine_prompt` | `.../prompts[/{promptID}[/interrupt]]` | `claude`, `codex` or `custom`; `unattended` adds the agent's dangerous flag |
-| `list_machine_ports`, `publish_machine_port`, `unpublish_machine_port`, `open_machine_reverse_port` | `.../ports[/{hostPort}[/reverse]]` | 16 a machine; `reverse` upgrades to `hv2-reverse/1` (101) |
+| `list_machine_ports`, `publish_machine_port`, `unpublish_machine_port`, `open_machine_reverse_port` | `.../ports[/{hostPort}[/reverse]]` | 16 a machine; `reverse` upgrades to `ih2-reverse/1` (101) |
 | `list_machine_snapshots` ... `archive_machine_snapshot_directory` | `.../snapshots[/{snapshotID}[/restore, /disk, /files, /file or /archive]]` | Disk only, taken stopped (409 running); the disk, files, file and archive routes read the snapshot without booting it; 32 a machine |
 | `node_*_machine_conversation*` | `.../conversations[/{conversation}[/messages, /transcript or /interrupt]]` | Node only; in memory; a message is 201 (new turn) or 202 (steered, Claude Code only) |
 | `node_get_machine_desktop`, `node_get_machine_desktop_screenshot`, `node_act_on_machine_desktop` | `.../desktop[/screenshot or /actions]` | Node only; 404 without a `desktop` |
@@ -298,7 +298,7 @@ token. Handlers: `crates/hv2-cluster/src/control.rs` (`list_machines`,
 
 Served by both components: the control plane forwards to the sandbox's node.
 Forwarding buffers the node's answer and keeps its status, `content-type`,
-`content-disposition` and `x-hv2-archive-skipped` (the list of what an
+`content-disposition` and `x-ih2-archive-skipped` (the list of what an
 archive skipped), so a checkpoint archive reaches a control plane caller
 complete with both. The `sandboxes` scope; `list_snapshots` needs `templates` and
 refuses an observer or viewer.
@@ -325,7 +325,7 @@ are refused with no credential, so an open control plane does not serve them.
 | --------- | --------------- | ----- |
 | `update_sandbox_network` | `PUT /sandboxes/{id}/network` (both serve PUT only; the control plane answers any other method with a JSON 405 and `Allow: PUT` itself) | The whole new policy, not a patch: what is left out is cleared. `allowOut`, `denyOut` (no names), `allow_internet_access` (snake case), `rules`, `egressProxy`; `allowOut` alone restricts nothing on a node whose default is allow |
 | `get_sandbox_network_decisions` | `GET .../network/decisions` | First and last 256 decisions of the gateway; 400 with no network |
-| `open_sandbox_tcp_tunnel`, `open_sandbox_udp_tunnel`, `open_sandbox_udp6_tunnel`, `open_sandbox_reverse_tunnel` | `GET .../ports/{port}/tcp`, `/udp`, `/udp6`, `/reverse` | Upgrade to `hv2-tcp/1`, `hv2-udp/1`, `hv2-udp6/1`, `hv2-reverse/1`; no TLS or login added; paused is 409 on the control plane and 404 on a node; reverse holds at most 64 waiting |
+| `open_sandbox_tcp_tunnel`, `open_sandbox_udp_tunnel`, `open_sandbox_udp6_tunnel`, `open_sandbox_reverse_tunnel` | `GET .../ports/{port}/tcp`, `/udp`, `/udp6`, `/reverse` | Upgrade to `ih2-tcp/1`, `ih2-udp/1`, `ih2-udp6/1`, `ih2-reverse/1`; no TLS or login added; paused is 409 on the control plane and 404 on a node; reverse holds at most 64 waiting |
 | `list_sandbox_public_ports`, `reserve_sandbox_public_port`, `remove_sandbox_public_port` | `.../public-ports[/{port}]` | Control plane only, needs `--native-port-range`; 202 means stored, not bound; 16 per sandbox |
 | `get_sandbox_web_sharing`, `set_sandbox_web_sharing` | `.../web-sharing` | Grants `{subject, expires_at}`, compare-and-set on a UUID v4 revision; 256 at most |
 | `list_sandbox_domains`, `get_sandbox_domain_challenge`, `bind_sandbox_domain`, `unbind_sandbox_domain` | `.../domains[/{domain}[/challenge]]` | First claim wins; a DNS TXT proof only with `--domain-verification-file` (428 without, 403 wrong, 501 no policy) |
@@ -340,9 +340,9 @@ are refused with no credential, so an open control plane does not serve them.
 **Permissions Required:** `sandboxes` scope, `events` for events, `admin` for
 registration recovery (control plane); the cluster token (node).
 
-### hv2-api's Own Routes (`vm_guest_access`, `image_admission`, `agent_runtime`, `fleet_runtime`, `gpu_fabric`, `vm_snapshot_records`, `event_delivery`, `health_and_metrics`, `agent_discovery_and_plans`)
+### ih2-api's Own Routes (`vm_guest_access`, `image_admission`, `agent_runtime`, `fleet_runtime`, `gpu_fabric`, `vm_snapshot_records`, `event_delivery`, `health_and_metrics`, `agent_discovery_and_plans`)
 
-71 operations, all served by `hv2-api` (the `/api/v1` REST server). Read these
+71 operations, all served by `ih2-api` (the `/api/v1` REST server). Read these
 first:
 
 - **Authentication.** None by default. With API keys configured the check is a
@@ -413,19 +413,19 @@ plane's routers, so every interface the five components serve is described
 - **Platform** (`sandbox_environments`, `sandbox_event_webhooks`,
   `sandbox_usage_report`, `workload_identity_discovery`, `prometheus_exposition`,
   `team_telemetry`, `cluster_inventory`, `node_warm_pool`): the node mounts
-  hv2-cluster's environments and events routers, so it serves environments,
+  ih2-cluster's environments and events routers, so it serves environments,
   webhooks and usage too, behind the cluster token only and with no team
   context. On the control plane no key scope covers `/environments` or
   `/usage`, so only an administrator (or an open plane) reaches them.
-- **hm-cli** (`hm_cli_local_vms`, `hm_cli_tool_calls`, `hm_cli_agent_discovery`,
-  `hm_cli_mcp_http`): `hm serve` binds `127.0.0.1` by default (`--bind`) and is
-  plain HTTP with no TLS. It refuses a non-loopback bind without `HM_API_KEY`
+- **ih-cli** (`ih_cli_local_vms`, `ih_cli_tool_calls`, `ih_cli_agent_discovery`,
+  `ih_cli_mcp_http`): `ih serve` binds `127.0.0.1` by default (`--bind`) and is
+  plain HTTP with no TLS. It refuses a non-loopback bind without `IH_API_KEY`
   unless `--allow-unauthenticated` is passed, requires the key on every route
   except `/health`, and keys its rate limit on the socket peer, honouring
   `X-Forwarded-For` only from `--trusted-proxy` addresses.
-  `hm sandbox vm mcp-http` is loopback only and needs a token of 32 to 4096
+  `ih sandbox vm mcp-http` is loopback only and needs a token of 32 to 4096
   bytes and an allowed `Origin`.
-- **hv2-jobs** (`jobs_queue`, `jobs_schedules`, `jobs_vm_receipts`): an optional
+- **ih2-jobs** (`jobs_queue`, `jobs_schedules`, `jobs_vm_receipts`): an optional
   bearer token, loopback by default and refused beyond it without a token.
   Submitting a job is remote execution; a receipt's claim token is readable by
   any holder of the server token.
@@ -498,15 +498,15 @@ its source; the first two are finding O12 in
 - **`web-sharing-grants-and-revocation`** (info; web sharing): a grant opens every port to an identity, operator scopes are independent, and an admitted stream keeps its admission ([PRIVATE_GUEST_URLS.md](PRIVATE_GUEST_URLS.md#owner-sharing-management-api)).
 - **`private-network-source-trust`** (warning; private networks): the source node label is trusted on the cluster's shared credential, and support is documented as Partial ([PRIVATE_VM_NETWORKS.md](PRIVATE_VM_NETWORKS.md#receiving-node-tcp-route)).
 - **`registration-reconcile-returns-access-token`** (warning; registration recovery): the answer is credential-bearing, and a retry may duplicate an event ([NATIVE_PORT_GATEWAY.md](NATIVE_PORT_GATEWAY.md#recovering-uncertain-guest-registration)).
-- **`sandbox-events-carry-metadata`** (info; events): metadata travels in every event, and a node does not filter by team (`crates/hv2-cluster/src/events.rs`).
-- **`api-unauthenticated-unless-key-configured`** (critical; hv2-api's routes): with no key configured the server answers every caller; it binds loopback by default and refuses other addresses without a key unless `allow_unauthenticated` is set. Keys carry a role and an optional tenant, enforced by the key middleware (`crates/hv2-api/src/middleware.rs`).
+- **`sandbox-events-carry-metadata`** (info; events): metadata travels in every event, and a node does not filter by team (`crates/ih2-cluster/src/events.rs`).
+- **`api-unauthenticated-unless-key-configured`** (critical; ih2-api's routes): with no key configured the server answers every caller; it binds loopback by default and refuses other addresses without a key unless `allow_unauthenticated` is set. Keys carry a role and an optional tenant, enforced by the key middleware (`crates/ih2-api/src/middleware.rs`).
 - **`guest-exec-runs-programs-in-the-guest`** (warning; `exec_in_vm`): the guest agent authenticates nothing and runs as whoever started it ([GUEST_AGENT.md](GUEST_AGENT.md)).
 - **`image-admission-off-by-default-and-unsatisfiable`** (warning; image routes): admission is off by default; over REST no image can be approved, and deprecation does not admit one either, because both pass the signature gate ([SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
 - **`agent-runtime-tenant-is-caller-asserted`** (warning; agent sessions): the tenant is the caller-written `X-Tenant-Id` unless the key is bound to a tenant ([SECURITY_AUDIT.md](SECURITY_AUDIT.md)).
 - **`webhooks-unsigned-without-secret-and-opt-out-reaches-internal`** (warning; webhooks): non-public targets are refused unless `allow_private_webhooks` is set; a webhook without a secret is unsigned; the signed data has no delivery time, so a delivery can be replayed ([security/SECURITY_AUDIT_2026-11-16.md](security/SECURITY_AUDIT_2026-11-16.md)).
-- **`event-publish-injects-events`** (warning; events): any caller who may write can publish (`crates/hv2-api/src/events.rs`).
-- **`probes-exempt-from-api-key`** (info; health and `/agentic`): reads need no key (`crates/hv2-api/src/middleware.rs`).
-- **`snapshot-routes-record-no-vm-state`** (warning; VM snapshot records): nothing is captured (`crates/hv2-api/src/snapshot_routes.rs`).
+- **`event-publish-injects-events`** (warning; events): any caller who may write can publish (`crates/ih2-api/src/events.rs`).
+- **`probes-exempt-from-api-key`** (info; health and `/agentic`): reads need no key (`crates/ih2-api/src/middleware.rs`).
+- **`snapshot-routes-record-no-vm-state`** (warning; VM snapshot records): nothing is captured (`crates/ih2-api/src/snapshot_routes.rs`).
 - **`template-upload-hash-not-verified-by-default`** (warning; uploads): the hash is checked only with `--verify-upload-hash` ([security/SECURITY_AUDIT_2026-11-16.md](security/SECURITY_AUDIT_2026-11-16.md), O8).
 - **`template-upload-route-needs-no-api-key`** (info; uploads): a URL token stands in for the key.
 - **`template-build-scope-residuals`** (warning; builds): pulled images are shared node-wide, uploads and build cache are per scope, and pre-scoping templates are visible to all (O14).
@@ -517,14 +517,14 @@ its source; the first two are finding O12 in
 - **`environments-keep-secrets-unencrypted`** (warning; environments): [ENVIRONMENTS.md](ENVIRONMENTS.md).
 - **`administrator-environments-are-not-found-by-team-sandboxes`** (warning): [TEAMS.md](TEAMS.md).
 - **`webhook-urls-are-checked-at-delivery`** (warning; the control plane's and node's webhooks): [WEBHOOKS.md](WEBHOOKS.md).
-- **`node-team-scope-rests-on-the-cluster-token`** (warning; node): the node scopes its environments, webhooks and usage by the team header the control plane sends, so the cluster token is the trust boundary; a request with no header is an administrator's (`crates/hv2-cluster/src/events.rs`).
+- **`node-team-scope-rests-on-the-cluster-token`** (warning; node): the node scopes its environments, webhooks and usage by the team header the control plane sends, so the cluster token is the trust boundary; a request with no header is an administrator's (`crates/ih2-cluster/src/events.rs`).
 - **`team-telemetry-leaves-the-platform`** (info): [TELEMETRY.md](TELEMETRY.md).
 - **`cluster-event-log-lists-every-team`** (info): [TEAMS.md](TEAMS.md).
 - **`platform-discovery-and-metrics-are-public`** (info): [TELEMETRY.md](TELEMETRY.md).
-- **`hm-serve-open-and-plain-by-default`** (warning; `hm serve`): plain HTTP always, and every route is open to any caller when started with `--allow-unauthenticated` ([src/ai/mcp-server.md](src/ai/mcp-server.md)).
+- **`ih-serve-open-and-plain-by-default`** (warning; `ih serve`): plain HTTP always, and every route is open to any caller when started with `--allow-unauthenticated` ([src/ai/mcp-server.md](src/ai/mcp-server.md)).
 - **`mcp-http-single-shared-credential`** (warning; MCP over HTTP): [src/ai/mcp-server.md](src/ai/mcp-server.md).
-- **`jobs-serve-is-remote-execution`** (critical; hv2-jobs): [JOBS.md](JOBS.md).
-- **`schedule-receipts-trust-the-operator`** (warning; hv2-jobs): [JOBS.md](JOBS.md).
+- **`jobs-serve-is-remote-execution`** (critical; ih2-jobs): [JOBS.md](JOBS.md).
+- **`schedule-receipts-trust-the-operator`** (warning; ih2-jobs): [JOBS.md](JOBS.md).
 - **`daytona-node-main-api-is-every-tenants`** (warning; a node's Daytona main API): it lists, stops and deletes every sandbox on the node behind the cluster token alone, and refuses a team's request ([DAYTONA.md](DAYTONA.md)).
 - **`daytona-records-and-lifecycle`** (info; the Daytona toolboxes, images and lifecycle setters): command records, sessions and images are in memory, output is whole rather than streamed, and the lifecycle setters are accepted and not applied ([DAYTONA.md](DAYTONA.md)).
 - **`sso-session-not-revocable`** (warning; applies to `sso_logout`,
@@ -557,7 +557,7 @@ its source; the first two are finding O12 in
   its newest 64 commands, their command lines (common secret shapes masked,
   not all) and the newest 64 KiB of each output stream, unscanned. Mitigation:
   `commandHistory: false`, `--no-command-history`, and `envVars` for secrets
-  (`crates/hv2-sandboxd/src/history.rs`).
+  (`crates/ih2-sandboxd/src/history.rs`).
 - **`machine-runs-keep-command-and-output`** (warning; applies to the run,
   prompt and conversation operations that keep or return them). A run keeps
   its command line as given, unmasked, and the newest 4 MiB of each stream on
@@ -665,7 +665,7 @@ created → starting → running ⇄ paused
 
 ```json
 {
-  "name": "hypermachine",
+  "name": "ironhypervisor",
   "version": "0.1.0",
   "tools": [
     {
@@ -721,7 +721,7 @@ Compatible with OpenAI ChatGPT Plugin specification for marketplace integration.
 AI agents can subscribe to real-time events via WebSocket:
 
 ```javascript
-const ws = new WebSocket('wss://hypermachine.local/api/v1/events');
+const ws = new WebSocket('wss://ironhypervisor.local/api/v1/events');
 ws.send(JSON.stringify({
   action: 'subscribe',
   events: ['vm.state_changed', 'agent.completed']
@@ -780,13 +780,13 @@ For compiled, high-performance agents:
 // agent.rs - Compile to WASM
 #[no_mangle]
 pub fn run() -> i32 {
-    let status = hm::vm_status();
-    hm::log(&format!("VM status: {}", status));
+    let status = ih::vm_status();
+    ih::log(&format!("VM status: {}", status));
     
     if status == "running" {
-        let metrics = hm::get_metrics();
+        let metrics = ih::get_metrics();
         if metrics.cpu_usage > 80.0 {
-            hm::scale_vcpus(4);
+            ih::scale_vcpus(4);
         }
     }
     0
@@ -901,8 +901,8 @@ The `guardrails` list is part of `/agentic/ontology`; tool exports carry guardra
 from openai import OpenAI
 import requests
 
-# Fetch HyperMachine tools
-tools = requests.get("https://hypermachine.local/agentic/tools/openai").json()
+# Fetch IronHypervisor tools
+tools = requests.get("https://ironhypervisor.local/agentic/tools/openai").json()
 
 client = OpenAI()
 response = client.chat.completions.create(
@@ -919,8 +919,8 @@ response = client.chat.completions.create(
 import anthropic
 import requests
 
-# Fetch HyperMachine tools
-tools_data = requests.get("https://hypermachine.local/agentic/tools/anthropic").json()
+# Fetch IronHypervisor tools
+tools_data = requests.get("https://ironhypervisor.local/agentic/tools/anthropic").json()
 
 client = anthropic.Anthropic()
 response = client.messages.create(
@@ -937,8 +937,8 @@ response = client.messages.create(
 import google.generativeai as genai
 import requests
 
-# Fetch HyperMachine tools
-tools = requests.get("https://hypermachine.local/agentic/tools/gemini").json()
+# Fetch IronHypervisor tools
+tools = requests.get("https://ironhypervisor.local/agentic/tools/gemini").json()
 
 model = genai.GenerativeModel('gemini-pro', tools=[tools])
 response = model.generate_content("Create a VM with GPU support")
@@ -947,7 +947,7 @@ response = model.generate_content("Create a VM with GPU support")
 ---
 
 **Document Control:**
-- Author: HyperMachine API Team
+- Author: IronHypervisor API Team
 - Reviewers: AI Integration Lead, Security Team
 - Next Review: 2026-05-02
 
@@ -957,15 +957,15 @@ response = model.generate_content("Create a VM with GPU support")
 
 The ontology is meant to describe every HTTP interface. Until it does,
 `tools/check-ontology-coverage.py` (CI job "Unread Controls") extracts every
-route from the axum route tables of `hv2-api`, `hv2-cluster`, `hv2-sandboxd`,
-`hm-cli` and `hv2-jobs` and compares them with the operations declared here.
+route from the axum route tables of `ih2-api`, `ih2-cluster`, `ih2-sandboxd`,
+`ih-cli` and `ih2-jobs` and compares them with the operations declared here.
 A `.merge(other_crate::module::f(..))` is followed into the other crate (the node
-mounts hv2-cluster's environments and events routers), so those routes count
+mounts ih2-cluster's environments and events routers), so those routes count
 for the node. A route that is neither declared nor listed in
 `tools/ontology-coverage-allowlist.txt` fails the build, and so does an
 allowlisted route that is now declared or no longer exists, so the list only
 shrinks. The declared operations are read from
 `docs/ontology-operations.json`, which the `ontology_operations_manifest_is_current`
 test keeps identical to the built ontology; after adding an operation run
-`UPDATE_ONTOLOGY_OPERATIONS=1 cargo test -p hv2-api --test ontology_tests`
+`UPDATE_ONTOLOGY_OPERATIONS=1 cargo test -p ih2-api --test ontology_tests`
 and delete the route's line from the allowlist.

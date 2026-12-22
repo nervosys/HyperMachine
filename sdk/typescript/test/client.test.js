@@ -14,7 +14,7 @@ const MACHINE = { machineID: 'vm-1', name: 'web-01', state: 'running' };
 const seen = [];
 const answers = new Map();
 let server;
-let hm;
+let ih;
 
 before(async () => {
   server = createServer((request, response) => {
@@ -37,30 +37,30 @@ after(() => server.close());
 beforeEach(() => {
   seen.length = 0;
   answers.clear();
-  hm = new Client({ endpoint: `http://127.0.0.1:${server.address().port}`, apiKey: 'k-secret' });
+  ih = new Client({ endpoint: `http://127.0.0.1:${server.address().port}`, apiKey: 'k-secret' });
 });
 
 const json = () => JSON.parse(seen.at(-1).body.toString());
 
 async function webMachine() {
   answers.set('GET /machines/web-01', [200, MACHINE]);
-  return hm.machines.get('web-01');
+  return ih.machines.get('web-01');
 }
 
 test('the key is sent as a header and shown nowhere', async () => {
   answers.set('GET /machines', [200, [MACHINE]]);
-  const [machine] = await hm.machines.list();
+  const [machine] = await ih.machines.list();
   assert.equal(machine.name, 'web-01');
   assert.equal(seen.at(-1).headers['x-api-key'], 'k-secret');
   // Not among its own keys, so neither printed nor copied with them.
-  assert.ok(!Object.keys(hm).includes('apiKey'));
-  assert.ok(!inspect(hm, { depth: 4 }).includes('k-secret'));
-  assert.ok(!String(hm).includes('k-secret'));
+  assert.ok(!Object.keys(ih).includes('apiKey'));
+  assert.ok(!inspect(ih, { depth: 4 }).includes('k-secret'));
+  assert.ok(!String(ih).includes('k-secret'));
 });
 
 test('a refusal throws with the node s words', async () => {
   answers.set('POST /machines', [409, { code: 409, message: 'machine web-01 exists' }]);
-  await assert.rejects(hm.machines.create('web-01'), (error) => {
+  await assert.rejects(ih.machines.create('web-01'), (error) => {
     assert.ok(error instanceof ApiError);
     assert.equal(error.status, 409);
     assert.equal(error.detail, 'machine web-01 exists');
@@ -70,12 +70,12 @@ test('a refusal throws with the node s words', async () => {
 
 test('create sends only what was given, and a name stays one segment', async () => {
   answers.set('POST /machines', [201, MACHINE]);
-  await hm.machines.create('web-01', { cpuCount: 2, diskGiB: 20, start: false });
+  await ih.machines.create('web-01', { cpuCount: 2, diskGiB: 20, start: false });
   assert.deepEqual(json(), { name: 'web-01', start: false, cpuCount: 2, diskGiB: 20 });
-  await hm.machines.create('ai-01', { image: 'noble.raw', guestAgent: true, agents: ['claude', 'codex'] });
+  await ih.machines.create('ai-01', { image: 'noble.raw', guestAgent: true, agents: ['claude', 'codex'] });
   assert.deepEqual(json(), { name: 'ai-01', start: true, image: 'noble.raw', guestAgent: true, agents: ['claude', 'codex'] });
   answers.set('GET /machines/a%2F..%2Fb', [200, { ...MACHINE, name: 'a/../b' }]);
-  const odd = await hm.machines.get('a/../b');
+  const odd = await ih.machines.get('a/../b');
   assert.equal(seen.at(-1).url, '/machines/a%2F..%2Fb');
   answers.set('POST /machines/a%2F..%2Fb/stop', [200, { ...MACHINE, name: 'a/../b', state: 'stopped' }]);
   assert.equal((await odd.stop()).state, 'stopped');
@@ -167,7 +167,7 @@ test('a snapshot is read and downloaded with holes, never over a file', async ()
   assert.deepEqual(await snap.read('/etc/hostname', { partition: 1 }), Buffer.from('web-01\n'));
   const disk = Buffer.concat([Buffer.from('head'), Buffer.alloc(3 << 20), Buffer.from('tail')]);
   answers.set('GET /machines/web-01/snapshots/snap-1/disk', [200, disk]);
-  const scratch = mkdtempSync(join(tmpdir(), 'hm-ts-sdk-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'ih-ts-sdk-'));
   try {
     const target = join(scratch, 'disk.img');
     assert.equal(await snap.download(target), disk.length);
@@ -180,8 +180,8 @@ test('a snapshot is read and downloaded with holes, never over a file', async ()
 
 test('usage and environments', async () => {
   answers.set('GET /usage?from=2026-10-01T00%3A00%3A00Z&by=team', [200, { total: { sandboxes: 1 } }]);
-  assert.equal((await hm.usage({ from: '2026-10-01T00:00:00Z', by: 'team' })).total.sandboxes, 1);
+  assert.equal((await ih.usage({ from: '2026-10-01T00:00:00Z', by: 'team' })).total.sandboxes, 1);
   answers.set('PUT /environments/web', [201, { name: 'web' }]);
-  await hm.putEnvironment('web', { envVars: { A: '1' }, files: { '/etc/x': Buffer.from([0, 98, 105, 110]) } });
+  await ih.putEnvironment('web', { envVars: { A: '1' }, files: { '/etc/x': Buffer.from([0, 98, 105, 110]) } });
   assert.deepEqual(json(), { envVars: { A: '1' }, files: [{ path: '/etc/x', contentBase64: Buffer.from([0, 98, 105, 110]).toString('base64') }] });
 });

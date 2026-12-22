@@ -2,7 +2,7 @@
 
 `tools/urltrace.py` follows a URL and its redirects without trusting anything that comes back.
 Every hop runs in its own throwaway microVM; the host decides what the VM may reach, and keeps its
-own record of what the VM actually did. The guest tracer is `crates/hv2-urltrace`.
+own record of what the VM actually did. The guest tracer is `crates/ih2-urltrace`.
 
 Status: run on KVM under WSL2 only, in two sets of three runs. The earlier busybox image passed
 all its cases (`docs/benchmarks/2026-11-11/urltrace-kvm/`). The current image, with no shell and
@@ -13,7 +13,7 @@ against a real malicious site.
 ## The design, and why
 
 1. **One hop per VM.** For each hop the host creates a fresh sandbox, runs one program,
-   `hv2-urltrace <URL>`, which makes exactly one request and prints one JSON report, then deletes
+   `ih2-urltrace <URL>`, which makes exactly one request and prints one JSON report, then deletes
    the sandbox. The guest never follows a redirect. The host reads `next_url` from the report and
    starts a new sandbox for the next hop. A hop that compromises its guest cannot see or influence
    the hops after it, and each hop starts from a clean image.
@@ -40,7 +40,7 @@ against a real malicious site.
    limits, type checks, nothing evaluated or executed, no report text in a shell or a path, every
    string capped and stripped of terminal control characters before it is printed. The URL goes to
    the guest as one element of an argv list, never interpolated into a shell string: the exec
-   request is `argv = ["/bin/hv2-urltrace", URL, ...]`, run directly by the guest agent with no shell, so
+   request is `argv = ["/bin/ih2-urltrace", URL, ...]`, run directly by the guest agent with no shell, so
    nothing parses its elements. Before anything runs, the URL is validated (http or https, a
    DNS name rather than an address, no userinfo, ASCII only, no whitespace, control characters,
    quotes, backticks or backslashes, at most 2048 characters). A `next_url` from the guest goes
@@ -54,12 +54,12 @@ against a real malicious site.
 
 ```
 python3 tools/urltrace.py 'http://github.com/' \
-  --daemon /path/to/hv2-sandboxd --kernel /path/to/bzImage --initrd /path/to/urltrace.cpio.gz \
+  --daemon /path/to/ih2-sandboxd --kernel /path/to/bzImage --initrd /path/to/urltrace.cpio.gz \
   --output out/ [--max-hops 10] [--hop-timeout 30] [--max-body 262144] [--user-agent STR] \
-  [--tracer /path/to/hv2-urltrace]
+  [--tracer /path/to/ih2-urltrace]
 ```
 
-Needs root and `/dev/kvm` (the driver starts its own `hv2-sandboxd --network --egress-default
+Needs root and `/dev/kvm` (the driver starts its own `ih2-sandboxd --network --egress-default
 deny --memory-mb 512 --cpu-cores 1` on free ports and stops it at the end). To use a node that is
 already running, pass `--node http://127.0.0.1:PORT`; it must have been started with `--network`
 and the default egress policy deny, which the driver cannot check. `--tracer` only records the
@@ -67,18 +67,18 @@ tracer's sha256.
 
 The image is a Linux kernel (passed separately) plus an initramfs of two programs and empty
 directories: `/init` (the guest agent itself as PID 1, which mounts `/proc`, `/sys`, `/dev`, `/tmp`
-and links `resolv.conf`; `docs/GUEST_AGENT.md`), the same agent again as `/bin/hv2-guest-agentd`,
-and `/bin/hv2-urltrace`. No busybox, no `sh`, no `bash`; the file list is in
+and links `resolv.conf`; `docs/GUEST_AGENT.md`), the same agent again as `/bin/ih2-guest-agentd`,
+and `/bin/ih2-urltrace`. No busybox, no `sh`, no `bash`; the file list is in
 `docs/benchmarks/2026-11-11/urltrace-noshell-kvm/image-files.txt`. The driver runs the tracer with
-the exec API's `argv` form (`{"argv": ["/bin/hv2-urltrace", URL, ...]}`), which the guest agent
+the exec API's `argv` form (`{"argv": ["/bin/ih2-urltrace", URL, ...]}`), which the guest agent
 executes directly (`argv[0]` an absolute path). The node creates sandboxes from such an image
 because, when the guest has no `/bin/sh`, it no longer fails: the agent as PID 1 links
 `resolv.conf`, and the node installs its egress CA through the agent's file read and write
 operations. Build the image with (`--no-busybox` requires `--init`, a static PID 1):
 
 ```
-tools/guest-image/build.sh -o urltrace.cpio.gz --no-busybox --init /path/to/static/hv2-guest-agentd \
-  --extra /path/to/static/hv2-urltrace
+tools/guest-image/build.sh -o urltrace.cpio.gz --no-busybox --init /path/to/static/ih2-guest-agentd \
+  --extra /path/to/static/ih2-urltrace
 ```
 
 (The tracer must be static, for example `x86_64-unknown-linux-musl`; it carries its own root

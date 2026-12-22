@@ -44,15 +44,15 @@ def generate(root,context,limit,patch):
         path=(root/name).resolve(strict=True)
         require(path.is_relative_to(root),'source catalog escapes isolated root')
         require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,'accepted source differs: '+name)
-    main=root/'crates/hv2-sandboxd/src/main.rs';before=main.read_bytes()
+    main=root/'crates/ih2-sandboxd/src/main.rs';before=main.read_bytes()
     require(hashlib.sha256(before).hexdigest()==BASE_SHA256,'requires exact accepted main')
     text=render(before.decode(),limit)
     require(not patch.exists(),'patch exists; preserve previous candidate')
     patch.write_text(''.join(difflib.unified_diff(before.decode().splitlines(True),text.splitlines(True),fromfile='accepted-main.rs',tofile='candidate-main.rs')),encoding='utf-8')
     main.write_bytes(text.encode())
     for name,sha in catalog.items():
-        if name!='crates/hv2-sandboxd/src/main.rs':require(hashlib.sha256((root/name).read_bytes()).hexdigest()==sha,'unrelated isolated source changed: '+name)
-    return {'limit':limit,'accepted_source_files':len(catalog),'only_changed_file':'crates/hv2-sandboxd/src/main.rs','candidate_main_sha256':hashlib.sha256(main.read_bytes()).hexdigest(),'runtime_change_adopted':False,'performance_win_established':False,'hypothesis':'Bound simultaneous prepared launch/readiness work; admission wait remains part of client readiness'}
+        if name!='crates/ih2-sandboxd/src/main.rs':require(hashlib.sha256((root/name).read_bytes()).hexdigest()==sha,'unrelated isolated source changed: '+name)
+    return {'limit':limit,'accepted_source_files':len(catalog),'only_changed_file':'crates/ih2-sandboxd/src/main.rs','candidate_main_sha256':hashlib.sha256(main.read_bytes()).hexdigest(),'runtime_change_adopted':False,'performance_win_established':False,'hypothesis':'Bound simultaneous prepared launch/readiness work; admission wait remains part of client readiness'}
 
 
 if __name__=='__main__':

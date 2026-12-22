@@ -53,7 +53,7 @@ target, so they are interleaved with everything else the server emits and are
 separated by filtering:
 
 ```bash
-RUST_LOG=audit_log=info hv2 serve 2> audit.log
+RUST_LOG=audit_log=info ih2 serve 2> audit.log
 ```
 
 Rotation, retention and shipping are whatever you point that at — `logrotate`,
@@ -65,7 +65,7 @@ An earlier version of this page documented an `[audit]` section with
 `log_path`, `rotation`, `retention_days`, `format` and an `events` allowlist,
 and named File, Syslog, Elasticsearch and CloudWatch as destinations. None of
 that is read or implemented: there is no audit configuration section, no file
-sink, no rotation, no retention policy, and no per-event filtering. `hv2 config
+sink, no rotation, no retention policy, and no per-event filtering. `ih2 config
 check` reports an `[audit]` section as a key the build does not read.
 
 The event shape on that page — `actor`, `resource`, `action`, `result` — is

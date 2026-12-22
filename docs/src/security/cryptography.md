@@ -1,6 +1,6 @@
 # Cryptography
 
-HyperMachine implements FIPS-approved algorithms (not a FIPS 140-3 validated module; see docs/FIPS.md). Only TLS is validated, and only in the build with the `fips` feature, which runs on AWS-LC's FIPS 140-3 validated module.
+IronHypervisor implements FIPS-approved algorithms (not a FIPS 140-3 validated module; see docs/FIPS.md). Only TLS is validated, and only in the build with the `fips` feature, which runs on AWS-LC's FIPS 140-3 validated module.
 
 ## Supported Algorithms
 
@@ -18,7 +18,7 @@ HyperMachine implements FIPS-approved algorithms (not a FIPS 140-3 validated mod
 ### Symmetric Encryption
 
 ```rust
-use hv2_core::crypto::{Aes256Gcm, Cipher};
+use ih2_core::crypto::{Aes256Gcm, Cipher};
 
 let key = Aes256Gcm::generate_key();
 let cipher = Aes256Gcm::new(&key);
@@ -31,7 +31,7 @@ let decrypted = cipher.decrypt(&ciphertext)?;
 ### Hashing
 
 ```rust
-use hv2_core::crypto::Sha256;
+use ih2_core::crypto::Sha256;
 
 let hash = Sha256::digest(b"data to hash");
 println!("SHA-256: {}", hex::encode(hash));
@@ -40,7 +40,7 @@ println!("SHA-256: {}", hex::encode(hash));
 ### Post-Quantum
 
 ```rust
-use hv2_core::crypto::MlKem768;
+use ih2_core::crypto::MlKem768;
 
 // Key encapsulation
 let (public_key, secret_key) = MlKem768::keypair();
@@ -50,7 +50,7 @@ let decapsulated = secret_key.decapsulate(&ciphertext);
 
 ## FIPS Mode
 
-The validated TLS module is enabled by building with the `fips` feature and starting the daemons with `--fips` (or `HV2_FIPS=1`); see docs/FIPS.md. The `[crypto]` example below is unverified against the code:
+The validated TLS module is enabled by building with the `fips` feature and starting the daemons with `--fips` (or `IH2_FIPS=1`); see docs/FIPS.md. The `[crypto]` example below is unverified against the code:
 
 ```toml
 [crypto]

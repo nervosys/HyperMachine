@@ -20,7 +20,7 @@ It sits between running and [paused](PLATFORM_PARITY.md):
 curl -s -X POST localhost:3980/sandboxes/$ID/standby     # into standby
 curl -s localhost:3980/sandboxes/$ID/standby             # {"standby":true,"wakes":0,...}
 curl -s -X POST localhost:3980/sandboxes/$ID/exec -d '{"cmd":"true"}'   # wakes it
-hm sandbox vm standby $ID
+ih sandbox vm standby $ID
 ```
 
 - **What wakes it.** Anything the node sends the guest: a command, a file

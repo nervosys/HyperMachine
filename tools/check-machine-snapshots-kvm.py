@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Snapshots of a machine's disk on real KVM: taken, restored, downloaded.
 
-Runs an owned hv2-sandboxd with a --machine-dir and one machine from the base
+Runs an owned ih2-sandboxd with a --machine-dir and one machine from the base
 template, then checks, through its API and from inside the guest:
 
 1. A snapshot of a running machine is refused.
@@ -46,8 +46,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-snapshots-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-snapshots-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

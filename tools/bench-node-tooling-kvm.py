@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """V8's Web Tooling Benchmark in a 4 vCPU, 8 GiB sandbox from the tools image, on real KVM.
 
-Runs an owned hv2-sandboxd with the network on and the tools image
+Runs an owned ih2-sandboxd with the network on and the tools image
 (docs/TOOLS_IMAGE.md) as its template, creates one sandbox of 4 vCPUs and
 8 GiB, and inside it, with the Internet:
 
@@ -48,7 +48,7 @@ def main():
               "vcpus": args.cpus, "memory_mb": args.memory_mb,
               "host_cpus": os.cpu_count(), "steps": [], "runs_per_second": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     log = (args.output / "daemon.log").open("wb")

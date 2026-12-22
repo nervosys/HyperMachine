@@ -4,9 +4,9 @@
 import { ApiError, Client, type DirectoryEntry, type ExecResult, type Prompt, type PromptEvent, type TranscriptLine } from '../index.js';
 
 async function use(): Promise<void> {
-  const hm = new Client({ endpoint: 'http://node:3980', apiKey: 'k' });
-  const web = await hm.machines.create('web-01', { cpuCount: 2, diskGiB: 20 });
-  await hm.machines.create('ai-01', { image: 'noble.raw', guestAgent: true, agents: ['claude', 'codex'] });
+  const ih = new Client({ endpoint: 'http://node:3980', apiKey: 'k' });
+  const web = await ih.machines.create('web-01', { cpuCount: 2, diskGiB: 20 });
+  await ih.machines.create('ai-01', { image: 'noble.raw', guestAgent: true, agents: ['claude', 'codex'] });
   const result: ExecResult = await web.exec('uname -a', { timeoutSecs: 10 });
   const code: number | null = result.exitCode;
 
@@ -31,7 +31,7 @@ async function use(): Promise<void> {
   await web.conversations.create('codex', { from: talk.id });
   void [steered, role];
 
-  await hm.machines.create('desk-01', { image: 'noble.raw', guestAgent: true, desktop: { width: 1920, height: 1080 } });
+  await ih.machines.create('desk-01', { image: 'noble.raw', guestAgent: true, desktop: { width: 1920, height: 1080 } });
   const png: Buffer = await web.desktop.screenshot();
   const [px, py]: [number, number] = await web.desktop.click(10, 20, { button: 'right', count: 2 });
   await web.desktop.key('ctrl+c');
@@ -47,11 +47,11 @@ async function use(): Promise<void> {
   const kind: 'file' | 'directory' | 'symlink' | 'other' = entries[0].type;
   await snap.restore();
   const written: number = await snap.download('/tmp/disk.img');
-  await hm.usage({ from: '2026-10-01T00:00:00Z', by: 'team' });
-  await hm.putEnvironment('web', { envVars: { A: '1' }, files: { '/etc/a': 'text' } });
+  await ih.usage({ from: '2026-10-01T00:00:00Z', by: 'team' });
+  await ih.putEnvironment('web', { envVars: { A: '1' }, files: { '/etc/a': 'text' } });
 
   try {
-    await hm.machines.get('absent');
+    await ih.machines.get('absent');
   } catch (error) {
     if (error instanceof ApiError) {
       const status: number = error.status;
@@ -63,13 +63,13 @@ async function use(): Promise<void> {
   // @ts-expect-error a provider that is not one
   await web.prompts.start('gpt', 'x');
   // @ts-expect-error a desktop is true or a size
-  await hm.machines.create('desk-02', { desktop: false });
+  await ih.machines.create('desk-02', { desktop: false });
   // @ts-expect-error no such mouse button
   await web.desktop.click(1, 1, { button: 'fourth' });
   // @ts-expect-error a conversation is not with a custom command
   await web.conversations.create('custom');
   // @ts-expect-error a grouping that is not one
-  await hm.usage({ by: 'colour' });
+  await ih.usage({ by: 'colour' });
   // @ts-expect-error a size is a number
   await web.resize({ cpuCount: 'four' });
 }

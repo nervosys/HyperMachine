@@ -1,14 +1,14 @@
-# HyperMachine for Python
+# IronHypervisor for Python
 
-A client for HyperMachine's [machine](../../docs/MACHINES.md) API, with no
+A client for IronHypervisor's [machine](../../docs/MACHINES.md) API, with no
 dependencies beyond Python 3.9's standard library.
 
 ```python
-from hypermachine import Client
+from ironhypervisor import Client
 
-hm = Client("http://node:3980", api_key="...")   # or HV2_SANDBOX_URL / HV2_API_KEY
+ih = Client("http://node:3980", api_key="...")   # or IH2_SANDBOX_URL / IH2_API_KEY
 
-web = hm.machines.create("web-01", cpu_count=2, memory_mb=2048, disk_gib=20)
+web = ih.machines.create("web-01", cpu_count=2, memory_mb=2048, disk_gib=20)
 print(web.exec("uname -a").stdout)
 
 run = web.runs.start("make test", cwd="/srv/app", env={"CI": "1"})
@@ -31,8 +31,8 @@ prompt = web.prompts.start("claude", "make the tests pass", user="dev",
 for event in prompt.events():
     print(event)
 
-print(hm.usage(start="2026-10-01T00:00:00Z", by="template")["total"])
-hm.put_environment("web", {"API_URL": "https://api.example"}, {"/etc/app/ca.pem": ca})
+print(ih.usage(start="2026-10-01T00:00:00Z", by="template")["total"])
+ih.put_environment("web", {"API_URL": "https://api.example"}, {"/etc/app/ca.pem": ca})
 ```
 
 | | |
@@ -60,7 +60,7 @@ hm.put_environment("web", {"API_URL": "https://api.example"}, {"/etc/app/ca.pem"
 It is not on PyPI. Use it from a checkout:
 
 ```sh
-pip install /path/to/HyperMachine/sdk/python
+pip install /path/to/IronHypervisor/sdk/python
 ```
 
 ## Tested
@@ -72,5 +72,5 @@ pip install /path/to/HyperMachine/sdk/python
 
 ## Not here
 
-Sandboxes, which E2B's own SDKs drive through HyperMachine's E2B API; an
+Sandboxes, which E2B's own SDKs drive through IronHypervisor's E2B API; an
 async client; a TypeScript one.

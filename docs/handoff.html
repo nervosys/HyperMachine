@@ -276,7 +276,7 @@
 
 <div class="wrap">
 <header>
-  <p class="eyebrow">Engineering handoff · nervosys/HyperMachine · 7 September 2026</p>
+  <p class="eyebrow">Engineering handoff · nervosys/IronHypervisor · 7 September 2026</p>
   <h1>What Actually Ran</h1>
   <p class="standfirst">
     A model runs. That sentence was the largest gap on the last version of this
@@ -356,7 +356,7 @@ forward passes: 51, for the 2 agents that were allowed — 1 asked and ran none<
     </p>
   </div>
   <p>
-    <code>hv2-infer</code> is a GGUF reader, a byte-level BPE tokeniser built
+    <code>ih2-infer</code> is a GGUF reader, a byte-level BPE tokeniser built
     from the vocabulary inside the model file, and a Llama forward pass: RMS
     normalisation, rotary position, grouped-query attention over a
     per-conversation key/value cache, a gated feed-forward, a tied output head
@@ -447,7 +447,7 @@ forward passes: 51, for the 2 agents that were allowed — 1 asked and ran none<
     node with a hundred agents on it behaves.
   </p>
   <p>
-    <code>hv2-infer::schedule</code> is a first-in-first-out queue, a fixed
+    <code>ih2-infer::schedule</code> is a first-in-first-out queue, a fixed
     number of passes in flight, and one session per agent kept between requests.
     Two bounds, because they are two resources: <code>batch</code> decides how
     many conversations share a pass, and <code>context_tokens</code> bounds
@@ -591,7 +591,7 @@ evicted : 2</pre>
     alternative and produces something that dies with an illegal instruction
     elsewhere. It is tested against the scalar version it replaces on four block
     counts, and a second test checks the tolerance is tight enough that a single
-    dropped block would not pass as agreement. <code>HV2_INFER_SCALAR=1</code>
+    dropped block would not pass as agreement. <code>IH2_INFER_SCALAR=1</code>
     forces the narrow path, which is how the table above was measured on one
     machine at one moment.
   </p>
@@ -828,43 +828,43 @@ lanes=8, 8 threads   <b>27.3 ms per token</b>, 36.7 tokens/s</pre>
       <caption>Every claim on this page, and the command that makes it</caption>
       <thead><tr><th>Example</th><th>Crate</th><th>What it settles</th></tr></thead>
       <tbody>
-        <tr><td class="where">inference</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">inference</td><td class="where">ih2-swarm</td>
           <td>A real model answering agents that hold the capability, and refusing the one that does not</td></tr>
-        <tr><td class="where">generate</td><td class="where">hv2-infer</td>
+        <tr><td class="where">generate</td><td class="where">ih2-infer</td>
           <td>The forward pass on its own — weights, tokeniser, tokens per second</td></tr>
-        <tr><td class="where">scheduled</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">scheduled</td><td class="where">ih2-swarm</td>
           <td>A fleet queueing for one model, each agent holding its own conversation and bounded in how much of it</td></tr>
-        <tr><td class="where">batched</td><td class="where">hv2-infer</td>
+        <tr><td class="where">batched</td><td class="where">ih2-infer</td>
           <td>That four conversations in one pass give the same answers as four passes — the thing throughput cannot check</td></tr>
-        <tr><td class="where">bandwidth</td><td class="where">hv2-infer</td>
+        <tr><td class="where">bandwidth</td><td class="where">ih2-infer</td>
           <td>What the machine can read the model at, with no transformer in the way — how the knee was diagnosed</td></tr>
-        <tr><td class="where">throughput</td><td class="where">hv2-infer</td>
+        <tr><td class="where">throughput</td><td class="where">ih2-infer</td>
           <td>What a forward pass costs, swept over thread count — how the numbers below were found</td></tr>
-        <tr><td class="where">in_flight</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">in_flight</td><td class="where">ih2-swarm</td>
           <td>Three requests outstanding at once, answered backwards, each settling its own</td></tr>
-        <tr><td class="where">halt_stop_probe</td><td class="where">hv2-core</td>
+        <tr><td class="where">halt_stop_probe</td><td class="where">ih2-core</td>
           <td>That <code>stop()</code> returns, for three guest shapes that used to hang</td></tr>
-        <tr><td class="where">unikernel_boot</td><td class="where">hv2-core</td>
+        <tr><td class="where">unikernel_boot</td><td class="where">ih2-core</td>
           <td>That 73 hand-assembled bytes boot at all — one boot per process, so not a latency figure</td></tr>
-        <tr><td class="where">rust_unikernel</td><td class="where">hv2-core</td>
+        <tr><td class="where">rust_unikernel</td><td class="where">ih2-core</td>
           <td>The same, for a 64-bit guest a compiler produced</td></tr>
-        <tr><td class="where">multiboot_probe</td><td class="where">hv2-core</td>
+        <tr><td class="where">multiboot_probe</td><td class="where">ih2-core</td>
           <td>One program built three ways; against this commit all three speak</td></tr>
-        <tr><td class="where">vsock_echo</td><td class="where">hv2-core</td>
+        <tr><td class="where">vsock_echo</td><td class="where">ih2-core</td>
           <td>A framed round trip into a guest and back</td></tr>
-        <tr><td class="where">shared_weights</td><td class="where">hv2-core</td>
+        <tr><td class="where">shared_weights</td><td class="where">ih2-core</td>
           <td>A fleet on one read-only model, the arithmetic over it, and the rate a guest streams it at</td></tr>
-        <tr><td class="where">hv1_under_hv2</td><td class="where">hv2-core</td>
+        <tr><td class="where">ih1_under_ih2</td><td class="where">ih2-core</td>
           <td>The Type-1 hypervisor emulating a device for its guest, and waking it with an interrupt</td></tr>
-        <tr><td class="where">unikernel_swarm</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">unikernel_swarm</td><td class="where">ih2-swarm</td>
           <td>1,000 sandboxes: memory, idle cost, and every <code>stop()</code></td></tr>
-        <tr><td class="where">vsock_swarm</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">vsock_swarm</td><td class="where">ih2-swarm</td>
           <td>The command graph run over real guests — down, sideways, granted</td></tr>
-        <tr><td class="where">tool_calls</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">tool_calls</td><td class="where">ih2-swarm</td>
           <td>Two identical agents, one grant; the tool runs once</td></tr>
-        <tr><td class="where">agent_messages</td><td class="where">hv2-swarm</td>
+        <tr><td class="where">agent_messages</td><td class="where">ih2-swarm</td>
           <td>An agent addressing another agent, and the graph refusing</td></tr>
-        <tr><td class="where">cold_start</td><td class="where">hv2-agent</td>
+        <tr><td class="where">cold_start</td><td class="where">ih2-agent</td>
           <td>Boot latency by percentile, decomposed into four phases</td></tr>
       </tbody>
     </table>
@@ -936,7 +936,7 @@ agent recv   #0x00000001 "a message while you are busy"
     the boot: <code>boot.rs</code> builds page tables, sets <code>CR4.PAE</code>,
     arms <code>EFER.LME</code>, turns on paging and far-jumps through a 64-bit
     code descriptor. The map is 4&nbsp;GiB rather than the 1 that
-    <code>hv1-multiboot</code>'s equivalent needs, because the host puts the
+    <code>ih1-multiboot</code>'s equivalent needs, because the host puts the
     shared model region at 3.5&nbsp;GiB and the virtio window at 3.25, and an
     address outside the map is not slow, it is a fault.
   </p>
@@ -1004,7 +1004,7 @@ stop, all 1,000       612.7 ms      <b>580.8 ms</b></pre>
 </section>
 
 <section>
-  <h2>What shipped: hv1 is a hypervisor to its guest</h2>
+  <h2>What shipped: ih1 is a hypervisor to its guest</h2>
   <p>
     It hosted four bytes of real mode: <code>vmmcall</code>, <code>hlt</code>,
     two exits, stop. That proved <code>VMRUN</code> works and nothing about
@@ -1012,17 +1012,17 @@ stop, all 1,000       612.7 ms      <b>580.8 ms</b></pre>
     the way a launcher runs a program. What separates the two is what happens on
     an exit.
   </p>
-  <pre>hv1   exit 26  0x7B VMEXIT_IOIO     -> COM1, emulated
-hv1   exit 27  0x81 VMEXIT_VMMCALL  -> the guest says it is ready
-hv1   exit 28  0x78 VMEXIT_HLT      -> idle — injecting vector 0x20
-hv1   exit 29  0x81 VMEXIT_VMMCALL  -> <b>from inside the interrupt handler</b>
-hv1   exit 30  0x81 VMEXIT_VMMCALL  -> <b>the handler returned and the guest carried on</b>
-hv1   exit 31  0x78 VMEXIT_HLT      -> idle, and nothing left to send it
-hv1   &gt; <b>hello from a guest of hv1</b></pre>
+  <pre>ih1   exit 26  0x7B VMEXIT_IOIO     -> COM1, emulated
+ih1   exit 27  0x81 VMEXIT_VMMCALL  -> the guest says it is ready
+ih1   exit 28  0x78 VMEXIT_HLT      -> idle — injecting vector 0x20
+ih1   exit 29  0x81 VMEXIT_VMMCALL  -> <b>from inside the interrupt handler</b>
+ih1   exit 30  0x81 VMEXIT_VMMCALL  -> <b>the handler returned and the guest carried on</b>
+ih1   exit 31  0x78 VMEXIT_HLT      -> idle, and nothing left to send it
+ih1   &gt; <b>hello from a guest of ih1</b></pre>
   <p>
     Three things, and each is asserted from the guest's side of the boundary.
     The console line arrived one intercepted <code>out</code> at a time — there
-    is no serial port on the other side of it, there is hv1 decoding the port out
+    is no serial port on the other side of it, there is ih1 decoding the port out
     of the exit information. The I/O permission map had to stop being all zeros
     for that: a zero map with <code>INTERCEPT_IOIO</code> set intercepts nothing,
     so the guest's <code>out</code> would have gone past this hypervisor to
@@ -1075,15 +1075,15 @@ exit 31  VMEXIT_VMMCALL  rip 0x0000000000001069  -> the handler returned and it 
   <p>
     The guest copies its message into a buffer that has nothing to do with the
     image it was assembled into — so the address in the descriptor is the only
-    way to find it — and rings a doorbell on an intercepted port. hv1 walks the
+    way to find it — and rings a doorbell on an intercepted port. ih1 walks the
     descriptors, reads the message out of guest memory, writes a reply into the
     buffer the guest named, and marks the request used, all inside the exit the
     doorbell caused.
   </p>
-  <pre>hv1   ring     : the guest sent <b>"a request through a ring"</b> through a descriptor it filled in
-hv1   returned : the guest read the reply back out of the buffer it named
-hv1   &gt;  hello from a guest of hv1
-hv1   &gt;  <b>and a reply through the same ring</b></pre>
+  <pre>ih1   ring     : the guest sent <b>"a request through a ring"</b> through a descriptor it filled in
+ih1   returned : the guest read the reply back out of the buffer it named
+ih1   &gt;  hello from a guest of ih1
+ih1   &gt;  <b>and a reply through the same ring</b></pre>
   <p>
     <strong>Every address in that paragraph came out of a structure the guest
     wrote.</strong> A device model that follows one without checking is a guest
@@ -1104,7 +1104,7 @@ hv1   &gt;  <b>and a reply through the same ring</b></pre>
   </p>
   <h3>And a second processor</h3>
   <p>
-    A second vCPU is the first thing hv1 has been asked for that is a
+    A second vCPU is the first thing ih1 has been asked for that is a
     hypervisor's own problem rather than a guest's. Two VMCBs, because a VMCB is
     four kilobytes the hardware reads and writes while its guest runs and two
     processors sharing one would be two processors sharing a register file — and
@@ -1115,20 +1115,20 @@ hv1   &gt;  <b>and a reply through the same ring</b></pre>
 exit 075  VMEXIT_IOIO     -> COM1, emulated  <b>x43</b>
 exit 118  VMEXIT_VMMCALL  -> the second processor ran, and is done
 
-hv1   &gt;  <b>and this line is from the second processor</b>
-hv1   half a start: a startup that skipped the reset was refused
-hv1   second cpu : INIT and STARTUP through the APIC page, up through real mode,
+ih1   &gt;  <b>and this line is from the second processor</b>
+ih1   half a start: a startup that skipped the reset was refused
+ih1   second cpu : INIT and STARTUP through the APIC page, up through real mode,
                    and the first processor saw its work in shared memory
-hv1   switches   : 2</pre>
+ih1   switches   : 2</pre>
   <p>
     It is started the way hardware starts one. The first processor writes to the
     local APIC's page at <code>0xFEE00000</code>, which the nested page tables
     do not map — they map two megabytes and stop — so the write faults out to
-    the hypervisor, and that fault is how hv1 learns the guest wants an APIC.
+    the hypervisor, and that fault is how ih1 learns the guest wants an APIC.
     Nothing had to be arranged for it: the page was already absent.
   </p>
   <p>
-    What faults out is an address and a direction, not a value. So hv1 reads the
+    What faults out is an address and a direction, not a value. So ih1 reads the
     instruction back out of the guest's own memory at <code>CS.base + RIP</code>
     and decodes it — not out of the VMCB's fetched bytes, because those are a
     decode assist and a hypervisor that requires one does not work on the parts
@@ -1155,7 +1155,7 @@ hv1   switches   : 2</pre>
   </p>
   <p>
     And it refuses half a protocol. The guest deliberately sends a STARTUP for a
-    processor that was never reset, before doing it properly, and hv1 declines
+    processor that was never reset, before doing it properly, and ih1 declines
     to start one. Real parts do not police this; a hypervisor that <em>is</em>
     the APIC can, and the refusal is in the log next to the bring-up that works
     — the same shape as the descriptor pointing outside the guest's memory two
@@ -1184,8 +1184,8 @@ exit 073  VMEXIT_NPF  -> STARTUP — the other processor begins in real mode at 
   <pre>exit 030  VMEXIT_NPF  rip 0x11E1  -> its own identity &mdash; 0, the first processor
 exit 084  VMEXIT_NPF  rip 0x11E1  -> its own identity &mdash; 1, the second one, from the same instruction
 
-hv1   &gt;  <b>cpu 0</b>
-hv1   &gt;  <b>cpu 1</b></pre>
+ih1   &gt;  <b>cpu 0</b>
+ih1   &gt;  <b>cpu 1</b></pre>
   <div class="callout stop">
     <h3>And the first time it ran, both said <code>cpu 0</code>.</h3>
     <p>
@@ -1226,7 +1226,7 @@ exit 144  -> end of interrupt, from inside the handler
         ... twice more, then:
 exit 149  -> the timer's vector table entry &mdash; masked, so it delivers nothing
 
-hv1   timer     : <b>3 ticks on the vector the guest chose</b>, and its count went
+ih1   timer     : <b>3 ticks on the vector the guest chose</b>, and its count went
                   down between two reads</pre>
   <p>
     Those exit numbers and that count are from the build described here, where
@@ -1281,17 +1281,17 @@ hv1   timer     : <b>3 ticks on the vector the guest chose</b>, and its count we
     if the tick still arrives it arrives for a reason.
   </p>
   <p>
-    It does. hv1 arms <em>its own</em> local APIC &mdash; the real one, on the
+    It does. ih1 arms <em>its own</em> local APIC &mdash; the real one, on the
     processor it is running on &mdash; for the guest's deadline, and sets the
     interrupt intercept so the arrival is a <code>#VMEXIT</code> rather than
     something the guest sees. The exit happens inside the spin loop, at the same
     address every time:
   </p>
-  <pre>exit 143  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest was running
+  <pre>exit 143  VMEXIT_INTR  rip <b>0x11C6</b>  -> ih1's own timer, while the guest was running
 exit 144  VMEXIT_NPF                  -> end of interrupt, from inside the handler
-exit 145  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest was running
+exit 145  VMEXIT_INTR  rip <b>0x11C6</b>  -> ih1's own timer, while the guest was running
 exit 146  VMEXIT_NPF                  -> end of interrupt, from inside the handler
-exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest was running</pre>
+exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> ih1's own timer, while the guest was running</pre>
   <p>
     <code>0x11C6</code> is the <code>pause</code>. One interrupt per tick, so
     the calibration is right &mdash; and there is a calibration, because the
@@ -1305,7 +1305,7 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
   <div class="callout stop">
     <h3>Three things had to be true first, and two of them were not.</h3>
     <p>
-      <strong>The page had to be mapped.</strong> hv1's trampoline
+      <strong>The page had to be mapped.</strong> ih1's trampoline
       identity-mapped one gigabyte, and the local APIC is at
       <code>0xFEE00000</code> &mdash; just under four. It maps four now, with
       that one page marked uncacheable, because a write-back mapping of a device
@@ -1313,15 +1313,15 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
     </p>
     <p>
       <strong>The APIC had to be on, and it was not &mdash; because of a bug in
-      hv2.</strong> hv2 initialised each vCPU's segments from a zeroed
+      ih2.</strong> ih2 initialised each vCPU's segments from a zeroed
       <code>kvm_sregs</code>, and <code>kvm_sregs</code> carries
       <code>apic_base</code> next to the segments. KVM had already put
       <code>0xFEE00900</code> there &mdash; the architectural base, the enable
       bit, and the bootstrap-processor bit &mdash; and writing the struct back
-      turned it off and unmapped the page. hv1 reported
+      turned it off and unmapped the page. ih1 reported
       <code>apic 0x0 DISABLED, application processor, id 255</code> on a vCPU
       that was none of those three things; <code>255</code> is what unassigned
-      MMIO reads as. hv2 reads the struct back before modifying it now. That is
+      MMIO reads as. ih2 reads the struct back before modifying it now. That is
       a defect in the Type-2 hypervisor that would have hit <em>any</em> guest
       expecting a local APIC, which is every real kernel, and it was found by a
       kernel that read one register and printed it.
@@ -1337,7 +1337,7 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
   </div>
 
   <p>
-    hv1 also has an interrupt table of its own now, for the first time: 256
+    ih1 also has an interrupt table of its own now, for the first time: 256
     sixteen-byte gates, the timer at its vector and every other one pointing at
     a handler that prints <code>?!</code> and stops. A kernel with no table
     triple-faults on its first exception with nothing on the console, and a
@@ -1350,7 +1350,7 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
       The guest measures the gap between arming its timer and reading the count
       back, which is one round trip through the exit loop. It was ~124,000
       timestamp ticks before this mechanism and ~380,000 after. The obvious
-      suspect was hv1 reprogramming its own timer on every entry, so that was
+      suspect was ih1 reprogramming its own timer on every entry, so that was
       guarded &mdash; arm only when the deadline moves &mdash; and the number
       <em>did not move</em>.
     </p>
@@ -1358,7 +1358,7 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
       So the arming was measured directly rather than reasoned about again, and
       it is <strong>roughly half the round trip</strong>: 120,000&ndash;235,000
       ticks for two uncached writes to a device the layer below emulates, each
-      one an exit of hv1's own. The guard is kept, because writing a device
+      one an exit of ih1's own. The guard is kept, because writing a device
       register for no reason is still writing a device register for no reason,
       but it is not what fixed anything and the page should not say it was. Both
       numbers print on every run; both are noisy while the host is busy, which
@@ -1373,13 +1373,13 @@ exit 147  VMEXIT_INTR  rip <b>0x11C6</b>  -> hv1's own timer, while the guest wa
     first. Both then spin. Neither halts. Neither yields.
   </p>
   <p>
-    That is the first thing here that hv1 cannot dispatch its way out of. Two
+    That is the first thing here that ih1 cannot dispatch its way out of. Two
     runnable processors, one physical processor, and no cooperation from either:
     something has to take it away.
   </p>
-  <pre>hv1   timer     : <b>4 ticks on the first processor and 3 on the second</b>, each on
+  <pre>ih1   timer     : <b>4 ticks on the first processor and 3 on the second</b>, each on
                   the vector it chose, both while spinning
-hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one processor to the other</pre>
+ih1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one processor to the other</pre>
   <p>
     Four and three, on periods of 20 and 40 million. One timer
     shared between them could not produce two different counts, and a hypervisor
@@ -1391,7 +1391,7 @@ hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one process
   <p>
     The policy is two rules. A processor whose own tick is overdue runs next,
     because it is the one with something waiting. Failing that, whoever has held
-    the processor for a slice &mdash; two milliseconds &mdash; gives it up. hv1
+    the processor for a slice &mdash; two milliseconds &mdash; gives it up. ih1
     arms its own APIC for whichever comes first, the nearest deadline of any
     runnable processor or the end of the slice, so the exit that arrives is
     either a delivery or a preemption.
@@ -1403,13 +1403,13 @@ hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one process
       <strong>Deadlines alone are not a scheduler.</strong> The first version
       ranked only processors that had <em>armed</em> a timer. A processor that
       had not armed one was never chosen, and it had not armed one because it
-      had never run: hv1 sat in <code>VMRUN</code> on the second processor
+      had never run: ih1 sat in <code>VMRUN</code> on the second processor
       forever while the first waited to be scheduled so it could set the flag
       the second was spinning on. A policy that cannot schedule a task with no
       deadline is not a policy.
     </p>
     <p>
-      <strong>A one-shot is consumed when it fires.</strong> hv1 remembered
+      <strong>A one-shot is consumed when it fires.</strong> ih1 remembered
       which deadline it had asked its own timer for, and skipped re-arming when
       the deadline had not changed &mdash; which is right while the timer is
       still counting and wrong the moment it has fired. It went unnoticed while
@@ -1429,10 +1429,10 @@ hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one process
       That last one did not present as a hang in the guest. It presented as a
       hang in the <em>hypervisor</em>: an external-interrupt intercept produces
       an exit when the interrupt would be delivered, and a guest with
-      <code>IF</code> clear is a guest to which it never would be. hv1 armed its
+      <code>IF</code> clear is a guest to which it never would be. ih1 armed its
       timer, entered that processor, and sat in <code>VMRUN</code> while the
       deadline went past. Which is worth stating as a limitation rather than a
-      bug fixed: <strong>hv1 cannot currently preempt a guest that has disabled
+      bug fixed: <strong>ih1 cannot currently preempt a guest that has disabled
       interrupts.</strong> A real hypervisor reaches for a different intercept
       for that, and this one has not needed to yet because its guest is
       cooperative about the one thing it would take to defeat it.
@@ -1452,7 +1452,7 @@ hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one process
     <p>
       It is gone rather than re-explained. What is left is the one taken
       directly, with a timestamp on either side of the writes: the cost of
-      arming hv1's own timer. That number then had to be corrected twice, and
+      arming ih1's own timer. That number then had to be corrected twice, and
       both corrections are below.
     </p>
   </div>
@@ -1462,7 +1462,7 @@ hv1   switches  : <b>14&ndash;22</b> times the hypervisor moved from one process
     <p>
       <strong>First, the statistic.</strong> It was reported as
       120,000&ndash;235,000 ticks, and that was the <em>first</em> arming of each
-      run. hv1 is itself a guest, so any single measurement can contain the host
+      run. ih1 is itself a guest, so any single measurement can contain the host
       deciding to run something else in the middle of it &mdash; and this one
       ranged from 121,000 to 766,000 across runs with nothing changing. Taking
       the <em>minimum</em> over a run instead gives 44,000&ndash;62,000, stable
@@ -1496,7 +1496,7 @@ one write    <b>24,068</b>   24,684   24,816   28,468   31,592</pre>
       <strong>And then the same question was asked once more and answered
       no.</strong> The obvious next move is to arm less often, so each arming
       was attributed: <em>seventeen or eighteen of about twenty per run are
-      forced by hv1's own one-shot having fired</em>, which cannot be avoided
+      forced by ih1's own one-shot having fired</em>, which cannot be avoided
       &mdash; a one-shot that has gone off has to be set again to go off again.
       The remaining two to four correspond to a deadline that really moved. So
       there is nothing left to remove, only a different design: a
@@ -1519,11 +1519,11 @@ one write    <b>24,068</b>   24,684   24,816   28,468   31,592</pre>
     first processor now does exactly that, on purpose, and holds the machine for
     a measured fifty milliseconds while the second one's timer goes on running:
   </p>
-  <pre>hv1   masked    : a processor ran <b>201,450,921 timestamp ticks without leaving</b>,
-                  and hv1 could not take it back
-hv1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by</pre>
+  <pre>ih1   masked    : a processor ran <b>201,450,921 timestamp ticks without leaving</b>,
+                  and ih1 could not take it back
+ih1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by</pre>
   <p>
-    Against a window of 200,000,000. hv1 is not slow to react here. It is not
+    Against a window of 200,000,000. ih1 is not slow to react here. It is not
     running.
   </p>
   <div class="callout stop">
@@ -1591,7 +1591,7 @@ hv1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by<
     </p>
     <p>
       What that leaves is a measured statement about the layer underneath rather
-      than about hv1: <strong>on this platform, a guest that clears its
+      than about ih1: <strong>on this platform, a guest that clears its
       interrupt flag cannot be preempted at all.</strong> Whether the same is
       true on hardware is exactly the sort of thing that cannot be settled from
       inside a nested guest.
@@ -1620,7 +1620,7 @@ hv1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by<
       a wall rather than a log, and printing them overran the console — runs
       collapse to one line and a count now. And the example waited for the
       console to contain <code>"done"</code>, so it stopped reading partway
-      through the log the moment hv1 gained an exit description ending
+      through the log the moment ih1 gained an exit description ending
       <em>"and is done"</em>, reporting every later claim as absent.
     </p>
     <p>
@@ -1642,7 +1642,7 @@ hv1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by<
       <strong>And then the sweep that was meant to confirm it did it again.</strong>
       The verification script sums the <code>test result</code> lines with
       <code>awk</code>. <code>protoc</code> is installed on Windows and not
-      inside WSL, so <code>hv2-api</code>'s build script failed, no test binary
+      inside WSL, so <code>ih2-api</code>'s build script failed, no test binary
       ran, there were no lines to sum, and the summary printed
       <code>" passed,  failed"</code> — which was briefly read as a pass, and the
       run before it, which <em>did</em> print a number, printed 3,331 against a
@@ -1693,7 +1693,7 @@ hv1   late      : 165,037,493 timestamp ticks, the most a tick was ever late by<
   </div>
   <p>
     <strong>What none of this proves.</strong> Not hardware. The layer underneath
-    is KVM, so hv1 read a CPU its own hypervisor chose to show it; the firmware
+    is KVM, so ih1 read a CPU its own hypervisor chose to show it; the firmware
     path, the real memory map, AP bring-up and every real device are hidden by
     that. And two processors running 32-bit code with one emulated port, one
     ring and nine APIC registers is not an operating system either — what it now
@@ -1811,12 +1811,12 @@ saved         : <b>341.2 GiB, 99.83%</b> of what copying would have cost</pre>
   <h2>Measured, against the thing we are measured against</h2>
   <p>
     CubeSandbox (Tencent, 11.7k stars, v0.7) publishes 60&nbsp;ms cold start and
-    under 5&nbsp;MB per sandbox. Every HyperMachine figure below was measured on
+    under 5&nbsp;MB per sandbox. Every IronHypervisor figure below was measured on
     this host.
   </p>
   <div class="scroll">
     <table>
-      <thead><tr><th>Metric</th><th>CubeSandbox</th><th>HyperMachine</th><th>Evidence</th></tr></thead>
+      <thead><tr><th>Metric</th><th>CubeSandbox</th><th>IronHypervisor</th><th>Evidence</th></tr></thead>
       <tbody>
         <tr><td class="claim">Cold start, compiled 64-bit unikernel</td><td>60 ms</td><td>2.4 ms</td>
           <td><span class="tag ran">ran</span> median of 9 boots in one process, 2.1–2.6 across five invocations; <code>no_std</code> Rust, <code>EAX</code> carried the loader's magic</td></tr>
@@ -1909,13 +1909,13 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
         <tr><td class="claim">Unikernel</td><td class="where">BootSource::Raw, ::Multiboot</td>
           <td><span class="tag ran">ran</span> 73 hand-assembled bytes at 2.67 ms; a compiled 64-bit
               <code>no_std</code> Rust guest at 2.4 ms, with a driver, an IDT, a heap and a framed protocol</td></tr>
-        <tr><td class="claim">Type-2 hosted</td><td class="where">hv2-core, KVM + WHP</td>
+        <tr><td class="claim">Type-2 hosted</td><td class="where">ih2-core, KVM + WHP</td>
           <td><span class="tag ran">ran</span> Linux 6.6.52 booted, command run via the API</td></tr>
-        <tr><td class="claim">Agent sandbox</td><td class="where">hv2-sandbox, hv2-swarm, hv2-infer</td>
+        <tr><td class="claim">Agent sandbox</td><td class="where">ih2-sandbox, ih2-swarm, ih2-infer</td>
           <td><span class="tag ran">ran</span> namespaces, pivot_root, cgroup v2, job objects — and a real
               model, queued for and bounded, answering agents that hold the capability, each holding a
               conversation no other agent can name</td></tr>
-        <tr><td class="claim">Type-1 bare metal</td><td class="where">hv1-core, hv1-arm</td>
+        <tr><td class="claim">Type-1 bare metal</td><td class="where">ih1-core, ih1-arm</td>
           <td><span class="tag ran">ran</span> x86 hosted a guest nested under hv2: emulated its serial port,
               answered its hypercalls while it crossed into protected mode under its own descriptor tables,
               took a request through a descriptor ring and refused one pointing outside the guest's memory,
@@ -1924,7 +1924,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
               scheduled the two of them onto the one processor it has, both of which read their own
               identity from one instruction at one address, each of which armed a timer of its own and
               took four ticks and three on the vectors they chose, delivered while both were spinning
-              by hv1 arming its own real APIC, intercepting the interrupt, and taking the processor
+              by ih1 arming its own real APIC, intercepting the interrupt, and taking the processor
               back from each of them in turn &mdash; and could not take it back at all from one that
               cleared its interrupt flag, which is measured rather than assumed; <span class="tag typed">typed</span> ARM EL2, and no bare metal for either</td></tr>
       </tbody>
@@ -1947,10 +1947,10 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     and three honest edges of what shipped.
   </p>
 
-  <h3>1. hv1 has still never run on hardware</h3>
+  <h3>1. ih1 has still never run on hardware</h3>
   <p>
     It initialises, hosts a guest, emulates a device for it and delivers it an
-    interrupt, all nested under hv2, and that is as far as this machine goes. The
+    interrupt, all nested under ih2, and that is as far as this machine goes. The
     layer under it is KVM, so the firmware path, the real memory map, AP
     bring-up and every real device are untested, and nesting hides all of them.
     That needs a machine and a serial console, and nothing here substitutes for
@@ -1961,7 +1961,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
 
   <h3>2. ARM Type-1 has not executed at all</h3>
   <p>
-    <code>hv1-arm</code> — EL2, stage-2, vGIC — is where <code>hv1-core</code>
+    <code>ih1-arm</code> — EL2, stage-2, vGIC — is where <code>ih1-core</code>
     was a few days ago: it compiles, on nightly with <code>-Zbuild-std</code>, and
     nothing has run it. The trick that worked for x86 does not transfer, because
     this host is x86: running it nested needs an AArch64 host, and emulating one
@@ -2017,7 +2017,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
   <p>
     So the float path ships and this waits for a quiet machine. A default that
     changes what the model computes needs a demonstrated benefit, and there is
-    not one yet. <code>HV2_INFER_QUANT_ACT=1</code> turns it on.
+    not one yet. <code>IH2_INFER_QUANT_ACT=1</code> turns it on.
   </p>
 
   <h3>6. About a fifth of the memory rate is still unclaimed</h3>
@@ -2085,7 +2085,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     </p>
     <p>
       <strong>And widening clippy immediately found that the CI job was
-      failing.</strong> <code>crates/hv2-net/src/nat.rs</code> carried
+      failing.</strong> <code>crates/ih2-net/src/nat.rs</code> carried
       <code>#[allow(clippy::chunks_exact_to_as_chunks)]</code> &mdash; a lint
       name that does not exist, so it raises <code>unknown_lints</code>, and CI
       runs <code>cargo clippy --workspace --all-targets -- -D warnings</code>.
@@ -2120,10 +2120,10 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     </p>
     <p>
       <strong>And then the crate this whole page is about turned out to have no
-      checks at all.</strong> <code>hv1-multiboot</code> is excluded from the
+      checks at all.</strong> <code>ih1-multiboot</code> is excluded from the
       workspace &mdash; it builds for <code>x86_64-unknown-none</code> and has
       no host build &mdash; so <code>--all</code> does not mean it. The
-      <code>hv1-clippy</code> job covers <code>hv1-core</code> only. Between
+      <code>ih1-clippy</code> job covers <code>ih1-core</code> only. Between
       them, the file holding the exit loop, the APIC and the scheduler had
       neither clippy nor rustfmt anywhere, in CI or locally.
     </p>
@@ -2158,7 +2158,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
       <strong>RUSTSEC-2023-0071</strong>, the Marvin attack &mdash; potential
       RSA key recovery through a timing sidechannel, severity 5.9, in
       <code>rsa</code>&nbsp;0.9.10, with <em>no fixed upgrade available</em>.
-      <code>rsa</code> was a direct dependency of <code>hv2-core</code> and
+      <code>rsa</code> was a direct dependency of <code>ih2-core</code> and
       <code>crypto/asymmetric.rs</code> generated private keys with it, which is
       the operation the advisory is about. It applied.
     </p>
@@ -2182,7 +2182,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
       <code>rsa</code> is the only pure-Rust RSA implementation that supports
       key generation, there is no fixed release upstream, the attack needs
       precise timing of private-key operations on chosen inputs, and
-      HyperMachine does not expose RSA as an online decryption oracle. Tracked
+      IronHypervisor does not expose RSA as an online decryption oracle. Tracked
       for migration when a constant-time release ships.
     </p>
     <p>
@@ -2216,7 +2216,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     <div class="callout">
       <h3>Resolved, 2026-09-21 &mdash; and a second correction that was also mine</h3>
       <p>
-        The advisory is gone from the tree, not accepted in it. <code>hv2-core</code>
+        The advisory is gone from the tree, not accepted in it. <code>ih2-core</code>
         no longer depends on <code>rsa</code>: RSA comes from IronCrypto's
         <code>ic-rsa</code>, whose private-key path is constant-time in
         <code>d</code>, so there is nothing for Marvin to time. The acceptance
@@ -2271,7 +2271,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     </li>
     <li>
       <strong>Build WSL into its own target directory.</strong>
-      <code>CARGO_TARGET_DIR=/var/tmp/hm-target</code> — a WSL build over
+      <code>CARGO_TARGET_DIR=/var/tmp/ih-target</code> — a WSL build over
       <code>/mnt/c</code> shares <code>target/</code> with the Windows host and
       silently invalidates its artifacts.
     </li>
@@ -2284,9 +2284,9 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     </li>
     <li>
       <strong><code>protoc</code> is not installed in WSL</strong>, so
-      <code>hv2-api</code> does not build there and a workspace-wide
+      <code>ih2-api</code> does not build there and a workspace-wide
       <code>cargo test</code> fails on the Linux side — including with
-      <code>--exclude hv2-api</code>, since other crates depend on it. Per-crate
+      <code>--exclude ih2-api</code>, since other crates depend on it. Per-crate
       runs work, and the Windows host covers the workspace.
     </li>
     <li>
@@ -2346,7 +2346,7 @@ compiled 64-bit unikernel  <b>2.1 - 2.6 ms</b> median, worst boot 4.0 ms</pre>
     </li>
     <li>
       <strong>WSL has no <code>protoc</code>, and Windows does.</strong>
-      <code>hv2-api</code>'s build script needs it, so a workspace test run
+      <code>ih2-api</code>'s build script needs it, so a workspace test run
       inside WSL fails there and runs <em>no tests at all</em> — while a cached
       build-script output hides that for days.
       <code>PROTOC=/var/tmp/protoc/bin/protoc</code>, and never the Windows
@@ -2509,7 +2509,7 @@ usable    <b>960.75 ms</b>      P50 938, P95 1045</pre>
 <section>
   <h2>A memory limit a workload could swap straight through</h2>
   <p>
-    <code>hv2-sandbox</code> is built around one rule, stated in its own
+    <code>ih2-sandbox</code> is built around one rule, stated in its own
     documentation: <em>a sandbox that silently drops a control is worse than no
     sandbox</em>. It reports what this host can enforce and refuses rather than
     downgrading. The design is right, and its confinement tests are the right
@@ -2590,7 +2590,7 @@ usable    <b>960.75 ms</b>      P50 938, P95 1045</pre>
     thousand strays. It <em>does</em> take its children with it, and there is a
     test saying so now rather than an assumption. Cleanup is clean too: after
     every privileged run in this section, including the ones that create cgroups
-    as siblings under the root, <code>/sys/fs/cgroup/hv2-sandbox-*</code> is
+    as siblings under the root, <code>/sys/fs/cgroup/ih2-sandbox-*</code> is
     empty.
   </p>
   <p>
@@ -2645,7 +2645,7 @@ usable    <b>960.75 ms</b>      P50 938, P95 1045</pre>
       lines through <code>set_irq_line</code>, which issues
       <code>KVM_IRQ_LINE</code> &mdash; the correct ioctl for an in-kernel
       irqchip, and the one the kernel PIC is waiting for. Every example that
-      boots a guest and takes interrupts, <code>hv1_under_hv2</code> included,
+      boots a guest and takes interrupts, <code>ih1_under_ih2</code> included,
       runs through that and passes.
     </p>
     <p>
@@ -2672,7 +2672,7 @@ usable    <b>960.75 ms</b>      P50 938, P95 1045</pre>
       <code>create_vm</code> builds an in-kernel irqchip on every VM it makes.
       <code>vm.rs</code> delivers every device interrupt through
       <code>set_irq_line</code>. Every example that runs a real guest &mdash;
-      <code>hv1_under_hv2</code>, <code>vsock_echo</code>,
+      <code>ih1_under_ih2</code>, <code>vsock_echo</code>,
       <code>net_echo</code> &mdash; depends on that path. Nothing depends on
       the userspace one. So the three examples were wrong, not the
       hypervisor, and they raise lines now.
@@ -2731,12 +2731,12 @@ exit_handling       ran a vCPU that no create_vm had registered.</pre>
     built. Where it went matters more than that it exists.
   </p>
   <p>
-    It went in <strong>the capability graph</strong>. <code>hv2_swarm::Urgency</code>
+    It went in <strong>the capability graph</strong>. <code>ih2_swarm::Urgency</code>
     sits beside an agent's capabilities, because both are statements about who
     the agent <em>is</em> rather than about the request it happens to be making,
     and because the graph is already the thing that decides an agent may ask at
     all. The scheduler is <em>told</em> a rank and orders by it. It never sees
-    the enum &mdash; <code>hv2-infer</code> and <code>hv2-swarm</code> are
+    the enum &mdash; <code>ih2-infer</code> and <code>ih2-swarm</code> are
     independent libraries that meet only in examples, and the seam is a
     <code>u8</code> whose direction is fixed in one place,
     <code>Urgency::rank</code>, so the two sides cannot disagree about which way
@@ -2920,8 +2920,8 @@ dimensions_that_overflow           panicked: attempt to multiply with overflow</
       virtualisation &mdash; the kind the attribute is for. The other
       <strong>eleven are doc-tests</strong>: code samples written in
       <code>```ignore</code> fences, which rustdoc neither compiles nor runs.
-      Three in <code>hv2-agent</code>, six in <code>hv2-core</code>, one each in
-      <code>hv2-api</code> and <code>hv2-runtime</code>. A sample in an
+      Three in <code>ih2-agent</code>, six in <code>ih2-core</code>, one each in
+      <code>ih2-api</code> and <code>ih2-runtime</code>. A sample in an
       <code>ignore</code> fence cannot fail, so it cannot tell you it has gone
       stale &mdash; <code>no_run</code> compiles without executing and
       <code>text</code> says plainly that it is not code, and either would be a
@@ -2952,23 +2952,23 @@ dimensions_that_overflow           panicked: attempt to multiply with overflow</
     </p>
     <p>
       Then the same to the seven fences the other crates carry, and one of them
-      was the same story again: <code>hv2-agent</code>'s orchestration example
+      was the same story again: <code>ih2-agent</code>'s orchestration example
       <code>await</code>s three methods that are synchronous, passes two
       arguments to a method that takes three and another that takes four, and
       calls <code>get_vm_status</code>, which does not exist. It is rewritten
       and now runs. Two more were the same shape and are fixed the same way:
-      <code>hv2-runtime</code>'s workflow example builds steps out of
+      <code>ih2-runtime</code>'s workflow example builds steps out of
       <em>closures</em>, and <code>WorkflowBuilder::step</code> takes a
       <code>StepSpec</code> &mdash; a name, a command and what it waits for,
       which is data rather than a future precisely because the runtime decides
-      where and when it runs. <code>hv2-core</code>'s FIPS example was not stale
+      where and when it runs. <code>ih2-core</code>'s FIPS example was not stale
       at all: it simply never bound the <code>plaintext</code> and
       <code>aad</code> it encrypts, so it had never been anything a reader could
       copy.
     </p>
     <p>
       One more compiled as it stood and was fenced for no reason. The last two
-      were <code>hv2-agent</code>'s, and the same shape again: a sample that
+      were <code>ih2-agent</code>'s, and the same shape again: a sample that
       used <code>AgentRole</code> without importing it, and one that
       <code>await</code>ed two synchronous methods and called
       <code>call_tool</code> on the session rather than on the server that holds
@@ -2979,7 +2979,7 @@ dimensions_that_overflow           panicked: attempt to multiply with overflow</
       They are fenced because <code>whpx.rs</code> is Windows-only and this work
       happens in WSL &mdash; but the machine underneath WSL <em>is</em> Windows,
       with its own toolchain, and nobody had thought to use it.
-      <code>cargo test --doc -p hv2-core</code> run natively compiles that
+      <code>cargo test --doc -p ih2-core</code> run natively compiles that
       module for the first time in this session, and <strong>all sixteen
       failed</strong>.
     </p>
@@ -2996,19 +2996,19 @@ dimensions_that_overflow           panicked: attempt to multiply with overflow</
       worked from inside.
     </p>
     <pre>before   16 fenced, 0 compiled
-after    <b>74 passed; 0 failed; 0 ignored</b>   (hv2-core doc-tests, on Windows)</pre>
+after    <b>74 passed; 0 failed; 0 ignored</b>   (ih2-core doc-tests, on Windows)</pre>
     <p>
       Which makes <strong>twenty-three of twenty-three</strong>, and the whole
       documented surface of the Windows backend &mdash; guest memory, I/O and
       MMIO handlers, control registers, protected mode, long mode, paging, the
       GDT &mdash; goes from uncompilable to checked by the
       <code>test-core-windows</code> job that already exists and already runs
-      <code>cargo test -p hv2-core</code>.
+      <code>cargo test -p ih2-core</code>.
     </p>
     <p>
       That last sentence was a claim when it was written, so it was checked:
-      <code>cargo test -p hv2-core</code> does emit
-      <code>Doc-tests hv2_core</code>, and does run all seventy-four. Worth
+      <code>cargo test -p ih2-core</code> does emit
+      <code>Doc-tests ih2_core</code>, and does run all seventy-four. Worth
       checking, because the workspace's <em>other</em> doc-test step &mdash;
       <code>cargo test --doc --workspace</code> &mdash; runs on the Linux job,
       where <code>whpx.rs</code> does not compile and those sixteen do not
@@ -3017,7 +3017,7 @@ after    <b>74 passed; 0 failed; 0 ignored</b>   (hv2-core doc-tests, on Windows
     </p>
     <p>
       The same question, asked of this session's own new code:
-      <code>hv2-infer</code>'s tests build a GGUF file, map it, and delete it,
+      <code>ih2-infer</code>'s tests build a GGUF file, map it, and delete it,
       which on Windows means deleting a file that is currently mapped. They pass
       there &mdash; 26, as on Linux &mdash; and leave nothing behind, because
       Rust's <code>File::open</code> asks for <code>FILE_SHARE_DELETE</code>.
@@ -3026,8 +3026,8 @@ after    <b>74 passed; 0 failed; 0 ignored</b>   (hv2-core doc-tests, on Windows
     <p>
       <strong>All seven of the others compile too, where one did
       before.</strong> Every crate that carries a fence outside
-      <code>whpx.rs</code> &mdash; <code>hv2-core</code>,
-      <code>hv2-agent</code>, <code>hv2-api</code>, <code>hv2-runtime</code>
+      <code>whpx.rs</code> &mdash; <code>ih2-core</code>,
+      <code>ih2-agent</code>, <code>ih2-api</code>, <code>ih2-runtime</code>
       &mdash; reports zero ignored doc-tests, against six, three, one and one
       when this started. Six of the seven were describing an API that had moved
       or had never been complete; not one of them could have said so, because
@@ -3038,7 +3038,7 @@ after    <b>74 passed; 0 failed; 0 ignored</b>   (hv2-core doc-tests, on Windows
       <p>
         The first pass said four of the seven compiled. It did not: only one
         does. <code>cargo test --doc</code> was run across four crates at once,
-        it failed in <code>hv2-agent</code> and stopped, and the crates it never
+        it failed in <code>ih2-agent</code> and stopped, and the crates it never
         reached were read as having passed. They had not been tried.
       </p>
       <p>
@@ -3079,9 +3079,9 @@ after    <b>74 passed; 0 failed; 0 ignored</b>   (hv2-core doc-tests, on Windows
 
 Both Windows CI jobs, run here exactly as the workflow runs them:
 
-  cargo test -p hv2-core                       <b>2,461 passed, 0 failed, 1 ignored</b>
+  cargo test -p ih2-core                       <b>2,461 passed, 0 failed, 1 ignored</b>
                                                21 targets, doc-tests among them
-  cargo test --workspace --exclude hv2-core    <b>2,939 passed, 0 failed, 1 ignored</b>
+  cargo test --workspace --exclude ih2-core    <b>2,939 passed, 0 failed, 1 ignored</b>
                                                67 targets, 0 errors
 
   examples build, including the Windows-only pic_timer_interrupts, which
@@ -3102,7 +3102,7 @@ Both Windows CI jobs, run here exactly as the workflow runs them:
     <p>
       The obvious next question is whether the Windows backend can be
       <em>executed</em> on this machine rather than merely compiled &mdash; the
-      Windows counterpart of what <code>hv1_under_hv2</code> does on Linux. The
+      Windows counterpart of what <code>ih1_under_ih2</code> does on Linux. The
       answer is one feature flag away, and it was measured rather than guessed:
     </p>
     <pre>HypervisorPlatform                <b>Disabled</b>
@@ -3132,12 +3132,12 @@ Microsoft-Hyper-V-All             Enabled</pre>
   <h2>A guest with a network, and the one piece of it nobody had noticed</h2>
   <p>
     A consumer reported (<a
-    href="https://github.com/nervosys/HyperMachine/issues/95">#95</a>) that the
-    host side was further along than expected: <code>hv2-core</code> already
+    href="https://github.com/nervosys/IronHypervisor/issues/95">#95</a>) that the
+    host side was further along than expected: <code>ih2-core</code> already
     had a full virtio-net device model, tested, and nothing wired it to a
     running VM. Three pieces left, on that reading &mdash; an
     <code>attach_net</code> following <code>attach_vsock</code>, a guest
-    driver, and the glue to <code>hv2_net::nat</code> and a TAP device.
+    driver, and the glue to <code>ih2_net::nat</code> and a TAP device.
   </p>
   <p>
     It was four, and the extra one is the interesting part. <em>Neither
@@ -3155,7 +3155,7 @@ devices::virtio::VirtioNet implements the older VirtioDevice, and keeps
                           A guest writing its ring in guest memory would not
                           be talking to it at all.
 
-hv2_net::virtio::VirtioNet  has guest memory, but behind hv2_net's own
+ih2_net::virtio::VirtioNet  has guest memory, but behind ih2_net's own
                           GuestMemory <b>trait</b> rather than this crate's
                           type, and implements neither virtio trait here.</pre>
   <p>
@@ -3287,10 +3287,10 @@ sudo ip link set hm0 up</pre>
     state</strong>. It occurs exactly once in the tree:
   </p>
   <pre>$ rg 'VCpuState::Running' crates/
-crates/hv2-core/src/vcpu.rs:478:        if *state != VCpuState::Running {   <b>the rejection itself</b>
+crates/ih2-core/src/vcpu.rs:478:        if *state != VCpuState::Running {   <b>the rejection itself</b>
 
 $ rg 'set_state\(' crates/ | grep vcpu
-crates/hv2-core/src/vcpu.rs:549:        vcpu.set_state(VCpuState::Stopped);  <b>the only writer</b></pre>
+crates/ih2-core/src/vcpu.rs:549:        vcpu.set_state(VCpuState::Stopped);  <b>the only writer</b></pre>
   <p>
     So the first vCPU always refused, for every VM. A VM with a fully booted
     guest would have failed in exactly the same way. The skip note blamed the
@@ -3375,8 +3375,8 @@ pause()   returned from inside its loop, after pausing the vCPUs before
   </p>
   <pre>REST routes      <b>40 of 41</b>   one missing: a "Files" section whose upload and
                               download endpoints are registered nowhere
-CLI commands      <b>8 of 16</b>   hm doctor, hm mcp serve, hm version, hm completion,
-                              hm t2 exec, hm t2 console, hm t2 snapshot
+CLI commands      <b>8 of 16</b>   ih doctor, ih mcp serve, ih version, ih completion,
+                              ih t2 exec, ih t2 console, ih t2 snapshot
 MCP tool names    <b>7 of 12</b>   three real tools under wrong names, two absent
 gRPC service      <b>0 of 13</b>   wrong package, wrong service name, wrong casing</pre>
   <p>
@@ -3412,8 +3412,8 @@ gRPC service      <b>0 of 13</b>   wrong package, wrong service name, wrong casi
     </p>
     <p>
       The root cause is worth keeping: there are <strong>two</strong> TOML
-      schemas. <code>hv2_api::config::ConfigFile</code> is what
-      <code>hv2 serve</code> reads. <code>hv2_core::Config</code> has
+      schemas. <code>ih2_api::config::ConfigFile</code> is what
+      <code>ih2 serve</code> reads. <code>ih2_core::Config</code> has
       <code>[vm]</code>, <code>[network]</code>, <code>[gpu]</code>,
       <code>[agent]</code> and <code>[observability]</code> &mdash; and a
       <code>from_file</code> nothing in the repository calls. So
@@ -3425,7 +3425,7 @@ gRPC service      <b>0 of 13</b>   wrong package, wrong service name, wrong casi
   <p>
     Three checks now run rather than one person reading:
   </p>
-  <pre>hv2 config check &lt;file&gt;                      names every key the build ignores,
+  <pre>ih2 config check &lt;file&gt;                      names every key the build ignores,
                                             before it reports the file valid
 tests/documented_config_is_real.rs          every ```toml block in five pages
                                             must be config this build reads
@@ -3443,7 +3443,7 @@ tools/check-docs-against-code.py            documented routes and tool names
   </p>
   <p>
     Not automated, deliberately: CLI commands, which need the built binary
-    (<code>hm &lt;cmd&gt; --help</code> is the check, run by hand for all ten
+    (<code>ih &lt;cmd&gt; --help</code> is the check, run by hand for all ten
     that remain), and the gRPC service, whose page now points at
     <code>vm.proto</code> instead of copying it. A copy of a schema is a copy
     that goes stale; not copying it is the repair that keeps.
@@ -3460,7 +3460,7 @@ tools/check-docs-against-code.py            documented routes and tool names
       reboot, on this machine. It is the only "has never run" item on this list
       whose hardware is already present &mdash; see above. Everything the WHPX
       backend claims is currently a claim about <code>rustc</code>, which is
-      exactly where hv1 was before it was booted under hv2.
+      exactly where ih1 was before it was booted under ih2.
     </li>
     <li>
       <strong>Re-measure VNNI on a quiet machine &mdash; and it is now known
@@ -3495,7 +3495,7 @@ paired    -14.0  -25.2   +4.9  +19.0   +8.3   -0.1</pre>
       would be the first thing worth trying once there is any.
     </li>
     <li>
-      <strong>Then boot hv1 on hardware</strong>, the only item here that cannot
+      <strong>Then boot ih1 on hardware</strong>, the only item here that cannot
       be done on this machine. It needs bare metal and a serial console, so it
       needs somebody to decide to provide them — and it is where the firmware
       path, the real memory map and every real device stop being hidden by a
@@ -3530,7 +3530,7 @@ paired    -14.0  -25.2   +4.9  +19.0   +8.3   -0.1</pre>
       <code>cargo info rsa</code> reports <code>0.9.10 (latest
       0.10.0-rc.18)</code>, so the line that carries the constant-time work
       exists and is eighteen release candidates in; and <code>cargo tree
-      -i rsa</code> shows it arriving through <code>hv2-core</code>'s own
+      -i rsa</code> shows it arriving through <code>ih2-core</code>'s own
       <code>Cargo.toml</code> rather than through somebody else's tree. So this
       is not "wait for the dependency graph to move" &mdash; it is a version
       bump this repository controls, gated only on 0.10 going final.
@@ -3562,7 +3562,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       <br><br>
       <strong>Done, 2026-09-21, and not this way.</strong> The port never
       happened, because waiting for <code>rsa</code>&nbsp;0.10 was not the only
-      way to get a constant-time bignum. <code>hv2-core</code> now uses
+      way to get a constant-time bignum. <code>ih2-core</code> now uses
       IronCrypto's <code>ic-rsa</code>, which is pure Rust, has no dependency
       outside its own workspace, and is already constant-time in
       <code>d</code>. That removed the advisory from the tree rather than
@@ -3647,7 +3647,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       <code>cargo test</code> on Linux, Windows, macOS and ARM, plus rustfmt,
       clippy, docs and an MSRV check. Of the <strong>49</strong> examples it
       runs exactly one &mdash; and the examples are where every claim on this
-      page comes from. hv1 hosting a guest, a model answering a sandbox, the
+      page comes from. ih1 hosting a guest, a model answering a sandbox, the
       queue queueing: all of it is verified by one person on one machine, by
       hand. Anyone reading this list should know that the numbers above have no
       automation behind them.
@@ -3657,7 +3657,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       hosted runners that expose nested virtualisation. But they do not all
       need the same thing, and sorting the sixteen this page's measurements
       come from says where to start:
-      <pre>10  need /dev/kvm            the six hv2-core, and tool_calls, agent_messages,
+      <pre>10  need /dev/kvm            the six ih2-core, and tool_calls, agent_messages,
                               vsock_swarm, in_flight
  2  need /dev/kvm and a model inference, scheduled
  2  need a model that <b>answers</b>   batched, generate &mdash; they assert on "Paris" and on
@@ -3698,7 +3698,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       <pre>18 lib unittests + 48 integration + 4 bin unittests + 18 doc-suites = <b>88</b></pre>
       Four binaries, not five, and that is the first correction: this page said
       there were <em>no</em> conditionally-built test targets. There is exactly
-      one. <code>hv1-core</code>'s <code>hv1-kernel</code> carries
+      one. <code>ih1-core</code>'s <code>ih1-kernel</code> carries
       <code>required-features = ["bootloader_api"]</code>, so a default build
       never produces it &mdash; which is why cargo runs 70 binaries where 71
       exist.
@@ -3708,7 +3708,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       figure cannot have been a property of a moving tree: no integration test
       file has been added or removed in the last sixty commits; all six benches
       set <code>harness = false</code>, so they emit no result line at all; and
-      <code>hv1-multiboot</code>, the one crate outside the workspace, has no
+      <code>ih1-multiboot</code>, the one crate outside the workspace, has no
       tests and a single binary. Nothing in reach adds five. Whatever produced
       93 was a different command &mdash; one that swept in examples, most
       likely, since there are 48 of them &mdash; and it was recorded against
@@ -3728,7 +3728,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       itself unversioned, and each run of it was reconstructed from memory,
       which is how it came to be missing rustfmt for a while. Several of its
       steps are things CI does not do: <code>clippy --all-targets</code>,
-      <code>hv1-multiboot</code> at all, and 41 of the 49 examples. It ends with
+      <code>ih1-multiboot</code> at all, and 41 of the 49 examples. It ends with
       <code>SWEEP OK</code> or <code>SWEEP FAILED</code> and nothing else, so a
       killed run is distinguishable from a passing one, which three results this
       session were nearly not.
@@ -3738,7 +3738,7 @@ no method `to_bytes_be` on &amp;NonZero&lt;BoxedUint&gt;      &mdash; from key.n
       WSL cannot compile, so the Linux sweep can be green while five thousand
       lines go unchecked &mdash; which is exactly the state its sixteen broken
       examples were found in. It mirrors both Windows CI jobs, asserts their
-      target counts (21 lines and 67), lints <code>hv2-core</code> &mdash; which
+      target counts (21 lines and 67), lints <code>ih2-core</code> &mdash; which
       CI does not do on Windows at all &mdash; builds the Windows-only
       <code>pic_timer_interrupts</code> example, and ends by saying whether
       <code>HypervisorPlatform</code> is enabled, so that a run which compiled

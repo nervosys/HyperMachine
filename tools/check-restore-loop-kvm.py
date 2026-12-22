@@ -3,7 +3,7 @@
 
 One failure was seen (docs/benchmarks/2026-11-13/template-user-owner-kvm/restore-timeout-old-image-run0):
 `unpacking the repository into /srv/app: making it: Timeout: the guest agent did not answer request 1 in
-time`, right after a restore. This runs an owned `hv2-sandboxd` whose base template is the image under test,
+time`, right after a restore. This runs an owned `ih2-sandboxd` whose base template is the image under test,
 optionally builds a template with a non-root USER (`--template user`: COPY /etc/passwd and /etc/group holding
 `alice`, `USER alice`, COPY a file owned by alice, WORKDIR), then creates, execs in and deletes sandboxes from
 it: `--count` of them, `--parallel` at a time (1 is sequential). Each create is
@@ -57,7 +57,7 @@ def run_cycles(args):
     """Run this driver once per cycle (a fresh daemon, a fresh build) and merge the reports."""
     import sys
     args.output.mkdir(parents=True, exist_ok=False)
-    scratch = Path(tempfile.mkdtemp(prefix="hm-restore-cycles-", dir="/var/tmp"))
+    scratch = Path(tempfile.mkdtemp(prefix="ih-restore-cycles-", dir="/var/tmp"))
     merged = None
     logs = []
     for c in range(args.cycles):
@@ -186,7 +186,7 @@ def main():
                              "each: a create right after a build is the case the one failure was")
     parser.add_argument("--slow-ms", type=float, default=2500.0,
                         help="a create slower than this is a near miss: its log lines are kept too")
-    parser.add_argument("--rust-log-extra", default="hv2_core::devices::virtio_vsock=debug,hv2_agent=debug")
+    parser.add_argument("--rust-log-extra", default="ih2_core::devices::virtio_vsock=debug,ih2_agent=debug")
     args = parser.parse_args()
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise SystemExit("/dev/kvm is missing or not accessible (modprobe kvm_amd / run as root): "
@@ -198,7 +198,7 @@ def main():
               "template": args.template, "env": args.env,
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]}}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-restore-loop-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-restore-loop-", dir="/var/tmp"))
     kit = work / "kit"
     kit.mkdir()
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
@@ -236,13 +236,13 @@ def main():
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon-log.txt"
     log = log_path.open("wb")
-    rust_log = ("info,hv2_sandboxd::env_vars=debug,hv2_sandboxd::builds=debug,hv2_sandboxd=debug,"
+    rust_log = ("info,ih2_sandboxd::env_vars=debug,ih2_sandboxd::builds=debug,ih2_sandboxd=debug,"
                 + args.rust_log_extra)
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--guest-kit", str(kit),
          "--git-remote", remote, "--memory-mb", "512", "--cpu-cores", "1",
          "--capacity", str(max(6, args.parallel * 2))],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG=rust_log),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG=rust_log),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, data=None):
@@ -394,7 +394,7 @@ def main():
         if args.snapshots or "setup_error" in report:
             import glob
             report["snapshots"] = []
-            for snap in sorted(glob.glob(f"/tmp/hv2-sandboxd-{daemon.pid}-*/**/*.snap", recursive=True)):
+            for snap in sorted(glob.glob(f"/tmp/ih2-sandboxd-{daemon.pid}-*/**/*.snap", recursive=True)):
                 try:
                     report["snapshots"].append(snapshot_summary(snap))
                 except Exception as inner:

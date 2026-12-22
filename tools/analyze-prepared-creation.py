@@ -18,7 +18,7 @@ def load(name,path):
 
 
 DURATION=r'[0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s)'
-CREATION=re.compile(r'hv2_sandboxd: (sbx-[0-9a-f]{20}) up in ('+DURATION+r'): build ('+DURATION+r'), launch ('+DURATION+r'), agent answering ('+DURATION+r'),\s+network and envd ('+DURATION+r')')
+CREATION=re.compile(r'ih2_sandboxd: (sbx-[0-9a-f]{20}) up in ('+DURATION+r'): build ('+DURATION+r'), launch ('+DURATION+r'), agent answering ('+DURATION+r'),\s+network and envd ('+DURATION+r')')
 
 
 def milliseconds(text):
@@ -34,8 +34,8 @@ def traces(text,ansi):
     for raw in text.splitlines():
         line=ansi.sub('',raw)
         if ' up in ' not in line:continue
-        require('hv2_sandboxd: ' in line,'unexpected creation trace target')
-        match=CREATION.fullmatch(line[line.index('hv2_sandboxd: '):])
+        require('ih2_sandboxd: ' in line,'unexpected creation trace target')
+        match=CREATION.fullmatch(line[line.index('ih2_sandboxd: '):])
         require(match is not None,'malformed creation trace')
         vm,*values=match.groups();require(vm not in result,'duplicate creation identity')
         result[vm]=dict(zip(['logged_up','build','launch','agent_answering','network_envd'],map(milliseconds,values)))
@@ -71,7 +71,7 @@ def analyze(report,directory):
             output[key]={'mean_ms':statistics.mean(values) if values else None,'p50_ms':base.percentile(values,.5),'p95_ms':base.percentile(values,.95),'p99_ms':base.percentile(values,.99),'fraction_of_total_time':math.fsum(values)/total if total else None}
         return output
     slow=[r for r in matched if r['ready_ms']>=1000]
-    return {'diagnostic_only':True,'runtime_change_adopted':False,'performance_win_established':False,'cohort_success':checked['cohort_success'],'cleanup_verified':checked['cleanup_verified'],'matched_successful_hypermachine_attempts':len(matched),'unmatched_failed_attempts':unmatched,'uncorrelated_creation_trace_ids':sorted(set(captured)-seen),'slow_threshold_ms':1000,'slow_attempts':len(slow),'all_stages':summarize(matched),'slow_stages':summarize(slow),'ten_slowest':sorted(matched,key=lambda r:r['ready_ms'],reverse=True)[:10],'limitations':['Existing selective logging can perturb timing; this is not a ranking cohort','Build includes preparation before new_vm returns; launch covers accepted launch_from_snapshot_prefaulted','Agent answering encloses existing queue/connection/Restored observations plus other scheduling time','Network/envd is the existing elapsed phase name; this fixture has no network or volume mounts','Outside creation includes HTTP/handler and registration/response work, not a measured internal cause','Logged up total and final phase use separate elapsed readings; component sum is retained independently','Stage percentiles are not additive; all slow observations remain in overall summaries']}
+    return {'diagnostic_only':True,'runtime_change_adopted':False,'performance_win_established':False,'cohort_success':checked['cohort_success'],'cleanup_verified':checked['cleanup_verified'],'matched_successful_ironhypervisor_attempts':len(matched),'unmatched_failed_attempts':unmatched,'uncorrelated_creation_trace_ids':sorted(set(captured)-seen),'slow_threshold_ms':1000,'slow_attempts':len(slow),'all_stages':summarize(matched),'slow_stages':summarize(slow),'ten_slowest':sorted(matched,key=lambda r:r['ready_ms'],reverse=True)[:10],'limitations':['Existing selective logging can perturb timing; this is not a ranking cohort','Build includes preparation before new_vm returns; launch covers accepted launch_from_snapshot_prefaulted','Agent answering encloses existing queue/connection/Restored observations plus other scheduling time','Network/envd is the existing elapsed phase name; this fixture has no network or volume mounts','Outside creation includes HTTP/handler and registration/response work, not a measured internal cause','Logged up total and final phase use separate elapsed readings; component sum is retained independently','Stage percentiles are not additive; all slow observations remain in overall summaries']}
 
 
 if __name__=='__main__':

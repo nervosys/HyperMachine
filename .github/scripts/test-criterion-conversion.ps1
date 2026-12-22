@@ -1,7 +1,7 @@
 # Exercise failure accounting without compiling a benchmark or requiring Pester.
 $ErrorActionPreference = 'Stop'
 $converter = Join-Path $PSScriptRoot 'criterion-to-benchmark-json.ps1'
-$root = Join-Path ([System.IO.Path]::GetTempPath()) ('hm-criterion-test-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ('ih-criterion-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $root | Out-Null
 $output = Join-Path $root 'results.json'
 $checks = 0

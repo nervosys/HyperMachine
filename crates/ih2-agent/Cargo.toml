@@ -1,0 +1,88 @@
+[package]
+name = "ih2-agent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "IronHypervisor AI agent interface with MCP server"
+
+[dependencies]
+ih2-core = { path = "../ih2-core", version = "1.2.0" }
+ih2-guest-agent = { path = "../ih2-guest-agent", version = "1.2.0" }
+ih2-sandbox = { path = "../ih2-sandbox", version = "1.2.0" }
+ih2-context = { path = "../ih2-context", version = "1.2.0" }
+
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+base64 = "0.22"
+# Identifiers come from the OS CSPRNG; see mcp::fresh_id.
+rand = { workspace = true }
+
+# Scripting engines
+rhai = { workspace = true }
+
+# `poll` on a sandbox's agent socket (guest_agent::UnixChannel).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+default = []
+
+# Security (Linux only - commented out for Windows compatibility)
+# seccompiler = "0.4"
+
+[dev-dependencies]
+tempfile = "3.10"
+proptest = { workspace = true }
+tracing-subscriber = { workspace = true }
+criterion = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "mcp_bench"
+harness = false
+
+[[example]]
+name = "basic"
+path = "examples/basic.rs"
+
+[[example]]
+name = "agent_script"
+path = "examples/agent_script.rs"
+
+[[example]]
+name = "advanced"
+path = "examples/advanced.rs"
+
+[[example]]
+name = "integrated"
+path = "examples/integrated.rs"
+
+[[example]]
+name = "agent_mcp_workflow"
+path = "examples/agent_mcp_workflow.rs"
+
+[[example]]
+name = "llm_tool_schemas"
+path = "examples/llm_tool_schemas.rs"
+
+[[example]]
+name = "multi_agent_orchestration"
+path = "examples/multi_agent_orchestration.rs"
+
+[[example]]
+name = "agent_runtime"
+path = "examples/agent_runtime.rs"

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """A machine's lifecycle events reach the webhooks that ask for them, on one real KVM cluster.
 
-Runs an owned Redis, one hv2-sandboxd node (--machine-dir, --allow-private-webhooks,
-so a receiver on loopback may be called) and the hv2-control-plane over verified
+Runs an owned Redis, one ih2-sandboxd node (--machine-dir, --allow-private-webhooks,
+so a receiver on loopback may be called) and the ih2-control-plane over verified
 TLS and node mTLS, with a red key, a blue key and the legacy administrator, and
 an HTTP receiver of the script's own. Through the control plane's API only:
 
 1. Red registers a webhook for the four machine types, with a secret. Red creates
    a machine, stops and starts it, stops it, and deletes it. The receiver gets
    `machine.lifecycle.created`, `started`, `stopped`, `started`, `stopped` and
-   `deleted`, each naming the machine, and each `hv2-signature` verifies against
+   `deleted`, each naming the machine, and each `ih2-signature` verifies against
    the secret (HMAC-SHA256 over `<timestamp>.<body>`) as does the E2B-style
    `e2b-signature`.
 2. Blue's webhook for the same types and red's with no list of types heard none
@@ -130,9 +130,9 @@ def main():
 
     def verifies(row, secret):
         _, headers, _, raw = row
-        stamp = headers["hv2-signature-timestamp"]
+        stamp = headers["ih2-signature-timestamp"]
         want = hmac.new(secret.encode(), f"{stamp}.{raw.decode()}".encode(), hashlib.sha256).hexdigest()
-        modern = any(v == "v1=" + want for v in headers["hv2-signature"].split(" "))
+        modern = any(v == "v1=" + want for v in headers["ih2-signature"].split(" "))
         old = base64.b64encode(hashlib.sha256(secret.encode() + raw).digest()).decode().rstrip("=")
         return modern and headers["e2b-signature"] == old
 
@@ -142,7 +142,7 @@ def main():
             body["events"] = events
         return api("POST", "/events/webhooks", body, key=key, status=(200, 201))
 
-    with tempfile.TemporaryDirectory(prefix="hm-machine-webhooks-", dir="/var/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ih-machine-webhooks-", dir="/var/tmp") as temporary:
         directory = Path(temporary)
 
         def start(name, argv, environment):
@@ -202,14 +202,14 @@ def main():
                            "--advertise-api", f"https://127.0.0.1:{node_port}", "--advertise-proxy", f"127.0.0.1:{node_proxy}",
                            "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "node.pem"),
                            "--mtls-key", str(directory / "node.key")],
-                  {**env, "HV2_KERNEL": str(args.kernel), "HV2_INITRD": str(args.initrd), "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_KERNEL": str(args.kernel), "IH2_INITRD": str(args.initrd), "IH2_CLUSTER_TOKEN": keys["token"]})
             start("control", [str(args.control), "--store", store, "--namespace", namespace, "--port", str(api_port),
                               "--proxy-port", str(proxy_port), "--api-keys-file", str(policies),
                               "--api-tls-cert", str(directory / "api.pem"), "--api-tls-key", str(directory / "api.key"),
                               "--tls-cert", str(directory / "api.pem"), "--tls-key", str(directory / "api.key"),
                               "--mtls-ca", str(directory / "ca.pem"), "--mtls-cert", str(directory / "control.pem"),
                               "--mtls-key", str(directory / "control.key"), "--mtls-node-name", "tcp-node.test"],
-                  {**env, "HV2_API_KEY": keys["admin"], "HV2_CLUSTER_TOKEN": keys["token"]})
+                  {**env, "IH2_API_KEY": keys["admin"], "IH2_CLUSTER_TOKEN": keys["token"]})
 
             def prepared():
                 assert all(child.poll() is None for child in processes), "an owned service exited"

@@ -68,10 +68,10 @@ def main():
     key = args.output / "backup.key"; key.write_text("42" * 32)
     wrong = args.output / "wrong.key"; wrong.write_text("43" * 32)
     env = {"PATH": "/usr/bin:/bin", "RUST_LOG": "warn", "AWS_ACCESS_KEY_ID": aws_id, "AWS_SECRET_ACCESS_KEY": aws_secret,
-           "AWS_EC2_METADATA_DISABLED": "true", "AWS_DEFAULT_REGION": "us-east-1", "HV2_CLUSTER_TOKEN": credential}
+           "AWS_EC2_METADATA_DISABLED": "true", "AWS_DEFAULT_REGION": "us-east-1", "IH2_CLUSTER_TOKEN": credential}
     processes = []
     endpoint = "http://127.0.0.1:" + str(port())
-    bucket = "hm-owned-backup-fixture"
+    bucket = "ih-owned-backup-fixture"
     client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id=aws_id,
                          aws_secret_access_key=aws_secret, config=botocore.config.Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"total_max_attempts": 1}))
 
@@ -126,7 +126,7 @@ def main():
         while api == proxy: proxy = port()
         command = [str(paths["daemon"]), "--port", str(api), "--proxy-port", str(proxy), "--snapshot-store", str(store),
                    "--volume-dir", str(store / "volumes"), "--memory-mb", "1024", "--cpu-cores", "1", "--capacity", "4"]
-        process = start_process(label, command, dict(env, HV2_KERNEL=str(paths["kernel"]), HV2_INITRD=str(paths["initrd"])))
+        process = start_process(label, command, dict(env, IH2_KERNEL=str(paths["kernel"]), IH2_INITRD=str(paths["initrd"])))
         base = f"http://127.0.0.1:{api}"
         deadline = time.monotonic() + 60
         while True:
@@ -138,7 +138,7 @@ def main():
             time.sleep(.05)
 
     def request(base, method, path, body=None):
-        request = urllib.request.Request(base + path, method=method, headers={"x-hv2-cluster-token": credential,
+        request = urllib.request.Request(base + path, method=method, headers={"x-ih2-cluster-token": credential,
             "content-type": "application/json"}, data=None if body is None else json.dumps(body).encode())
         try: response = urllib.request.urlopen(request, timeout=45)
         except urllib.error.HTTPError as error: response = error
@@ -256,9 +256,9 @@ def main():
             require(status == 201, "guest create failed")
             sandbox = created["sandboxID"]
             marker = secrets.token_hex(24)
-            prepare = "mkdir /tmp/backup-state && printf '%s' " + shlex.quote(marker) + " > /tmp/backup-state/state && cat /proc/sys/kernel/random/boot_id > /tmp/backup-state/boot && { env HM_BACKUP_MEMORY=" + marker + " sleep 86400 </dev/null >/dev/null 2>&1 & echo $! > /tmp/backup-state/pid; }"
+            prepare = "mkdir /tmp/backup-state && printf '%s' " + shlex.quote(marker) + " > /tmp/backup-state/state && cat /proc/sys/kernel/random/boot_id > /tmp/backup-state/boot && { env IH_BACKUP_MEMORY=" + marker + " sleep 86400 </dev/null >/dev/null 2>&1 & echo $! > /tmp/backup-state/pid; }"
             execute(base, sandbox, prepare + " && printf %s " + marker + " > /mnt/backup/marker && printf application-file > /mnt/backup/user.snap")
-            verify = "test \"$(cat /tmp/backup-state/state)\" = " + marker + " && test \"$(cat /tmp/backup-state/boot)\" = \"$(cat /proc/sys/kernel/random/boot_id)\" && kill -0 \"$(cat /tmp/backup-state/pid)\" && tr '\\000' '\\n' < /proc/$(cat /tmp/backup-state/pid)/environ | grep -Fx HM_BACKUP_MEMORY=" + marker + " >/dev/null"
+            verify = "test \"$(cat /tmp/backup-state/state)\" = " + marker + " && test \"$(cat /tmp/backup-state/boot)\" = \"$(cat /proc/sys/kernel/random/boot_id)\" && kill -0 \"$(cat /tmp/backup-state/pid)\" && tr '\\000' '\\n' < /proc/$(cat /tmp/backup-state/pid)/environ | grep -Fx IH_BACKUP_MEMORY=" + marker + " >/dev/null"
             execute(base, sandbox, "for n in 1 2 3 4 5 6 7 8 9 10; do " + verify + " && exit 0; sleep .1; done; exit 1")
             require(request(base, "POST", f"/sandboxes/{sandbox}/snapshots", {"name": "backup-template"})[0] == 201, "named snapshot create failed")
             require(request(base, "POST", f"/sandboxes/{sandbox}/pause", {})[0] == 204, "guest pause failed")
@@ -267,7 +267,7 @@ def main():
             require(original_header.get("memory_base") is not None and Path(original_header["memory_base"]).is_relative_to(store), "KVM layered memory base not exercised")
             with (store / backup.LOCK).open("r+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                rejected = subprocess.run([str(paths["daemon"]), "--snapshot-store", str(store), "--no-template"], env=dict(env, HV2_KERNEL=str(paths["kernel"]), HV2_INITRD=str(paths["initrd"])), capture_output=True, timeout=10)
+                rejected = subprocess.run([str(paths["daemon"]), "--snapshot-store", str(store), "--no-template"], env=dict(env, IH2_KERNEL=str(paths["kernel"]), IH2_INITRD=str(paths["initrd"])), capture_output=True, timeout=10)
                 require(rejected.returncode != 0 and b"locked for offline" in rejected.stderr, "native daemon ignored offline lock")
                 (args.output / "locked-startup.log").write_bytes(rejected.stdout + rejected.stderr)
             require((store / "volumes" / volume["volumeID"] / "data/marker").read_text() == marker, "guest volume write not persisted")

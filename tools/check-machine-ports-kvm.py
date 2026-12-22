@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Published ports on real KVM: a way in to a machine from the node's network.
 
-Runs an owned hv2-sandboxd with a --machine-dir, three ports it may give out,
+Runs an owned ih2-sandboxd with a --machine-dir, three ports it may give out,
 and one machine from the base template with no NIC, then checks:
 
 1. A published port carries a connection to the guest's port: a file the
@@ -67,8 +67,8 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-ports-check-", dir="/var/tmp"))
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-ports-check-", dir="/var/tmp"))
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
     api = port()
     base = f"http://127.0.0.1:{api}"
     first = free_run(3)

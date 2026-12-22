@@ -86,7 +86,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-template-user-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-template-user-check-", dir="/var/tmp"))
     kit = work / "kit"
     kit.mkdir()
     git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(work))
@@ -136,12 +136,12 @@ def main():
     base = f"http://127.0.0.1:{api}"
     log_path = args.output / "daemon-log.txt"
     log = log_path.open("wb")
-    rust_log = ("info,hv2_sandboxd::env_vars=debug,hv2_sandboxd::builds=debug,"
-                "hv2_sandboxd::checkpoint_files=debug")
+    rust_log = ("info,ih2_sandboxd::env_vars=debug,ih2_sandboxd::builds=debug,"
+                "ih2_sandboxd::checkpoint_files=debug")
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--guest-kit", str(kit),
          "--git-remote", remote, "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "6"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG=rust_log),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG=rust_log),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, raw=False, url=None, data=None):
@@ -317,7 +317,7 @@ def main():
                 assert by_rel[rel]["type"] == "symlink", by_rel[rel]
             detail["symlinks"] = {rel: by_rel[rel] for rel in ("link-to-readme", "link-to-src", "src/link-up")}
             tmp = [e["name"] for e in listing(sandbox, "one", "/tmp")]
-            assert not [n for n in tmp if "hm-repository" in n], tmp
+            assert not [n for n in tmp if "ih-repository" in n], tmp
             detail["tmp"] = tmp
             return detail
         case("b. environment repository: whole tree owned by the template user, modes as in the repository",

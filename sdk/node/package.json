@@ -1,11 +1,11 @@
 {
-  "name": "@nervosys/hypermachine-sandbox",
+  "name": "@nervosys/ironhypervisor-sandbox",
   "version": "0.1.0",
-  "description": "Run a program in HyperMachine's process sandbox from Node, through `hm sandbox exec`.",
+  "description": "Run a program in IronHypervisor's process sandbox from Node, through `ih sandbox exec`.",
   "license": "AGPL-3.0-only OR LicenseRef-Commercial",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nervosys/HyperMachine.git",
+    "url": "https://github.com/nervosys/IronHypervisor.git",
     "directory": "sdk/node"
   },
   "type": "module",

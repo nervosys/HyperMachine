@@ -47,18 +47,18 @@ def main():
             raise ValueError('TCP fixture input/output overlap')
         headers = subprocess.run(['readelf', '-l', str(args.tcp_fixture)], capture_output=True, text=True, check=True, timeout=15).stdout
         if 'INTERP' in headers: raise ValueError('TCP fixture must be static')
-    with tempfile.TemporaryDirectory(prefix='hm-udp-image-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ih-udp-image-') as temporary:
         root = Path(temporary)
         subprocess.run(['cpio', '-id', '--no-absolute-filenames', '--quiet'],
                        input=gzip.decompress(args.base.read_bytes()), cwd=root,
                        capture_output=True, check=True, timeout=20)
-        target = root / 'bin/hv2-guest-agentd'
+        target = root / 'bin/ih2-guest-agentd'
         if target.is_symlink():
             raise ValueError('agent target is a symlink')
         shutil.copyfile(args.agent, target)
         target.chmod(0o755)
         if args.udp_echo:
-            target = root / 'bin/hm-udp-echo'
+            target = root / 'bin/ih-udp-echo'
             if target.exists() or target.is_symlink():
                 raise ValueError('echo target already exists')
             shutil.copyfile(args.udp_echo, target)

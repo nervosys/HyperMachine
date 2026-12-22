@@ -12,7 +12,7 @@ PROBE = '''
 pub(crate) fn allocation_probe(stage: &str, bytes: usize) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        if std::env::var_os("HM_BOOT_ALLOC_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        if std::env::var_os("IH_BOOT_ALLOC_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) {
             return;
         }
         #[repr(C)]
@@ -27,7 +27,7 @@ pub(crate) fn allocation_probe(stage: &str, bytes: usize) {
         // No allocator tuning is performed by this diagnostic.
         let m = unsafe { mallinfo2() };
         let seq = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        eprintln!("HM_BOOT_ALLOC seq={seq} stage={stage} bytes={bytes} arena={} mapped={} used={} free={} top={}",
+        eprintln!("IH_BOOT_ALLOC seq={seq} stage={stage} bytes={bytes} arena={} mapped={} used={} free={} top={}",
             m.arena, m.hblkhd, m.uordblks, m.fordblks, m.keepcost);
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
@@ -52,8 +52,8 @@ def generate(root, context, patch):
         path = (root / name).resolve(strict=True)
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise ValueError('accepted source differs: ' + name)
-    source = 'crates/hv2-core/src/boot/source.rs'
-    linux = 'crates/hv2-core/src/boot/linux.rs'
+    source = 'crates/ih2-core/src/boot/source.rs'
+    linux = 'crates/ih2-core/src/boot/linux.rs'
     original = {name: (root / name).read_text() for name in (source, linux)}
     changed = dict(original)
     changed[source] = replace(changed[source], 'use std::path::{Path, PathBuf};', 'use std::path::{Path, PathBuf};\n' + PROBE)

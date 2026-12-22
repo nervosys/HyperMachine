@@ -1,18 +1,18 @@
 # The wasm backend: sandboxes with no VM, no KVM, no root and no namespaces
 
-`hv2-sandboxd --backend wasm` serves the same E2B and Daytona APIs as the
+`ih2-sandboxd --backend wasm` serves the same E2B and Daytona APIs as the
 default microVM backend. Each sandbox is a wasm machine: a Linux kernel
 compiled to WebAssembly (unkernel's `unkernel.wasm`, run unmodified) in a host
-process, IronUnkernel's `iu`, with `hv2-guest-agentd` inside it. It is for
+process, IronUnkernel's `iu`, with `ih2-guest-agentd` inside it. It is for
 hosts that give a user neither `/dev/kvm` nor root nor unprivileged user
 namespaces. It is a weaker boundary than a microVM; see
 [The boundary](#the-boundary).
 
 ```text
-hv2-sandboxd --backend wasm \
-    --wasm-iu /path/to/iu \                       # or HV2_IU
-    --wasm-kernel /path/to/unkernel.wasm \        # or HV2_WASM_KERNEL; --template NAME=FILE too
-    --guest-agent /path/to/hv2-guest-agentd \     # or HV2_WASM_AGENTD; built for aarch64
+ih2-sandboxd --backend wasm \
+    --wasm-iu /path/to/iu \                       # or IH2_IU
+    --wasm-kernel /path/to/unkernel.wasm \        # or IH2_WASM_KERNEL; --template NAME=FILE too
+    --guest-agent /path/to/ih2-guest-agentd \     # or IH2_WASM_AGENTD; built for aarch64
     [--process-dir DIR]                           # sockets, compiled kernels
 ```
 
@@ -23,13 +23,13 @@ programs whatever the host is; the node refuses to start with any other ELF:
 ```text
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes" \
-cargo build --release --target aarch64-unknown-linux-musl -p hv2-guest-agent
+cargo build --release --target aarch64-unknown-linux-musl -p ih2-guest-agent
 ```
 
 ## What a sandbox is
 
 - **The machine.** `iu run KERNEL --vsock SOCKET --initrd-append agent.cpio
-  --cmdline "console=hvc0 rdinit=/hv2/init"`. The archive holds the agent and
+  --cmdline "console=hvc0 rdinit=/ih2/init"`. The archive holds the agent and
   a short init that starts it once the guest's own `/init` has mounted
   `/proc`, then runs that `/init`; none of the guest's files are replaced.
 - **The agent.** It listens on vsock port 1024, as in a microVM. The daemon
@@ -164,7 +164,7 @@ Each new sandbox maps the snapshot's `.iusnap` copy-on-write, gets a fresh ID, t
 
 Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/KVM delta), `--snapshot-store DIR` makes both paused sandboxes and named snapshots portable across `--backend wasm` nodes sharing the store:
 
-- **Cross-node pause, proxy auto-resume, and `SIGTERM` drain.** Pausing a diskless wasm sandbox (explicitly, via `autoPause` / eviction, or during a graceful `SIGTERM` drain) writes `<store>/paused/<id>.iusnap` and `<store>/paused/<id>.json` (`"wasm": true`, carrying command history and network spec). Any other `--backend wasm` node sharing `--snapshot-store` can atomically claim and resume it via `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/connect`, or transparent proxy `autoResume` (using the store's shared `egress-ca/ca.pem` MITM CA). In mixed VM/wasm clusters, `hv2-cluster` tracks `wasm: true` on `NodeInfo` and `SandboxRecord` so portable paused failover, cluster proxy `autoResume`, and multi-vCPU (`cpuCount > 1`) creates stay on matching-backend nodes, while direct cross-backend resumes return `409 Conflict` and release the claim intact.
+- **Cross-node pause, proxy auto-resume, and `SIGTERM` drain.** Pausing a diskless wasm sandbox (explicitly, via `autoPause` / eviction, or during a graceful `SIGTERM` drain) writes `<store>/paused/<id>.iusnap` and `<store>/paused/<id>.json` (`"wasm": true`, carrying command history and network spec). Any other `--backend wasm` node sharing `--snapshot-store` can atomically claim and resume it via `POST /sandboxes/{id}/resume`, `POST /sandboxes/{id}/connect`, or transparent proxy `autoResume` (using the store's shared `egress-ca/ca.pem` MITM CA). In mixed VM/wasm clusters, `ih2-cluster` tracks `wasm: true` on `NodeInfo` and `SandboxRecord` so portable paused failover, cluster proxy `autoResume`, and multi-vCPU (`cpuCount > 1`) creates stay on matching-backend nodes, while direct cross-backend resumes return `409 Conflict` and release the claim intact.
 - **Cross-node named snapshots and step builds.** With `--snapshot-store`, named wasm snapshots and step-built templates are written owner-only under `<store>/wasm-snapshots/` (separate from VM `<store>/snapshots/`) and synchronized across wasm nodes by `follow_store`, and step-build `COPY` uploads live under `<store>/uploads/`. Without `--snapshot-store`, snapshots and uploads remain node-local under `--process-dir/snapshots/` and `--process-dir/uploads/`.
 - **Offline backup and relocation (`tools/backup-snapshot-store.py`).** Wasm snapshot stores participate in the `.backup.lock` protocol (`offline_lock` refuses backup while any node is live). `backup-snapshot-store.py` validates and relocates both VM (`built/*.json`, `*.snap`) and wasm (`wasm-built/*.json` → `wasm-images/*.cpio`, `wasm-snapshots/`, `paused/*.iusnap`) artifacts when restoring a store to a new directory path.
 
@@ -173,14 +173,14 @@ Because `iu`'s `.iusnap` images are self-contained (not layered over a host CPU/
 - **OCI image templates (`POST /templates`, `fromImage`, Daytona `FROM <image>`).**
   The node pulls `linux/arm64` OCI images directly from the registry (no Docker
   daemon and no `--guest-kit` required), packs the OCI filesystem with the
-  aarch64 `hv2-guest-agentd` and `/etc/hv2/defaults.json` (`ENV`, `WORKDIR`,
+  aarch64 `ih2-guest-agentd` and `/etc/ih2/defaults.json` (`ENV`, `WORKDIR`,
   `USER`) into an owner-only `.cpio` under `--process-dir/images/` (or under
   `<store>/wasm-images/` with `<store>/wasm-built/<name>.json` when
   `--snapshot-store` is configured, so sibling `--backend wasm` nodes adopt
   shared OCI templates automatically and on demand for creates and cross-node
-  resumes), boots it inside `unkernel.wasm` with `rdinit=/hv2/oci-init`
+  resumes), boots it inside `unkernel.wasm` with `rdinit=/ih2/oci-init`
   (bringing up loopback and `eth0` DHCP via unkernel's busybox before
-  `pivot_root`ing cleanly into the OCI root and execing `/hv2/agentd` as PID 1),
+  `pivot_root`ing cleanly into the OCI root and execing `/ih2/agentd` as PID 1),
   and pre-warms `template.iusnap` for fast copy-on-write restores. Works for
   both standard and shell-free / distroless `linux/arm64` images; `amd64`-only
   images are refused.
@@ -222,14 +222,14 @@ and `PATCH` resizing) work on `--backend wasm` under `--machine-dir`:
   (`POST /templates`), the node unpacks its root tree into a sparse ext4
   `root.img` with `mkfs.ext4`. For a kernel-bundled template (`base` or
   `--template NAME=FILE.wasm`), the node formats `root.img` and runs a short
-  one-shot seed boot (`rdinit=/hv2/seed-disk`) that copies the bundled
-  initramfs and `hv2-guest-agentd` onto `/dev/wda`, syncs, unmounts cleanly,
+  one-shot seed boot (`rdinit=/ih2/seed-disk`) that copies the bundled
+  initramfs and `ih2-guest-agentd` onto `/dev/wda`, syncs, unmounts cleanly,
   and powers off.
 - **Boot and shutdown.** Each start runs `unkernel.wasm` with `--disk root.img`
-  and `rdinit=/hv2/machine-init`, which brings up `lo` and optional DHCP `eth0`
+  and `rdinit=/ih2/machine-init`, which brings up `lo` and optional DHCP `eth0`
   via unkernel's busybox, mounts `/dev/wda` as ext4, copies DHCP's
   `/etc/resolv.conf`, pivots root cleanly onto `/dev/wda`, and execs
-  `/hv2/agentd` as PID 1. Stopping runs `sync` and remounts `/` read-only
+  `/ih2/agentd` as PID 1. Stopping runs `sync` and remounts `/` read-only
   before stopping `iu` so offline `debugfs` snapshot reads and `e2fsck`
   (`PATCH` `diskGiB` growth) see a clean filesystem.
 - **Supervision and cleanup.** `machines::supervise` runs on `--backend wasm`,
@@ -298,7 +298,7 @@ the path asked for, and held by that sandbox until it ends.
 ## The network
 
 With `--network`, every wasm sandbox gets the gateway a VM sandbox gets: the
-same [`Gateway`](../crates/hv2-net/src/gateway/mod.rs), built from the same
+same [`Gateway`](../crates/ih2-net/src/gateway/mod.rs), built from the same
 network spec (`allowInternetAccess`, `network.allowOut`/`denyOut`, the
 node's shields, secrets, Git credentials, egress proxy and workload tokens),
 with the same DNS and decision log
@@ -308,7 +308,7 @@ no network device at all.
 - **The link.** The daemon binds `net.sock` in the sandbox's owner-only run
   directory before it starts the machine, then starts `iu --net net.sock`.
   `iu` hands the guest's Ethernet frames over in QEMU's stream framing, and
-  `hv2_net::stream_link::carry` joins them to the gateway. The first
+  `ih2_net::stream_link::carry` joins them to the gateway. The first
   connection is the machine's; the socket takes no other.
 - **The guest.** It configures `eth0` itself, by the gateway's DHCP
   (10.0.2.15, router 10.0.2.2, resolver 10.0.2.3). The create call answers
@@ -327,16 +327,16 @@ no network device at all.
 - **Shields.** Signed ML-DSA-87 shields (`--shield-dir` and `--shield-guests`)
   work live on `--backend wasm`: network rules enforce at each sandbox's
   egress gateway without restarting, and guest syscall rules enforce inside
-  `unkernel.wasm` via `hv2-guest-agentd` seccomp user-notify.
+  `unkernel.wasm` via `ih2-guest-agentd` seccomp user-notify.
 - **Private networks.** Its gateway routes to both this node's `/networks` and
   authenticated mTLS cluster private networks (`PrivateNetworks::LocalAndCluster`),
   as a VM sandbox's does (a peer is reached through its agent, over vsock).
   End-to-end tests verify both node-local aliases (including forks) and
-  cross-node mTLS `<sandbox-id>.<tag>.hv2.internal` / compose service aliases
+  cross-node mTLS `<sandbox-id>.<tag>.ih2.internal` / compose service aliases
   between two clustered wasm nodes, while non-members and revoked members are
   blocked.
 
-`tools/check-wasm-gateway.py` exercises the same link with `hv2-net`'s
+`tools/check-wasm-gateway.py` exercises the same link with `ih2-net`'s
 `stream_gateway` example, outside sandboxd: an allowed name over TCP both
 ways (a 4 MiB download at about 33 MiB/s in WSL), and a name and an address
 the policy refuses, each in the decision log.
@@ -360,7 +360,7 @@ not reachable from the sandbox. But the primary boundary is still software:
   with defense-in-depth host confinement (no root and no user namespaces
   required):
   - **Always active on Linux:** scrubbed environment (`env_clear()`, keeping
-    only `IU_CACHE` — daemon secrets like `HV2_CLUSTER_TOKEN` are never
+    only `IU_CACHE` — daemon secrets like `IH2_CLUSTER_TOKEN` are never
     inherited), `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE(0)`, `RLIMIT_CORE=0`,
     and `PR_SET_PDEATHSIG(SIGKILL)` from an immortal spawner thread.
   - **Seccomp-BPF (Linux `x86_64` and `aarch64`, automatic when supported;
@@ -393,7 +393,7 @@ not reachable from the sandbox. But the primary boundary is still software:
       `AF_UNIX`-only socket filter.
     - **IPC scope (ABI >= 6, Linux 6.12+):** enables `LANDLOCK_SCOPE_SIGNAL`
       and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, blocking an escaped `iu` from
-      signalling `hv2-sandboxd` or sibling `iu` processes (`EPERM`) or
+      signalling `ih2-sandboxd` or sibling `iu` processes (`EPERM`) or
       connecting to external abstract Unix sockets.
 - The node trusts `iu`, the kernel files and the agent it was given. Give
   them from paths only the operator can write.

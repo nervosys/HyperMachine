@@ -12,7 +12,7 @@
 # the PATH and variables the image was built for. Its ENTRYPOINT and CMD are
 # not run: a sandbox's processes are the ones its user starts. Then:
 #
-#   hv2-sandboxd --template python=python.cpio.gz ...
+#   ih2-sandboxd --template python=python.cpio.gz ...
 #   Sandbox.create(template="python")
 #
 # Uses `docker` (or $DOCKER) to create and export the image; the image is
@@ -48,7 +48,7 @@ container=$("$docker" create --platform linux/amd64 "$image" /bin/true)
         key=${line%%=*}
         value=${line#*=}
         printf "export %s='%s'\n" "$key" "${value//\'/\'\\\'\'}"
-    done > "$rootfs/etc/hv2-env"
+    done > "$rootfs/etc/ih2-env"
 # Docker writes these into a container's /etc; in a sandbox they are the
 # gateway's and the kernel's to say.
 rm -f "$rootfs/etc/resolv.conf" "$rootfs/etc/hostname" "$rootfs/etc/hosts" "$rootfs/.dockerenv"

@@ -10,14 +10,14 @@ bin=$(realpath "$1")
 tests=$(realpath "$2")
 mirror=$(realpath "$3")
 shift 3
-agent=${HV2_GUEST_AGENTD:-}
+agent=${IH2_GUEST_AGENTD:-}
 if [[ -z $agent ]]; then
-    if [[ -x "$bin/../x86_64-unknown-linux-musl/release/hv2-guest-agentd" ]]; then
-        agent=$(realpath "$bin/../x86_64-unknown-linux-musl/release/hv2-guest-agentd")
-    elif [[ -x "$bin/../x86_64-unknown-linux-musl/debug/hv2-guest-agentd" ]]; then
-        agent=$(realpath "$bin/../x86_64-unknown-linux-musl/debug/hv2-guest-agentd")
+    if [[ -x "$bin/../x86_64-unknown-linux-musl/release/ih2-guest-agentd" ]]; then
+        agent=$(realpath "$bin/../x86_64-unknown-linux-musl/release/ih2-guest-agentd")
+    elif [[ -x "$bin/../x86_64-unknown-linux-musl/debug/ih2-guest-agentd" ]]; then
+        agent=$(realpath "$bin/../x86_64-unknown-linux-musl/debug/ih2-guest-agentd")
     else
-        agent="$bin/hv2-guest-agentd"
+        agent="$bin/ih2-guest-agentd"
     fi
 fi
 python -c 'from importlib.metadata import version; assert version("daytona") == "0.190.0"'
@@ -144,17 +144,17 @@ echo root:x:0: > image/etc/group
 # No network in runtime guests. Preserve the SDK's URL and use a read-only mirror.
 git config --file image/etc/gitconfig url.file:///srv/hello.git.insteadOf \
     https://github.com/octocat/Hello-World.git
-export HV2_PROCESS_BUILD_EGRESS=${HV2_PROCESS_BUILD_EGRESS:-deb.debian.org,security.debian.org,pypi.org,files.pythonhosted.org}
-"$bin/hv2-sandboxd" --backend process --rootfs "$work/image" \
+export IH2_PROCESS_BUILD_EGRESS=${IH2_PROCESS_BUILD_EGRESS:-deb.debian.org,security.debian.org,pypi.org,files.pythonhosted.org}
+"$bin/ih2-sandboxd" --backend process --rootfs "$work/image" \
     --guest-agent "$agent" --process-dir "$work/process" \
     --process-bind "$mirror:/srv/hello.git" \
     --process-disk-mb 1024 --port 3980 --proxy-port 3981 >node.log 2>&1 &
 node=$!
-export DAYTONA_API_URL=http://127.0.0.1:3980/api DAYTONA_API_KEY=hm-test DAYTONA_TARGET=us
+export DAYTONA_API_URL=http://127.0.0.1:3980/api DAYTONA_API_KEY=ih-test DAYTONA_TARGET=us
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 for _ in {1..40}; do
     if curl -fs "$DAYTONA_API_URL/sandbox" >/dev/null && kill -0 "$node"; then
-        test_file=${HV2_DAYTONA_TEST_FILE:-test_e2e.py}
+        test_file=${IH2_DAYTONA_TEST_FILE:-test_e2e.py}
         python -B -m pytest -p no:cacheprovider --timeout=360 -o addopts= "$tests/$test_file" "$@"
         exit 0
     fi

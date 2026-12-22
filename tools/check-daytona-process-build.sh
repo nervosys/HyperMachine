@@ -24,7 +24,7 @@ cp "$busybox" "$work/root/bin/busybox"
 # The test root must also support a dynamically linked guest agent.
 while IFS= read -r library; do
     cp -L --parents "$library" "$work/root/"
-done < <({ ldd "$bin/hv2-guest-agentd" 2>/dev/null || true; } |
+done < <({ ldd "$bin/ih2-guest-agentd" 2>/dev/null || true; } |
     awk '{ for (i=1; i<=NF; i++) if ($i ~ /^\//) print $i }')
 for name in sh cat rm; do ln -s busybox "$work/root/bin/$name"; done
 printf 'root:x:0:0:root:/root:/bin/sh\n' >"$work/root/etc/passwd"
@@ -32,16 +32,16 @@ printf 'root:x:0:\n' >"$work/root/etc/group"
 printf 'base file\n' >"$work/root/etc/old"
 mkdir "$work/bind"
 touch "$work/bind/sentinel"
-port=${HV2_BUILD_TEST_PORT:-3984}
-proxy=${HV2_BUILD_TEST_PROXY_PORT:-3985}
+port=${IH2_BUILD_TEST_PORT:-3984}
+proxy=${IH2_BUILD_TEST_PROXY_PORT:-3985}
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 if curl -s -o /dev/null "http://127.0.0.1:$port/"; then
     printf 'Port %s is in use\n' "$port" >&2
     exit 1
 fi
-HV2_NODE_CPU_BUDGET=1 "$bin/hv2-sandboxd" --backend process \
+IH2_NODE_CPU_BUDGET=1 "$bin/ih2-sandboxd" --backend process \
     --rootfs "$work/root" --process-dir "$work/process" --process-scope off \
-    --guest-agent "$bin/hv2-guest-agentd" --cpu-cores 1 --capacity 4 \
+    --guest-agent "$bin/ih2-guest-agentd" --cpu-cores 1 --capacity 4 \
     --process-bind "$work/bind:/private-fixture" \
     --port "$port" --proxy-port "$proxy" >"$work/node.log" 2>&1 &
 node=$!
@@ -70,12 +70,12 @@ def request(method, path, payload=None):
 recipe = {"buildInfo": {"dockerfileContent": (
     "FROM base\n"
     "RUN test ! -e /private-fixture/sentinel && rm /etc/old && printf built > /etc/built\n"
-    "ENV HM_BUILD_TEST=ready\n"
+    "ENV IH_BUILD_TEST=ready\n"
 )}}
 
 def verify(sandbox):
     result = request("POST", f"/toolbox/{sandbox['id']}/process/execute", {
-        "command": 'test ! -e /etc/old && printf "%s/" "$HM_BUILD_TEST" && cat /etc/built',
+        "command": 'test ! -e /etc/old && printf "%s/" "$IH_BUILD_TEST" && cat /etc/built',
     })
     assert result["exitCode"] == 0 and result["result"] == "ready/built", result
 

@@ -1,7 +1,7 @@
 /**
- * HyperMachine TypeScript SDK Example
+ * IronHypervisor TypeScript SDK Example
  *
- * This example demonstrates how to interact with the HyperMachine API
+ * This example demonstrates how to interact with the IronHypervisor API
  * using TypeScript with full type safety.
  *
  * Requirements:
@@ -55,10 +55,10 @@ interface ApiError {
 }
 
 // ============================================================================
-// HyperMachine Client
+// IronHypervisor Client
 // ============================================================================
 
-class HyperMachineClient {
+class IronHypervisorClient {
   private baseUrl: string;
 
   constructor(baseUrl: string = "http://localhost:8080") {
@@ -95,7 +95,7 @@ class HyperMachineClient {
           message: `HTTP ${response.status}: ${response.statusText}`,
         };
       }
-      throw new HyperMachineError(
+      throw new IronHypervisorError(
         errorData.message,
         response.status,
         errorData.code
@@ -165,13 +165,13 @@ class HyperMachineClient {
 // Custom Error Class
 // ============================================================================
 
-class HyperMachineError extends Error {
+class IronHypervisorError extends Error {
   public statusCode: number;
   public code?: string;
 
   constructor(message: string, statusCode: number, code?: string) {
     super(message);
-    this.name = "HyperMachineError";
+    this.name = "IronHypervisorError";
     this.statusCode = statusCode;
     this.code = code;
   }
@@ -214,10 +214,10 @@ function formatUptime(seconds: number): string {
 // ============================================================================
 
 async function main(): Promise<void> {
-  console.log("HyperMachine TypeScript SDK Example");
+  console.log("IronHypervisor TypeScript SDK Example");
   console.log("=".repeat(50));
 
-  const client = new HyperMachineClient();
+  const client = new IronHypervisorClient();
   let createdVmId: string | null = null;
 
   try {
@@ -286,13 +286,13 @@ async function main(): Promise<void> {
     console.log("\n" + "=".repeat(50));
     console.log("Example completed successfully!");
   } catch (error) {
-    if (error instanceof HyperMachineError) {
+    if (error instanceof IronHypervisorError) {
       console.error(`\nAPI Error (${error.statusCode}): ${error.message}`);
       if (error.code) {
         console.error(`Error code: ${error.code}`);
       }
     } else if (error instanceof TypeError && error.message.includes("fetch")) {
-      console.error("\nConnection Error: Could not connect to HyperMachine API");
+      console.error("\nConnection Error: Could not connect to IronHypervisor API");
       console.error("Make sure the server is running at http://localhost:8080");
     } else {
       throw error;

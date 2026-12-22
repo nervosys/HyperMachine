@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Template builds by steps (E2B's Template.build) on a guest with no shell, on real KVM.
 
-Runs an owned hv2-sandboxd (`--guest-kit` set to an empty directory: a build from an
+Runs an owned ih2-sandboxd (`--guest-kit` set to an empty directory: a build from an
 existing template pulls nothing) whose base template is the image under test, and
 drives the template-build API directly (POST /v3/templates, GET/PUT the COPY upload,
 POST /v2/templates/{id}/builds/{buildID}, GET .../status). Each build is
@@ -29,7 +29,7 @@ e. USER of a user the image lacks: with --shell no the build fails saying there 
    shell to create it; with --shell yes the script runs (the test busybox has no adduser
    applet, so it fails with exit 127, as it always did).
 
-The daemon runs with hv2_sandboxd::builds at debug, and the driver counts its lines
+The daemon runs with ih2_sandboxd::builds at debug, and the driver counts its lines
 `using agent op`, `falling back to shell`, and the base environment's source, requiring
 exactly the numbers each image should give. Writes report.json and the daemon's log
 into --output, with the number of `Kvm` and `Tcg` platform lines (Tcg must be 0).
@@ -86,7 +86,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-build-noshell-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-build-noshell-check-", dir="/var/tmp"))
     kit = work / "kit"
     kit.mkdir()
     api = port()
@@ -96,8 +96,8 @@ def main():
     daemon = subprocess.Popen(
         [str(args.daemon), "--port", str(api), "--proxy-port", str(port()), "--guest-kit", str(kit),
          "--memory-mb", "512", "--cpu-cores", "1", "--capacity", "6"],
-        env=dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd),
-                 RUST_LOG="info,hv2_sandboxd::builds=debug"),
+        env=dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd),
+                 RUST_LOG="info,ih2_sandboxd::builds=debug"),
         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def request(method, path, body=None, timeout=300, raw=False, url=None, data=None):
@@ -262,7 +262,7 @@ def main():
             # No archive was staged in the guest, or left in it.
             status, value = request("GET", f"/sandboxes/{sandbox}/checkpoints/one/files?"
                                     + urllib.parse.urlencode({"path": "/tmp"}))
-            tmp = [e["name"] for e in value["entries"] if "hv2-copy" in e["name"]] if status == 200 else []
+            tmp = [e["name"] for e in value["entries"] if "ih2-copy" in e["name"]] if status == 200 else []
             assert status in (200, 404) and not tmp, (status, tmp)
             # The process environment and working directory a command in the template has.
             env = dict(item.split("=", 1) for item in argv(sandbox, *tool("cat"), "/proc/self/environ").split("\0")

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Build a minimal ext4 root-disk image for linux_whpx_boot.rs's
-# root_from_pci_disk test (HV2_TEST_DISK), run in WSL (needs root, losetup,
+# root_from_pci_disk test (IH2_TEST_DISK), run in WSL (needs root, losetup,
 # mkfs.ext4, sfdisk). NOT part of the normal guest-image build; this is a
 # one-off local test fixture, not something CI builds.
 #
 #   sudo tools/guest-image/build-root-disk-fixture.sh -o disk.img [--busybox /usr/bin/busybox]
 #
-# The test's own comment says to run it with HV2_TEST_INITRD unset: the
+# The test's own comment says to run it with IH2_TEST_INITRD unset: the
 # kernel mounts /dev/vda1 itself and runs init=/bin/sh from it, so this disk
 # needs a real /bin/sh (and /bin/mount, /bin/grep, /bin/sleep) on an ext4
 # partition recognized as vda1 by the kernel's partition scan.

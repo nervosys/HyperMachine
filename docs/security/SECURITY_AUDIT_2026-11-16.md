@@ -1,14 +1,14 @@
-# HyperMachine Security Audit, 2026-11-16
+# IronHypervisor Security Audit, 2026-11-16
 
 **Scope.** This audit covers code, not only dependencies. The previous audit,
 [SECURITY_AUDIT_2026-09-16.md](SECURITY_AUDIT_2026-09-16.md), covered only dependencies. Since then
 about 200,000 lines have been added. This audit covers the three surfaces an attacker can reach:
 
-- **The control plane** (`crates/hv2-cluster`). Attackers here are API clients, browsers using SSO, and
+- **The control plane** (`crates/ih2-cluster`). Attackers here are API clients, browsers using SSO, and
   compromised nodes.
-- **The sandbox node** (`crates/hv2-sandboxd`, `crates/hv2-net`). Attackers here are API clients,
+- **The sandbox node** (`crates/ih2-sandboxd`, `crates/ih2-net`). Attackers here are API clients,
   compromised guests, and hostile images, archives and repositories.
-- **The guest-to-host device boundary** (`crates/hv2-core` devices and VM exits, and the 9P server). The
+- **The guest-to-host device boundary** (`crates/ih2-core` devices and VM exits, and the 9P server). The
   attacker here is a guest kernel that is root in its VM.
 
 **Method.**
@@ -23,7 +23,7 @@ about 200,000 lines have been added. This audit covers the three surfaces an att
   the full history.
 
 **Severity.** The release profile sets `overflow-checks = true` and `panic = "abort"`, and one
-`hv2-sandboxd` process hosts every VM on a node. Any arithmetic overflow, out-of-bounds index or
+`ih2-sandboxd` process hosts every VM on a node. Any arithmetic overflow, out-of-bounds index or
 `unwrap` that a guest can reach is therefore a node-wide outage, not a single-VM crash. Findings are
 rated with that in mind.
 
@@ -41,7 +41,7 @@ rated with that in mind.
 ### Critical
 
 **N1. A template image could write any file on the host.**
-- Where: `hv2-sandboxd/src/machines.rs` `build_root`.
+- Where: `ih2-sandboxd/src/machines.rs` `build_root`.
 - The node writes a template's file tree onto the host before `mkfs.ext4 -d` packs it. It used
   path-based calls (`create_dir_all`, `fs::write`, `set_permissions`), and those follow symlinks that
   earlier entries in the same image had made.
@@ -164,7 +164,7 @@ token attached.**
   16.
 - **M1.** Guest-triggered warn logs (unmapped MMIO, unknown exits, bad queue kicks) had no rate limit. The
   first 8 per process are warnings; the rest are logged at debug.
-- **N6.** `etc/hv2-env` keys were written unescaped. Invalid names are now dropped.
+- **N6.** `etc/ih2-env` keys were written unescaped. Invalid names are now dropped.
 
 ## Fixed in a follow-up the same day
 
@@ -184,7 +184,7 @@ Six of the open findings were fixed after the first commit. Each has a test that
   - The namespace is still node-wide; per-team scoping remains a design decision.
 - **O9 (Low):** errors from the store and from nodes are logged on the control plane and clients get
   a generic message.
-- **O10 (Low):** `hm sandbox vm login` sends a random `cliState`, the control plane seals it in the
+- **O10 (Low):** `ih sandbox vm login` sends a random `cliState`, the control plane seals it in the
   login cookie and echoes it, and the CLI's listener refuses a callback without it. A new CLI cannot
   sign in through an older control plane.
 - **O11 (Low):** the webhook filter refuses `198.18.0.0/15`, 6to4, Teredo and NAT64 prefixes other
@@ -192,7 +192,7 @@ Six of the open findings were fixed after the first commit. Each has a test that
 - **O13 (Low):** `docs/SANDBOXES.md` explains that `allowOut` alone does not restrict egress when the
   policy default is allow.
 
-Verified with unit tests only (hv2-cluster, hm-cli, hv2-net and hv2-sandboxd, on Windows and Linux),
+Verified with unit tests only (ih2-cluster, ih-cli, ih2-net and ih2-sandboxd, on Windows and Linux),
 not on KVM.
 
 ## Fixed in a second follow-up
@@ -240,7 +240,7 @@ not on KVM.
 
 - **O3 (Medium): the node's sandbox proxy had no authentication.**
   - **What the node requires:** a node with a cluster token accepts a proxy connection only if it
-    begins with `HV2-PROXY <hmac> <nonce> <unix-time>`. The HMAC is HMAC-SHA256 under the cluster
+    begins with `IH2-PROXY <hmac> <nonce> <unix-time>`. The HMAC is HMAC-SHA256 under the cluster
     token.
   - **Checks on the line:** it is compared in constant time, must be within 60 s of the node's
     clock, and is refused if its nonce has been seen before.
@@ -271,8 +271,8 @@ not on KVM.
 The owner chose how to resolve O4 and O5.
 
 - **O4 (Medium): the control plane ran open with no key source.**
-  - **No key source:** `hv2-control-plane` now refuses to start, with an error naming
-    `--allow-unauthenticated`. Key sources are `--api-key`/`HV2_API_KEY`, `--api-keys-file` and
+  - **No key source:** `ih2-control-plane` now refuses to start, with an error naming
+    `--allow-unauthenticated`. Key sources are `--api-key`/`IH2_API_KEY`, `--api-keys-file` and
     `--sso-issuer`.
   - **Opt-in:** with `--allow-unauthenticated` it runs open as before and logs a warning at each
     start.
@@ -370,7 +370,7 @@ Each reviewer listed what it checked and found correct. The main items:
   nested KVM:
   - networked pause and standby under traffic (virtio-net and vsock);
   - disk pause (virtio-blk);
-  - the `hm sandbox vm` command line;
+  - the `ih sandbox vm` command line;
   - the managed key API, with the new secret, across two control planes and one Redis;
   - a firmware-booted Ubuntu machine (virtio-pci).
 
@@ -380,7 +380,7 @@ Each reviewer listed what it checked and found correct. The main items:
 
 ## Not covered
 
-- `hv2-net` modules not read: `sniff`, `dns`, `socks`, `mitm`, `private_udp`, `nat`, `vswitch`.
+- `ih2-net` modules not read: `sniff`, `dns`, `socks`, `mitm`, `private_udp`, `nat`, `vswitch`.
 - Other sandboxd modules not read: `disks`, `seed`, `env_vars`.
 - Exit decoding for WHPX and HVF beyond MMIO and PIO.
 - The userspace IOAPIC.
@@ -390,14 +390,14 @@ Each reviewer listed what it checked and found correct. The main items:
 ## Addendum 2026-11-21: the areas above
 
 A second pass read the areas listed under "Not covered", except fuzzing. Release builds abort on
-overflow and panic, and one `hv2-sandboxd` hosts every VM, so any guest-reachable panic is
+overflow and panic, and one `ih2-sandboxd` hosts every VM, so any guest-reachable panic is
 node-wide.
 
 **Fixed (916cabf2), each a guest-reachable abort of the node:**
 
 - **A1. WHPX RIP step.** `Rip + instruction length` at three exit sites overflowed for an instruction
   ending at the top of the address space. It now wraps, as the processor does.
-- **A2. `image.json`.** A build's `RUN` step could write a non-object to `/etc/hv2/image.json`, and
+- **A2. `image.json`.** A build's `RUN` step could write a non-object to `/etc/ih2/image.json`, and
   indexing it panicked. Anything but an object now counts as absent.
 - **A3. `/proc/<pid>/stat`.** Tick and RSS arithmetic on guest numbers is checked; overflow skips
   the process.
@@ -491,8 +491,8 @@ Each of these aborted the node or let one caller exhaust it:
 - **P11.** A guest's TCP SYN was read from a later IPv4 fragment, whose bytes are data, and started
   a dial the stack never completed (bounded, no policy bypass).
 - **P12. VM memory.** `POST /api/v1/vms` (the ontology's `create_vm`) multiplied a caller's
-  `memory_gb` into bytes unchecked, as did `hv2-agent`'s MCP `vm.create`, `vm.resize` and
-  `vm.metrics` (a library: no server here serves its `call_tool`; `hm`'s `/mcp/call` is its own).
+  `memory_gb` into bytes unchecked, as did `ih2-agent`'s MCP `vm.create`, `vm.resize` and
+  `vm.metrics` (a library: no server here serves its `call_tool`; `ih`'s `/mcp/call` is its own).
   The schemas said 4096 at most, but nothing enforces a schema: `call_tool` does not validate
   parameters, and the API's schema validation is off by default. It is refused outside 1 to 4096
   now, and MCP `vm.create`'s `cpu_cores`, cast to `u32` so that a large one wrapped to a small one,
@@ -527,7 +527,7 @@ Each of these aborted the node or let one caller exhaust it:
 - A conversation that has been sent 2 MiB refuses more for good; another must be started `from` it.
 - The 9P disk check counts a file as having holes when it has fewer blocks than bytes, which is
   also true of inline and compressed files: a write to one is held to the reserve as if it grew.
-- In `hv2-agent` as a library, unreachable from the servers here: MCP `guest.*` requests are kept in
+- In `ih2-agent` as a library, unreachable from the servers here: MCP `guest.*` requests are kept in
   session state and never removed; `gpu.register` adds devices without limit to a host every
   session shares; a policy on `gpu.attach`/`gpu.detach` matches the VM and never the device;
   `sandbox.run` holds a blocking thread up to 600 s a call; `RetryPolicy`, `ExperienceBuffer` and
@@ -541,11 +541,11 @@ Each of these aborted the node or let one caller exhaust it:
 - A GPU reservation is a record with no limit on how many one tenant makes.
 - The TLS interception makes a certificate for each server name a guest asks for, up to 1,024 kept:
   a guest can make it sign without end, held only by the gateway's connection limits.
-- `hv2_net::virtio` (no caller today) sizes its transmit buffers by guest descriptor lengths; it
+- `ih2_net::virtio` (no caller today) sizes its transmit buffers by guest descriptor lengths; it
   must bound them before anything uses it.
 
 **Still not covered:** a fuzzing campaign; IPv6 in the gateway (the stack is built IPv4-only, and IPv6
-frames are dropped). The panic sweep read `hv2-net`, `hv2-api`'s tunnels, middleware and route
-modules, `hv2-cluster`'s `control.rs` and Redis parsing, and `hv2-agent`'s `mcp.rs`; the rest of
-`hv2-agent` was searched for the patterns that panic, not read whole.
+frames are dropped). The panic sweep read `ih2-net`, `ih2-api`'s tunnels, middleware and route
+modules, `ih2-cluster`'s `control.rs` and Redis parsing, and `ih2-agent`'s `mcp.rs`; the rest of
+`ih2-agent` was searched for the patterns that panic, not read whole.
 

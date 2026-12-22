@@ -9,7 +9,7 @@ if [[ $# -lt 2 || $# -gt 3 || $EUID == 0 ]]; then
 fi
 bin=$(realpath "$1")
 busybox=$(realpath "$2")
-agent=${3:-$bin/hv2-guest-agentd}
+agent=${3:-$bin/ih2-guest-agentd}
 agent=$(realpath "$agent")
 work=$(mktemp -d)
 pids=()
@@ -52,26 +52,26 @@ done
 printf 'root:x:0:0:root:/root:/bin/sh\n' >"$work/root/etc/passwd"
 printf 'root:x:0:\n' >"$work/root/etc/group"
 
-node_port=${HV2_CTX_NODE_PORT:-4810}
-node_proxy=${HV2_CTX_NODE_PROXY_PORT:-4811}
-cp_node_port=${HV2_CTX_CP_NODE_PORT:-4812}
-cp_node_proxy=${HV2_CTX_CP_NODE_PROXY_PORT:-4813}
-cp_port=${HV2_CTX_CP_PORT:-4814}
-cp_proxy=${HV2_CTX_CP_PROXY_PORT:-4815}
-redis_port=${HV2_CTX_REDIS_PORT:-4816}
+node_port=${IH2_CTX_NODE_PORT:-4810}
+node_proxy=${IH2_CTX_NODE_PROXY_PORT:-4811}
+cp_node_port=${IH2_CTX_CP_NODE_PORT:-4812}
+cp_node_proxy=${IH2_CTX_CP_NODE_PROXY_PORT:-4813}
+cp_port=${IH2_CTX_CP_PORT:-4814}
+cp_proxy=${IH2_CTX_CP_PROXY_PORT:-4815}
+redis_port=${IH2_CTX_REDIS_PORT:-4816}
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 
 # 1. Start standalone rootless process node.
-"$bin/hv2-sandboxd" --backend process \
+"$bin/ih2-sandboxd" --backend process \
     --rootfs "$work/root" --process-dir "$work/node-proc" --process-scope off \
     --guest-agent "$agent" --cpu-cores 1 --capacity 8 \
     --port "$node_port" --proxy-port "$node_proxy" \
     >"$work/standalone.log" 2>&1 &
 pids+=("$!")
 
-# 2. Connect to Redis (HV2_TEST_REDIS or spawn private redis-server if installed).
-if [[ -n ${HV2_TEST_REDIS:-} ]]; then
-    redis_url=$HV2_TEST_REDIS
+# 2. Connect to Redis (IH2_TEST_REDIS or spawn private redis-server if installed).
+if [[ -n ${IH2_TEST_REDIS:-} ]]; then
+    redis_url=$IH2_TEST_REDIS
 elif command -v redis-server >/dev/null 2>&1; then
     redis-server --save "" --appendonly no --bind 127.0.0.1 --port "$redis_port" \
         --dir "$work" >"$work/redis.log" 2>&1 &
@@ -115,7 +115,7 @@ with open(out, "w") as f:
     json.dump(policies, f)
 PY
 
-"$bin/hv2-sandboxd" --backend process \
+"$bin/ih2-sandboxd" --backend process \
     --rootfs "$work/root" --process-dir "$work/cp-node-proc" --process-scope off \
     --guest-agent "$agent" --cpu-cores 1 --capacity 8 \
     --port "$cp_node_port" --proxy-port "$cp_node_proxy" \
@@ -127,7 +127,7 @@ PY
     >"$work/cp-node.log" 2>&1 &
 pids+=("$!")
 
-"$bin/hv2-control-plane" \
+"$bin/ih2-control-plane" \
     --store "$redis_url" --namespace "$ns" \
     --port "$cp_port" --proxy-port "$cp_proxy" \
     --cluster-token "$cluster_token" \

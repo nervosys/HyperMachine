@@ -1,0 +1,40 @@
+[package]
+name = "ih2-replay"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Record, replay without a model, and compare IronHypervisor sandbox episodes at scale"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = "0.22"
+chrono = { workspace = true }
+clap = { workspace = true }
+form_urlencoded = "1"
+parking_lot = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+ih2-tls = { path = "../ih2-tls", version = "1.2.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "ih2-replay"
+path = "src/main.rs"
+
+[lints]
+workspace = true

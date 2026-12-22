@@ -1,14 +1,14 @@
-# HyperMachine
+# IronHypervisor
 
 <div class="hero">
 <h2>Agentic Hypervisors for Autonomous AI Systems</h2>
 </div>
 
-[![CI](https://github.com/nervosys/HyperMachine/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/HyperMachine/actions)
-[![License](https://img.shields.io/badge/license-AGPL--3.0--only%20OR%20Commercial-blue.svg)](https://github.com/nervosys/HyperMachine/blob/master/LICENSE)
+[![CI](https://github.com/nervosys/IronHypervisor/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/IronHypervisor/actions)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only%20OR%20Commercial-blue.svg)](https://github.com/nervosys/IronHypervisor/blob/master/LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org)
 
-**HyperMachine** is a high-performance hypervisor framework written in Rust with first-class AI agent support. It provides both Type-1 (bare-metal) and Type-2 (hosted) virtualization modes.
+**IronHypervisor** is a high-performance hypervisor framework written in Rust with first-class AI agent support. It provides both Type-1 (bare-metal) and Type-2 (hosted) virtualization modes.
 
 ## Key Features
 
@@ -21,11 +21,11 @@
 | **GUI**         | Desktop app, AI-driven automation, semantic control API                      |
 | **Security**    | FIPS-approved algorithms (TLS validated in the `fips` build), seccomp filtering, capability-based access, audit logging |
 
-## Why HyperMachine?
+## Why IronHypervisor?
 
 ### Built for AI Agents
 
-HyperMachine is designed from the ground up for AI agent orchestration:
+IronHypervisor is designed from the ground up for AI agent orchestration:
 
 - **Model Context Protocol (MCP)** server exposes all VM operations as tools
 - **Native LLM tool formats** for OpenAI, Anthropic Claude, and Google Gemini
@@ -50,27 +50,27 @@ HyperMachine is designed from the ground up for AI agent orchestration:
 
 ```bash
 # Create and run a VM
-hm t2 create --name ai-sandbox --cpu 4 --memory 8G --gpu
-hm t2 start ai-sandbox
+ih t2 create --name ai-sandbox --cpu 4 --memory 8G --gpu
+ih t2 start ai-sandbox
 
 # Start MCP server for AI agents
-hm mcp serve --api-key "your-key"
+ih mcp serve --api-key "your-key"
 ```
 
 ```python
-from hypermachine import HyperMachine
+from ironhypervisor import IronHypervisor
 
-hm = HyperMachine("http://localhost:8080", api_key="your-key")
-vm = hm.create_vm("sandbox", cpu=4, memory="8G", gpu=True)
+ih = IronHypervisor("http://localhost:8080", api_key="your-key")
+vm = ih.create_vm("sandbox", cpu=4, memory="8G", gpu=True)
 vm.start()
 vm.exec("echo 'Hello from AI agent'")
 ```
 
 ## Get Started
 
-- **[Installation](./getting-started/installation.md)** - Install HyperMachine on your system
+- **[Installation](./getting-started/installation.md)** - Install IronHypervisor on your system
 - **[Quick Start](./getting-started/quick-start.md)** - Create your first VM in minutes
-- **[AI Integration](./ai/overview.md)** - Connect AI agents to HyperMachine
+- **[AI Integration](./ai/overview.md)** - Connect AI agents to IronHypervisor
 
 ## Architecture
 
@@ -85,12 +85,12 @@ vm.exec("echo 'Hello from AI agent'")
 |     CPU     |     GPU     |   Network   |     Memory     |
 |  Emulation  |   Vulkan    |   TAP/TUN   |   Management   |
 +-------------+-------------+-------------+----------------+
-|                     HyperMachine Core                    |
-|         HV2 (KVM/WHPX/HVF) - HV1 (VMX/SVM bare-metal)  |
+|                     IronHypervisor Core                    |
+|         IH2 (KVM/WHPX/HVF) - IH1 (VMX/SVM bare-metal)  |
 +---------------------------------------------------------+
 ```
 
 ## License
 
-HyperMachine is dual-licensed under the GNU Affero General Public License v3 (AGPL-3.0) or a
+IronHypervisor is dual-licensed under the GNU Affero General Public License v3 (AGPL-3.0) or a
 commercial license (proprietary use). See [LICENSE](LICENSE) and [LICENSE-COMMERCIAL](LICENSE-COMMERCIAL).

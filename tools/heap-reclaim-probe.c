@@ -46,7 +46,7 @@ done:
 }
 
 __attribute__((constructor)) static void initialize(void) {
-    const char *value = getenv("HM_MEMORY_PROBE_FD");
+    const char *value = getenv("IH_MEMORY_PROBE_FD");
     if (!value) return;
     char *end = NULL;
     errno = 0;

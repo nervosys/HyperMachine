@@ -3,7 +3,7 @@
 # with git, Python 3, Node.js, npm, gcc, make, curl, jq, less, ps and ssh.
 #
 #   sudo tools/guest-image/build-tools-image.sh -o tools.cpio.gz \
-#       --busybox /path/to/static/busybox --agent /path/to/static/hv2-guest-agentd \
+#       --busybox /path/to/static/busybox --agent /path/to/static/ih2-guest-agentd \
 #       [--work DIR] [--packages "pkg pkg ..."] [--systemd]
 #
 # --systemd adds systemd and makes it the guest's first process (init-systemd):
@@ -14,7 +14,7 @@
 # build-kernel.sh --docker: see docs/TOOLS_IMAGE.md#docker.
 # --compose BIN (the docker-compose-linux-x86_64 release binary) adds `docker compose`.
 #
-# Then run a node with `--template base=tools.cpio.gz` (or HV2_INITRD) and give
+# Then run a node with `--template base=tools.cpio.gz` (or IH2_INITRD) and give
 # it at least 1536 MiB per sandbox: see docs/TOOLS_IMAGE.md for why.
 #
 # It does not use Docker or any container runtime. debootstrap makes the root
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-out="" busybox="" agent="" work=/var/tmp/hm-tools-image init="" systemd="" docker="" compose=""
+out="" busybox="" agent="" work=/var/tmp/ih-tools-image init="" systemd="" docker="" compose=""
 packages="ca-certificates curl git python3 nodejs npm make gcc libc6-dev jq less procps openssh-client"
 while [ $# -gt 0 ]; do
     case "$1" in

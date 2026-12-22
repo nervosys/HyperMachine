@@ -1,6 +1,6 @@
-# HyperMachine Deployment Guide
+# IronHypervisor Deployment Guide
 
-Production deployment guide for HyperMachine Type-2 Hypervisor.
+Production deployment guide for IronHypervisor Type-2 Hypervisor.
 
 ## Table of Contents
 
@@ -54,27 +54,27 @@ Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform
 
 ```powershell
 # Download latest release
-Invoke-WebRequest -Uri "https://github.com/nervosys/HyperMachine/releases/latest/download/hypermachine-windows-x64.zip" -OutFile hypermachine.zip
+Invoke-WebRequest -Uri "https://github.com/nervosys/IronHypervisor/releases/latest/download/ironhypervisor-windows-x64.zip" -OutFile ironhypervisor.zip
 
 # Extract
-Expand-Archive hypermachine.zip -DestinationPath C:\HyperMachine
+Expand-Archive ironhypervisor.zip -DestinationPath C:\IronHypervisor
 
 # Install as service
-C:\HyperMachine\hypermachine.exe install --service
+C:\IronHypervisor\ironhypervisor.exe install --service
 ```
 
 ### From Source
 
 ```powershell
 # Clone repository
-git clone https://github.com/nervosys/HyperMachine.git
-cd HyperMachine
+git clone https://github.com/nervosys/IronHypervisor.git
+cd IronHypervisor
 
 # Build release
-cargo build --release -p hv2-core -p hv2-api
+cargo build --release -p ih2-core -p ih2-api
 
 # Copy binaries
-Copy-Item target\release\*.exe C:\HyperMachine\
+Copy-Item target\release\*.exe C:\IronHypervisor\
 ```
 
 ---
@@ -83,7 +83,7 @@ Copy-Item target\release\*.exe C:\HyperMachine\
 
 ### Configuration File
 
-Create `/etc/hypermachine/config.toml` (Linux) or `C:\HyperMachine\config.toml` (Windows):
+Create `/etc/ironhypervisor/config.toml` (Linux) or `C:\IronHypervisor\config.toml` (Windows):
 
 ```toml
 [server]
@@ -97,8 +97,8 @@ shutdown_timeout_secs = 30
 
 # TLS is on when both of these are set, and off when either is missing.
 # There is no `tls_enabled` switch.
-tls_cert_path = "/etc/hypermachine/cert.pem"
-tls_key_path = "/etc/hypermachine/key.pem"
+tls_cert_path = "/etc/ironhypervisor/cert.pem"
+tls_key_path = "/etc/ironhypervisor/key.pem"
 
 [runtime.pool]
 min_warm = 2
@@ -116,7 +116,7 @@ enable_security_headers = true
 keys = ["GENERATE_WITH_openssl_rand_base64_32"]
 ```
 
-`hv2 config init` writes a complete file with every supported key at its
+`ih2 config init` writes a complete file with every supported key at its
 default, which is the authoritative list — the excerpt above is a useful
 subset, not the whole schema.
 
@@ -131,7 +131,7 @@ That is worth knowing because earlier revisions of this guide documented
 settings that do not exist. Run:
 
 ```bash
-hv2 config check /etc/hypermachine/config.toml
+ih2 config check /etc/ironhypervisor/config.toml
 ```
 
 It lists every key the build will not read before it reports the file valid.
@@ -156,17 +156,17 @@ configuration file support for JWT authentication, `[storage]` backends
 bridge and DHCP settings, `[telemetry]` metrics ports, or the `[security]`
 secure-boot, vTPM and memory-encryption switches. The remaining TOML on this
 page describes intent rather than behaviour; treat it as a roadmap and check
-anything you rely on with `hv2 config check`.
+anything you rely on with `ih2 config check`.
 
 ### Environment Variables
 
 ```bash
 # Override any config via environment
-export HM_SERVER_HTTP_PORT=8080
-export HM_AUTH_ENABLED=true
-export HM_AUTH_API_KEY="your-api-key"
-export HM_VM_STORAGE_PATH="/data/vms"
-export HM_LOG_LEVEL="debug"
+export IH_SERVER_HTTP_PORT=8080
+export IH_AUTH_ENABLED=true
+export IH_AUTH_API_KEY="your-api-key"
+export IH_VM_STORAGE_PATH="/data/vms"
+export IH_LOG_LEVEL="debug"
 ```
 
 ---
@@ -191,18 +191,18 @@ an unscoped administrator. A `scoped_keys` entry carries a role (`viewer`,
 
 The server listens on `127.0.0.1` unless `server.host` says otherwise, and with
 no API key it **refuses to start** on any other address unless
-`server.allow_unauthenticated = true` (`hv2 serve --allow-unauthenticated`).
+`server.allow_unauthenticated = true` (`ih2 serve --allow-unauthenticated`).
 
 ```toml
 [middleware]
 enable_api_key_auth = true
 
 [middleware.api_key]
-keys = ["hm_prod_xxx", "hm_ro_xxx"]
+keys = ["ih_prod_xxx", "ih_ro_xxx"]
 excluded_paths = ["/health", "/agentic"]
 ```
 
-`HV2_API_KEYS` sets the same list from the environment, comma-separated, and
+`IH2_API_KEYS` sets the same list from the environment, comma-separated, and
 turns authentication on when it is non-empty.
 
 JWT and mTLS are **not implemented**. No issuer, audience, secret file, client
@@ -212,9 +212,9 @@ CA or `require_client_cert` setting is read from anywhere.
 
 ```powershell
 # Windows Firewall
-New-NetFirewallRule -DisplayName "HyperMachine API" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
-New-NetFirewallRule -DisplayName "HyperMachine gRPC" -Direction Inbound -Protocol TCP -LocalPort 50051 -Action Allow
-New-NetFirewallRule -DisplayName "HyperMachine Metrics" -Direction Inbound -Protocol TCP -LocalPort 9090 -Action Allow -RemoteAddress "10.0.0.0/8"
+New-NetFirewallRule -DisplayName "IronHypervisor API" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+New-NetFirewallRule -DisplayName "IronHypervisor gRPC" -Direction Inbound -Protocol TCP -LocalPort 50051 -Action Allow
+New-NetFirewallRule -DisplayName "IronHypervisor Metrics" -Direction Inbound -Protocol TCP -LocalPort 9090 -Action Allow -RemoteAddress "10.0.0.0/8"
 ```
 
 ### Security Checklist
@@ -237,11 +237,11 @@ New-NetFirewallRule -DisplayName "HyperMachine Metrics" -Direction Inbound -Prot
 
 ```yaml
 # HAProxy configuration
-frontend hypermachine
-    bind *:8080 ssl crt /etc/ssl/hypermachine.pem
-    default_backend hm_servers
+frontend ironhypervisor
+    bind *:8080 ssl crt /etc/ssl/ironhypervisor.pem
+    default_backend ih_servers
 
-backend hm_servers
+backend ih_servers
     option httpchk GET /health
     server hm1 10.0.1.10:8080 check
     server hm2 10.0.1.11:8080 check backup
@@ -265,26 +265,26 @@ consensus implementation. Each server is independent.
 
 ### Prometheus Metrics
 
-**For a sandbox node (`hv2-sandboxd`)** the metrics it really serves at
+**For a sandbox node (`ih2-sandboxd`)** the metrics it really serves at
 `/metrics`, and how to push them to an OpenTelemetry collector, are in
-[TELEMETRY.md](TELEMETRY.md). What follows describes the `hv2` server, and
+[TELEMETRY.md](TELEMETRY.md). What follows describes the `ih2` server, and
 like the rest of this page should be checked against the build.
 
 Metrics available at `http://localhost:9090/metrics`:
 
 ```
 # VM metrics
-hypermachine_vm_count{state="running"} 10
-hypermachine_vm_cpu_usage_percent{vm_id="vm-123"} 45.2
-hypermachine_vm_memory_used_bytes{vm_id="vm-123"} 2147483648
+ironhypervisor_vm_count{state="running"} 10
+ironhypervisor_vm_cpu_usage_percent{vm_id="vm-123"} 45.2
+ironhypervisor_vm_memory_used_bytes{vm_id="vm-123"} 2147483648
 
 # API metrics
-hypermachine_api_requests_total{method="POST",path="/api/v1/vms"} 1234
-hypermachine_api_latency_seconds{quantile="0.99"} 0.150
+ironhypervisor_api_requests_total{method="POST",path="/api/v1/vms"} 1234
+ironhypervisor_api_latency_seconds{quantile="0.99"} 0.150
 
 # System metrics
-hypermachine_host_cpu_usage_percent 32.5
-hypermachine_host_memory_available_bytes 34359738368
+ironhypervisor_host_cpu_usage_percent 32.5
+ironhypervisor_host_memory_available_bytes 34359738368
 ```
 
 ### Grafana Dashboard
@@ -296,10 +296,10 @@ Import dashboard ID: `12345` from Grafana.com or use [grafana-dashboard.json](./
 ```yaml
 # prometheus-alerts.yml
 groups:
-  - name: hypermachine
+  - name: ironhypervisor
     rules:
       - alert: HighVMCount
-        expr: hypermachine_vm_count > 90
+        expr: ironhypervisor_vm_count > 90
         for: 5m
         labels:
           severity: warning
@@ -307,13 +307,13 @@ groups:
           summary: "Approaching VM limit"
 
       - alert: APILatencyHigh
-        expr: hypermachine_api_latency_seconds{quantile="0.99"} > 1
+        expr: ironhypervisor_api_latency_seconds{quantile="0.99"} > 1
         for: 5m
         labels:
           severity: warning
 
       - alert: VMUnhealthy
-        expr: hypermachine_vm_health{state="unhealthy"} > 0
+        expr: ironhypervisor_vm_health{state="unhealthy"} > 0
         for: 1m
         labels:
           severity: critical
@@ -327,7 +327,7 @@ to fluentd, Loki or Elasticsearch. Logging is `tracing` to stderr, and its
 verbosity comes from `RUST_LOG`.
 
 ```bash
-RUST_LOG=info hv2 serve
+RUST_LOG=info ih2 serve
 ```
 
 ---
@@ -360,22 +360,22 @@ Get-WmiObject Win32_LogicalDisk | Select-Object DeviceID, FreeSpace, Size
 
 ```powershell
 # Check service status
-Get-Service HyperMachine
+Get-Service IronHypervisor
 
 # Check port binding
 netstat -an | findstr 8080
 
 # Check logs
-Get-Content C:\HyperMachine\logs\hypermachine.log -Tail 100
+Get-Content C:\IronHypervisor\logs\ironhypervisor.log -Tail 100
 ```
 
 ### Debug Mode
 
 ```powershell
 # Run in debug mode
-$env:HM_LOG_LEVEL = "debug"
+$env:IH_LOG_LEVEL = "debug"
 $env:RUST_BACKTRACE = "1"
-C:\HyperMachine\hypermachine.exe serve
+C:\IronHypervisor\ironhypervisor.exe serve
 ```
 
 ### Health Check Endpoints
@@ -398,7 +398,7 @@ curl http://localhost:8080/health/live
 
 ## Support
 
-- **Documentation**: https://hypermachine.dev/docs
-- **GitHub Issues**: https://github.com/nervosys/HyperMachine/issues
+- **Documentation**: https://ironhypervisor.dev/docs
+- **GitHub Issues**: https://github.com/nervosys/IronHypervisor/issues
 - **Enterprise Support**: support@nervosys.ai
 - **Security Issues**: security@nervosys.ai

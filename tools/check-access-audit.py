@@ -40,8 +40,8 @@ def main():
     policies = args.output / "policies.json"
     policies.write_text(json.dumps([{"sha256": hashlib.sha256(inventory.encode()).hexdigest(),
         "expires_at": int(time.time()) + 600, "scopes": ["inventory"]}]))
-    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "HV2_API_KEY": credential,
-        "HV2_ACCESS_AUDIT": str(audit_path), "HV2_ACCESS_AUDIT_KEY_FILE": str(key_file)}
+    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "RUST_LOG": "warn", "IH2_API_KEY": credential,
+        "IH2_ACCESS_AUDIT": str(audit_path), "IH2_ACCESS_AUDIT_KEY_FILE": str(key_file)}
     processes = []
     report = {"success": False, "checks": [], "cleanup_errors": [], "control_plane_sha256": identity,
         "fixture_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -92,11 +92,11 @@ def main():
         with response: return response.status, response.read()
 
     try:
-        for missing in ["HV2_ACCESS_AUDIT", "HV2_ACCESS_AUDIT_KEY_FILE"]:
+        for missing in ["IH2_ACCESS_AUDIT", "IH2_ACCESS_AUDIT_KEY_FILE"]:
             env = dict(environment); env.pop(missing)
             rejected("partial-" + missing.lower(), env)
         bad = args.output / "bad.key"; bad.write_text("z" * 129)
-        rejected("invalid-key", dict(environment, HV2_ACCESS_AUDIT_KEY_FILE=str(bad)))
+        rejected("invalid-key", dict(environment, IH2_ACCESS_AUDIT_KEY_FILE=str(bad)))
         for index in range(2):
             process, base = start("restart-" + str(index))
             if index == 0: rejected("second-writer", environment)
@@ -115,7 +115,7 @@ def main():
         report["audit"] = result
         report["checks"].append("independent-mac-verification-and-private-values-absent")
         wrong_key = args.output / "wrong.key"; wrong_key.write_text("43" * 32)
-        rejected("wrong-key-restart", dict(environment, HV2_ACCESS_AUDIT_KEY_FILE=str(wrong_key)))
+        rejected("wrong-key-restart", dict(environment, IH2_ACCESS_AUDIT_KEY_FILE=str(wrong_key)))
         audit_path.write_bytes(raw[:-1])
         rejected("partial-tail-restart", environment)
         assert audit_path.read_bytes() == raw[:-1]

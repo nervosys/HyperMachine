@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A directory of a machine's disk snapshot, downloaded as a gzipped tar.
 
-Runs an owned hv2-sandboxd on real KVM and checks, through its API:
+Runs an owned ih2-sandboxd on real KVM and checks, through its API:
 
 1. A template machine whose guest wrote a tree (a file with an odd name,
    a file with an owner of its own, a subdirectory, a symbolic link) and was
@@ -43,10 +43,10 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "running_as_root": os.geteuid() == 0, "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-machine-archive-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-machine-archive-check-", dir="/var/tmp"))
     scratch_tmp = work / "tmp"
     scratch_tmp.mkdir()
-    env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info",
+    env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info",
                TMPDIR=str(scratch_tmp))
     api = port()
     base = f"http://127.0.0.1:{api}"

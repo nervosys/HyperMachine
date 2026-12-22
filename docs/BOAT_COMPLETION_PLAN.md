@@ -41,7 +41,7 @@ The nested guest is still about ten times slower in real time.
       (guest time reached in 60 s, userspace exits) as the comparison point.
       Done 2026-11-11, after rebuilding the lost WSL fixtures from scratch (kernel
       with `build-kernel.sh --docker --kvm`, tools image with `build-tools-image.sh`,
-      `hv2-sandboxd` and `linux_boot_probe` release builds; needed `protoc` installed
+      `ih2-sandboxd` and `linux_boot_probe` release builds; needed `protoc` installed
       first). Result: 19.3 s of guest time and 15,641 userspace exits in 60 s wall,
       no userspace reached -- matches the 2026-10-27 baseline (17.7 s, 15,643 exits,
       no userspace) within the run-to-run spread that README already shows. The guest
@@ -115,38 +115,38 @@ The nested guest is still about ten times slower in real time.
 
 ## 3a. Direction (owner, 2026-10-28)
 
-HyperMachine is not meant to run Docker; the goal is to **port Docker's workflow to
-HyperMachine itself** (build and run images, compose, with HyperMachine's own
+IronHypervisor is not meant to run Docker; the goal is to **port Docker's workflow to
+IronHypervisor itself** (build and run images, compose, with IronHypervisor's own
 sandboxes). Docker's engine inside a guest was checked (section 3 below) and stays as
 evidence, but no more of it is to be built. The work is on the native path
-(`hm sandbox vm build|run|compose`), whose gaps are in
+(`ih sandbox vm build|run|compose`), whose gaps are in
 [RUN_IMAGES.md](RUN_IMAGES.md):
 
 - [x] Multi-stage builds and `COPY --from` a stage
-      (`2026-10-28/hm-multistage-kvm`, 5 cases and the 6-case build check, 3 of 3 runs each).
+      (`2026-10-28/ih-multistage-kvm`, 5 cases and the 6-case build check, 3 of 3 runs each).
 - [x] Compose: networks between services, by service name, on a cluster node
       (`2026-10-28/compose-network-cluster-kvm`, 6 cases, 3 of 3 runs). Two nodes and UDP
       are NOT VERIFIED.
 - [x] Standalone-node VM-to-VM networking, independent of `compose` (2026-11-10; checked on
       KVM 2026-11-11, `2026-11-11/standalone-network-kvm`, 9 cases, 3 of 3 runs): a direct
       ask from another session (`aircom-b5`, porting Docker e2e tests with three VMs and a
-      mid-test network disconnect/reconnect). `hm sandbox vm network create|list|inspect|
+      mid-test network disconnect/reconnect). `ih sandbox vm network create|list|inspect|
       rm|connect|disconnect` manages named networks on one node with no cluster or mTLS
-      (`crates/hv2-sandboxd/src/{local_network,networks}.rs`); a sandbox's gateway resolves
+      (`crates/ih2-sandboxd/src/{local_network,networks}.rs`); a sandbox's gateway resolves
       and dials other members through a `PrivateNetwork` that checks current membership
       live on every lookup, so a disconnect takes hold on the next one and a reconnect on
       the one after that, with nothing to restart -- the mid-test disconnect aircom-b5
       asked about. Dialing a peer goes over `AgentVM::forward_port`'s vsock channel (the
       published-machine-port primitive), never the peer's own virtio-net device. 9 unit
       tests on the registry's own bookkeeping (allocation, scoping, disconnect/reconnect,
-      `remove` refusing a nonempty network); `hv2-sandboxd`'s existing 117 pass unchanged.
+      `remove` refusing a nonempty network); `ih2-sandboxd`'s existing 117 pass unchanged.
       The first KVM check (`tools/check-standalone-network-kvm.py`, three sandboxes) failed
       its reconnect case 3 of 3: a member that left and rejoined was given an address another
       member still held, so a connection to its alias could reach the wrong VM. The address
       was chosen by counting members; it is now the lowest one not in use, with a unit test,
       and the check passes 3 of 3 on the rebuilt daemon: DNS through the gateway, a TCP round
       trip in both directions, a non-member refused, and disconnect then reconnect with
-      nothing restarted. NOT VERIFIED: UDP, the `hm sandbox vm network` command itself (the
+      nothing restarted. NOT VERIFIED: UDP, the `ih sandbox vm network` command itself (the
       check drives the HTTP API), more than one node, more than three members. `compose`
       itself does not use this path yet (it still only gets cluster networking).
 - [x] Compose: bind mounts, `:ro` and options on volumes: DECLINED 2026-10-29 (owner delegated the
@@ -161,28 +161,28 @@ evidence, but no more of it is to be built. The work is on the native path
       has no restart field and the v2 sandbox code has no restart logic. Needs an owner decision:
       a node change for sandboxes, or compose creating machines. `on-failure` also needs exit
       status recorded by the node. Checked by reading code, not run).
-- [x] Build: `SHELL` (`2026-10-28/hm-build-shell-kvm`, 7-case build check, 3 of 3 runs).
-- [x] Build: `RUN` here-documents (`2026-10-28/hm-build-heredoc-kvm`, 8-case build check,
+- [x] Build: `SHELL` (`2026-10-28/ih-build-shell-kvm`, 7-case build check, 3 of 3 runs).
+- [x] Build: `RUN` here-documents (`2026-10-28/ih-build-heredoc-kvm`, 8-case build check,
       3 of 3 runs).
-- [x] Build: `COPY <<EOF` (`2026-10-29/hm-build-copy-heredoc-kvm`, 10-case build check, 3 of 3
+- [x] Build: `COPY <<EOF` (`2026-10-29/ih-build-copy-heredoc-kvm`, 10-case build check, 3 of 3
       runs). `ADD <<EOF` is still refused; an image without busybox is NOT verified.
-- [x] Build: `ADD` of a local tar / tar.gz (`2026-10-29/hm-build-add-archive-kvm`, 9-case build
-      check, 3 of 3 runs). bz2 and xz: `2026-10-29/hm-build-add-bz2-xz-kvm`, 12-case check, 3 of 3 runs. A tar-less
+- [x] Build: `ADD` of a local tar / tar.gz (`2026-10-29/ih-build-add-archive-kvm`, 9-case build
+      check, 3 of 3 runs). bz2 and xz: `2026-10-29/ih-build-add-bz2-xz-kvm`, 12-case check, 3 of 3 runs. A tar-less
       image is NOT verified.
-- [x] Build: `FROM` an earlier stage (`2026-10-29/hm-from-stage-kvm`, multistage check 7 cases,
+- [x] Build: `FROM` an earlier stage (`2026-10-29/ih-from-stage-kvm`, multistage check 7 cases,
       3 of 3 runs). `ENV`/`WORKDIR`/`CMD` are inherited, and `USER`/`ENTRYPOINT` too
-      (`2026-10-29/hm-from-stage-user-kvm`, 8 cases, 3 of 3 runs).
-- [x] Build: `RUN --mount` bind, tmpfs, cache (`2026-10-29/hm-build-run-mount-kvm`, 11-case build
+      (`2026-10-29/ih-from-stage-user-kvm`, 8 cases, 3 of 3 runs).
+- [x] Build: `RUN --mount` bind, tmpfs, cache (`2026-10-29/ih-build-run-mount-kvm`, 11-case build
       check, 3 of 3 runs). Copy-in design: no real mount, a cache does not persist, an existing bind
       target is removed afterwards; secret, ssh and `--network` are refused.
 - [ ] Build: `ADD` of a URL (left refused, `RUN curl` does the same: build `RUN` steps have a network
-      only when the node runs with `--network` (`builds.rs:583`), no hm check has fetched a URL from
+      only when the node runs with `--network` (`builds.rs:583`), no ih check has fetched a URL from
       a build, and a guest cannot reach a host server at 10.0.2.2, so it could not be verified on
       KVM), `ONBUILD` (a base image's triggers would need the node to expose the image config).
-- [ ] `hm sandbox vm run`: `-p` done (`2026-10-28/hm-run-publish-cluster-kvm`, 3 of 3);
-      `-i` (stdin to EOF, `2026-10-29/hm-run-stdin-kvm`, 3 of 4 runs); `-v` named volumes
-      (`2026-10-29/hm-run-volume-kvm`, 3 of 3); `--network PROJECT` (joins a compose
-      project's network, `2026-10-29/hm-run-network-cluster-kvm`, 3 of 3); `-it` not done (the exec
+- [ ] `ih sandbox vm run`: `-p` done (`2026-10-28/ih-run-publish-cluster-kvm`, 3 of 3);
+      `-i` (stdin to EOF, `2026-10-29/ih-run-stdin-kvm`, 3 of 4 runs); `-v` named volumes
+      (`2026-10-29/ih-run-volume-kvm`, 3 of 3); `--network PROJECT` (joins a compose
+      project's network, `2026-10-29/ih-run-network-cluster-kvm`, 3 of 3); `-it` not done (the exec
       API has no tty).
 - [x] A moved tag: DECLINED 2026-10-29 (owner delegated the call). `docker run` does not re-pull a
       moved tag either; the way to refresh is to build under a new name. Tried 2026-10-29: a client-only
@@ -213,7 +213,7 @@ evidence, but no more of it is to be built. The work is on the native path
       namespace over a veth pair, 3 of 3 runs (`2026-10-28/docker-netns-proxy-kvm`).
       A second machine is NOT VERIFIED.
 - [ ] The default kernel: decide whether the Docker kernel becomes a shipped
-      option or stays an opt-in build (`HV2_KERNEL`); document the choice.
+      option or stays an opt-in build (`IH2_KERNEL`); document the choice.
 - [ ] `docker compose build` (BuildKit) checkpointed mid-step, and a build that is
       pulling layers when checkpointed or forked.
 - [x] A volume bigger than a few bytes, and a volume on a bind mount: 128 MiB volume
@@ -323,7 +323,7 @@ Several results are one run. Each needs three runs in a row, kept.
       output captured on any non-pass to diagnose a repeat, came back 0 of 80
       panicked and no hang -- running total 0 of 280 panics, hang still unrepeated
       and uncaptured, still not claimed fixed. The 17 WHPX Linux tests (both
-      fixture runs) and all 2448 `hv2-core` unit tests still pass. NOT VERIFIED:
+      fixture runs) and all 2448 `ih2-core` unit tests still pass. NOT VERIFIED:
       whether the earlier "0 of 60" false negative (noted above) means 280 more
       trustworthy than that one was -- a longer run is the honest next check, not
       claimed here; HVF (no sync override exists for it, since it never had one for
@@ -406,8 +406,8 @@ Every box above is closed the same way:
 - **CI fixture for the WHPX Linux tests:** the recipe now exists and has been run
   (not in CI): `tools/guest-image/build-kernel.sh`, `build.sh`, and a new
   `build-root-disk-fixture.sh`, all built in WSL, make all 17 of 17
-  `linux_whpx_boot.rs` tests pass genuinely (serial runs, `HV2_REQUIRE_GUEST=1`; two
-  runs, since the 2 root-disk tests need `HV2_TEST_INITRD` unset). See
+  `linux_whpx_boot.rs` tests pass genuinely (serial runs, `IH2_REQUIRE_GUEST=1`; two
+  runs, since the 2 root-disk tests need `IH2_TEST_INITRD` unset). See
   `docs/benchmarks/2026-11-10/whpx-boot-fixture-windows/README.md`. Still OPEN:
   wiring it into CI (GitHub-hosted Windows runners likely lack WHPX/nested-virt,
   not tested) and hosting the built GPL kernel/initrd/disk image are both the

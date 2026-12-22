@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/nervosys/HyperMachine/blob/master/docs/schemas/sandbox-request-v1.schema.json",
-  "title": "HyperMachine sandbox request, version 1",
-  "description": "One sandboxed run: a command and what contains it. Read by `hm sandbox exec` and by hv2_sandbox::request::Request. A field not listed here is an error.",
+  "$id": "https://github.com/nervosys/IronHypervisor/blob/master/docs/schemas/sandbox-request-v1.schema.json",
+  "title": "IronHypervisor sandbox request, version 1",
+  "description": "One sandboxed run: a command and what contains it. Read by `ih sandbox exec` and by ih2_sandbox::request::Request. A field not listed here is an error.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "command"],

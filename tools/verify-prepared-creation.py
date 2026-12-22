@@ -17,7 +17,7 @@ def verify(root):
     for cohort in manifest['cohorts']:
         result=analyzer.analyze(json.loads((root/cohort['report']).read_text()),root)
         if result!=json.loads((root/cohort['creation_analysis']).read_text()):raise ValueError('recomputed creation analysis differs')
-        matched+=result['matched_successful_hypermachine_attempts']
+        matched+=result['matched_successful_ironhypervisor_attempts']
     return {**checked,'diagnostic_only':True,'matched_creation_traces':matched,'performance_win_established':False}
 
 

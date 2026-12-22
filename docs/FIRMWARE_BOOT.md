@@ -5,7 +5,7 @@ firmware finds a disk, reads its EFI system partition and starts the bootloader
 there, as a physical machine does. That is what lets a stock cloud image boot
 with its own bootloader and kernel, unchanged.
 
-This is in the VMM (`hv2-core`), on KVM, and a [machine](MACHINES.md#from-a-disk-image)
+This is in the VMM (`ih2-core`), on KVM, and a [machine](MACHINES.md#from-a-disk-image)
 created from a disk image uses it.
 
 ## How it works
@@ -21,9 +21,9 @@ created from a disk image uses it.
   by enumerating bus 0; nothing on a command line names it.
 
 ```sh
-cargo run -p hv2-core --example pvh_firmware_probe -- hypervisor-fw   # no disk
-HV2_DISK=cirros.raw HV2_UNTIL=login: HV2_SETTLE_SECS=180 \
-    cargo run -p hv2-core --example pvh_firmware_probe -- hypervisor-fw
+cargo run -p ih2-core --example pvh_firmware_probe -- hypervisor-fw   # no disk
+IH2_DISK=cirros.raw IH2_UNTIL=login: IH2_SETTLE_SECS=180 \
+    cargo run -p ih2-core --example pvh_firmware_probe -- hypervisor-fw
 ```
 
 The firmware is not shipped in this repository. The check below used Rust
@@ -68,7 +68,7 @@ unit started, and `systemctl poweroff` stopping the machine.
 ## A user at creation: the cloud-init seed
 
 A cloud image has no account and no name until cloud-init gives it them.
-`userData` on `POST /machines` (`hm sandbox vm machine create --user-data
+`userData` on `POST /machines` (`ih sandbox vm machine create --user-data
 FILE`) is a `#cloud-config` document or a script for it. The node writes a
 1 MiB FAT volume labelled `cidata` holding that as `user-data`, and a
 `meta-data` naming the machine's ID as the instance and its name as the
@@ -76,7 +76,7 @@ hostname, and gives it to the machine as a second disk, read-only, after the
 root disk on the PCI bus. cloud-init's NoCloud datasource finds it by the
 label.
 
-The volume is written by the node itself (`hv2-sandboxd`'s `seed` module),
+The volume is written by the node itself (`ih2-sandboxd`'s `seed` module),
 not by `mkfs.vfat` or `genisoimage`, so creating a machine needs no tool
 installed. The instance ID is the machine's own for its life, so cloud-init
 does its first-boot steps once and not at each start.

@@ -23,7 +23,7 @@ import tempfile
 import uuid
 
 MAGIC = b"HMBACK01"
-MANIFEST = "HM_BACKUP_MANIFEST.json"
+MANIFEST = "IH_BACKUP_MANIFEST.json"
 CHUNK = 1024 * 1024
 MAX_OBJECT = 64 * 1024**3  # Ciphertext cap also stays below the GCM plaintext limit.
 MAX_SINGLE_PUT = 5_000_000_000
@@ -454,7 +454,7 @@ def backup(args, receipt_sink=None):
     require(not args.key_file.resolve(strict=True).is_relative_to(root), "encryption key must be outside the store")
     key = read_key(args.key_file)
     s3 = client(args.endpoint, args.region)
-    with offline_lock(root), tempfile.TemporaryDirectory(prefix="hm-backup-", dir=args.work_dir) as scratch:
+    with offline_lock(root), tempfile.TemporaryDirectory(prefix="ih-backup-", dir=args.work_dir) as scratch:
         scratch = Path(scratch)
         require(not scratch.resolve().is_relative_to(root), "temporary work directory must be outside the store")
         bundle, encrypted = scratch / "bundle.tar.gz", scratch / "bundle.hmb"
@@ -479,7 +479,7 @@ def restore(args):
     require(not destination.exists() and not destination.is_symlink(), "restore destination already exists")
     key = read_key(args.key_file)
     s3 = client(args.endpoint, args.region)
-    with tempfile.TemporaryDirectory(prefix="hm-restore-", dir=args.work_dir) as scratch:
+    with tempfile.TemporaryDirectory(prefix="ih-restore-", dir=args.work_dir) as scratch:
         scratch = Path(scratch)
         encrypted, bundle = scratch / "bundle.hmb", scratch / "bundle.tar.gz"
         request = {"Bucket": args.bucket, "Key": args.object}
@@ -500,7 +500,7 @@ def restore(args):
                 require(hashlib.file_digest(stream, "sha256").hexdigest() == args.sha256, "backup receipt checksum mismatch")
         decrypt(encrypted, bundle, key)
         # Staging is beside the destination so publication cannot cross filesystems.
-        with tempfile.TemporaryDirectory(prefix=".hm-restore-", dir=destination.parent) as staging_name:
+        with tempfile.TemporaryDirectory(prefix=".ih-restore-", dir=destination.parent) as staging_name:
             staging = Path(staging_name)
             manifest = extract_bundle(bundle, staging, args.max_expanded_bytes)
             relocate(staging, destination, manifest)

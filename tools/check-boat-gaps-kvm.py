@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Four claims in docs/BOAT_PARITY.md that had no kept report, on real KVM.
 
-Each case starts its own hv2-sandboxd where it needs different flags, and is
+Each case starts its own ih2-sandboxd where it needs different flags, and is
 recorded pass/fail with its evidence; a failure does not stop the others.
 
 1. A full node answers 503 at once by default: `--capacity 1`, one sandbox
@@ -53,7 +53,7 @@ class Daemon:
         self.log = self.log_path.open("wb")
         self.argv = [str(args.daemon), "--port", str(self.api), "--proxy-port", str(port()),
                      "--memory-mb", "1024", "--cpu-cores", "1"] + extra
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG="info")
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG="info")
         self.proc = subprocess.Popen(self.argv, env=env, stdin=subprocess.DEVNULL,
                                      stdout=self.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 300

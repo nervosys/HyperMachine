@@ -50,7 +50,7 @@ def main():
                 try:
                     command = {"stdin": "read line; printf '%s' \"$line\"", "eof": "cat", "signal": "exec sleep 86400"}[operation]
                     handle = sandbox.commands.run(command, background=True, stdin=True, timeout=10)
-                    marker = "hm-interactive-" + uuid.uuid4().hex
+                    marker = "ih-interactive-" + uuid.uuid4().hex
                     # Vary arrival within a poll interval, outside the timed action.
                     time.sleep((index % 5) * .01)
                     started = time.perf_counter()

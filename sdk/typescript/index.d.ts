@@ -9,9 +9,9 @@ export class ApiError extends Error {
 }
 
 export interface ClientOptions {
-  /** HV2_SANDBOX_URL, then http://127.0.0.1:3980, unless given. */
+  /** IH2_SANDBOX_URL, then http://127.0.0.1:3980, unless given. */
   endpoint?: string;
-  /** HV2_API_KEY unless given. Sent as `x-api-key` only. */
+  /** IH2_API_KEY unless given. Sent as `x-api-key` only. */
   apiKey?: string;
   timeoutMs?: number;
 }

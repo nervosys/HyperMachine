@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two owned HyperMachine daemons in counterbalanced cold-start bursts."""
+"""Compare two owned IronHypervisor daemons in counterbalanced cold-start bursts."""
 import argparse
 import importlib.util
 import json
@@ -18,7 +18,7 @@ engines = burst.engines
 def run(args, binary, variant, pair):
     process = None
     report = {"variant": variant, "pair": pair, "cleanup_errors": [], "success": False}
-    with tempfile.TemporaryDirectory(prefix="hm-connect-wait-", dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="ih-connect-wait-", dir="/var/tmp") as directory:
         directory = Path(directory)
         port, proxy = engines.free_port(), engines.free_port()
         while proxy == port:

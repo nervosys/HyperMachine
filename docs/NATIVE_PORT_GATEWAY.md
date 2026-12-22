@@ -1,14 +1,14 @@
 # Native TCP/UDP gateway
 
-`hv2-native-gateway` runs the native port supervisor against the cluster's Redis reservations. It opens TCP, UDP or both on each eligible reservation's stable public port and relays to the current sandbox node through mutual TLS. It consumes authorized reservations created through the opt-in owner-only control API described below.
+`ih2-native-gateway` runs the native port supervisor against the cluster's Redis reservations. It opens TCP, UDP or both on each eligible reservation's stable public port and relays to the current sandbox node through mutual TLS. It consumes authorized reservations created through the opt-in owner-only control API described below.
 
-Configure `HV2_STORE_URL` and `HV2_CLUSTER_TOKEN` in the process environment. The store URL accepts Redis, Redis TLS or an owned Unix socket. Redis TLS uses the existing `HV2_STORE_CA`, `HV2_STORE_CERT` and `HV2_STORE_KEY` settings. The cluster token must match the node configuration. The gateway requires the operator's CA, client certificate and private key; node certificates are checked against `hv2-node` or `--mtls-node-name`.
+Configure `IH2_STORE_URL` and `IH2_CLUSTER_TOKEN` in the process environment. The store URL accepts Redis, Redis TLS or an owned Unix socket. Redis TLS uses the existing `IH2_STORE_CA`, `IH2_STORE_CERT` and `IH2_STORE_KEY` settings. The cluster token must match the node configuration. The gateway requires the operator's CA, client certificate and private key; node certificates are checked against `ih2-node` or `--mtls-node-name`.
 
 ```sh
-hv2-native-gateway --bind-ip 127.0.0.1 --namespace default \
-  --mtls-ca /etc/hypermachine/ca.pem \
-  --mtls-cert /etc/hypermachine/gateway.pem \
-  --mtls-key /etc/hypermachine/gateway.key \
+ih2-native-gateway --bind-ip 127.0.0.1 --namespace default \
+  --mtls-ca /etc/ironhypervisor/ca.pem \
+  --mtls-cert /etc/ironhypervisor/gateway.pem \
+  --mtls-key /etc/ironhypervisor/gateway.key \
   --max-ports 256 --max-sessions 128 --tcp-connections 64 --udp-peers 64
 ```
 
@@ -42,13 +42,13 @@ A 202 response confirms the reservation is stored; it does not guarantee the pub
 
 [Owner API verification](benchmarks/2026-10-03/owner-public-port-api/README.md) passes 86 library tests, 30 HTTP tests and the explicitly owned Redis/AOF fixture. Two actual KVM profiles pass twenty checks each for IPv4/two-peer and IPv6/eight-peer ingress using real API reservations/protocol updates. They verify first-exposure authorization, key rotation, removal of live native TCP, TCP/UDP reexposure, fork allocation exclusion and pause/resume/delete preservation/cleanup. These profiles publish one reservation per VM; sixteen simultaneous public listeners are not established by them. They leave zero guests and reap all owned processes. No competitor performance claim follows.
 
-The shipped CLI now supports native management with the same configured principal/API credentials. Set `HV2_SANDBOX_URL` and `HV2_API_KEY` through your environment; use `--api-ca-cert PATH` when the API requires an additional trust root. Create the VM with that credential and use its returned `sandboxID`:
+The shipped CLI now supports native management with the same configured principal/API credentials. Set `IH2_SANDBOX_URL` and `IH2_API_KEY` through your environment; use `--api-ca-cert PATH` when the API requires an additional trust root. Create the VM with that credential and use its returned `sandboxID`:
 
 ```sh
-hm sandbox vm create --template base
-hm sandbox vm public-ports expose VM_ID --port 18082 --protocol both
-hm sandbox vm public-ports list VM_ID
-hm sandbox vm public-ports remove VM_ID --port 18082
+ih sandbox vm create --template base
+ih sandbox vm public-ports expose VM_ID --port 18082 --protocol both
+ih sandbox vm public-ports list VM_ID
+ih sandbox vm public-ports remove VM_ID --port 18082
 ```
 
 Omitting `--protocol` selects TCP; `tcp`, `udp` and `both` are accepted. Ports must be 1–65,535. Expose/list print reservation JSON; successful removal prints nothing and exits zero. The commands use bounded 16 KiB responses and omit server error bodies from refusal messages. They do not accept owner override flags. Existing reservations keep their public port through protocol updates. Exposure acknowledgements retain the asynchronous publication semantics described above.
@@ -70,10 +70,10 @@ Omitting `--protocol` selects TCP; `tcp`, `udp` and `both` are accepted. Ports m
 Administrator adoption is now available for existing ownerless VMs:
 
 ```sh
-hm sandbox vm --endpoint "$HV2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem adopt-owner sbx-ID --principal-id team.user-1
+ih sandbox vm --endpoint "$IH2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem adopt-owner sbx-ID --principal-id team.user-1
 ```
 
-Use an administrator credential in `HV2_API_KEY`; the target label must match the intended user's configured stable principal. POST `/sandboxes/{id}/owner` accepts only `{"principalId":"team.user-1"}` and returns 204 with no body for adoption or same-owner replay. Operator/admin-scoped policies and configured legacy administrators may use it; observers, sandbox-only keys and anonymous mode cannot. Cluster authentication must be configured. Existing different owners and legacy port reservations return 409; this is adoption, with no ownership transfer. A store/metadata failure can return 503 after commitment: retry the same principal.
+Use an administrator credential in `IH2_API_KEY`; the target label must match the intended user's configured stable principal. POST `/sandboxes/{id}/owner` accepts only `{"principalId":"team.user-1"}` and returns 204 with no body for adoption or same-owner replay. Operator/admin-scoped policies and configured legacy administrators may use it; observers, sandbox-only keys and anonymous mode cannot. Cluster authentication must be configured. Existing different owners and legacy port reservations return 409; this is adoption, with no ownership transfer. A store/metadata failure can return 503 after commitment: retry the same principal.
 
 [Full adoption verification](benchmarks/2026-10-03/legacy-owner-adoption-workflow/README.md) passes 87 library, 31 HTTP, 48 node and 149 CLI tests plus the owned Redis/AOF fixture. Running and paused adoption coordinate node state and shared paused descriptions; cancellation releases the paused claim. Fork/resume resolve shared ownership and stale ownerless lifecycle writes retain it. Two final KVM ingress profiles pass 33 checks each on an actual CLI-created then adopted VM, including sixteen both-protocol ports and simultaneous mixed traffic. The two-node adoption/resume races are verified below; broader failover, crash recovery of claimed descriptions, guest reboot and public Internet operation remain unverified.
 
@@ -85,10 +85,10 @@ Use an administrator credential in `HV2_API_KEY`; the target label must match th
 
 Clustered creation or resume can return 503 after the guest is already running locally. The daemon retains that guest and marks registration pending when record publication or lifecycle-event publication fails. Conflicting lifecycle mutations are refused until recovery succeeds. Fix the store outage or permission problem first; recreating the guest can leave an extra running instance.
 
-Use a legacy administrator credential or an operator key with admin scope in `HV2_API_KEY`. The control plane must have cluster authentication configured, and the node retaining the guest must still be registered and running. Use its configured node ID. With the existing trusted control endpoint and CA, discover pending IDs:
+Use a legacy administrator credential or an operator key with admin scope in `IH2_API_KEY`. The control plane must have cluster authentication configured, and the node retaining the guest must still be registered and running. Use its configured node ID. With the existing trusted control endpoint and CA, discover pending IDs:
 
 ```sh
-hm sandbox vm --endpoint "$HV2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem   pending-registrations --node-id "$NODE_ID"
+ih sandbox vm --endpoint "$IH2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem   pending-registrations --node-id "$NODE_ID"
 ```
 
 Discovery returns `registrations` containing `sandboxID` and `kind`, plus `nextCursor`. Each page has at most 32 entries and contains no guest access token. If the cursor is non-null, pass it as `--after CURSOR` to retrieve the next page. Pages reflect current node state; registrations may change between requests. A pending entry can also be a publication still in progress, so use recovery after a failed operation or after confirming that publication remains uncertain.
@@ -96,7 +96,7 @@ Discovery returns `registrations` containing `sandboxID` and `kind`, plus `nextC
 Recover the selected guest on that same node:
 
 ```sh
-hm sandbox vm --endpoint "$HV2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem   reconcile-registration "$SANDBOX_ID" --node-id "$NODE_ID"
+ih sandbox vm --endpoint "$IH2_SANDBOX_URL" --api-ca-cert /path/control-ca.pem   reconcile-registration "$SANDBOX_ID" --node-id "$NODE_ID"
 ```
 
 Success returns the existing guest descriptor, preserving its identity and access token, and clears the pending entry. Treat the descriptor as credential-bearing output. Discovery should no longer list that ID; confirm the application command succeeds before continuing normal operations. The explicit-node path also works when the initial record write failed and the control-plane sandbox inventory has no entry.

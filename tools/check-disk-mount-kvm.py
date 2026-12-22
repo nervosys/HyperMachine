@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mounting a block disk in a guest through the agent's mount_block, on real KVM.
 
-Runs two owned hv2-sandboxd daemons from one binary and one guest image, alike
+Runs two owned ih2-sandboxd daemons from one binary and one guest image, alike
 except that one has `--disk-slot`, and checks through the API the two node paths
 that mount a disk in the guest:
 
@@ -56,8 +56,8 @@ class Node:
         self.label = label
         self.api = port()
         self.base = f"http://127.0.0.1:{self.api}"
-        rust_log = "info,hv2_sandboxd::disks=debug"
-        env = dict(os.environ, HV2_KERNEL=str(args.kernel), HV2_INITRD=str(args.initrd), RUST_LOG=rust_log)
+        rust_log = "info,ih2_sandboxd::disks=debug"
+        env = dict(os.environ, IH2_KERNEL=str(args.kernel), IH2_INITRD=str(args.initrd), RUST_LOG=rust_log)
         self.log_path = work / f"{label}.log"
         self.log = self.log_path.open("wb")
         self.process = subprocess.Popen(
@@ -140,7 +140,7 @@ def main():
               "input_sha256": {k: digest(getattr(args, k)) for k in ["daemon", "kernel", "initrd"]},
               "cases": []}
     report["input_sha256"]["driver"] = digest(__file__)
-    work = Path(tempfile.mkdtemp(prefix="hm-disk-mount-check-", dir="/var/tmp"))
+    work = Path(tempfile.mkdtemp(prefix="ih-disk-mount-check-", dir="/var/tmp"))
     plain = Node(args, work, "no-slot", [])
     slot = Node(args, work, "with-slot", ["--disk-slot"])
     nodes = [plain, slot]
