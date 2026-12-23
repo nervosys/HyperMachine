@@ -1351,6 +1351,7 @@ pub(crate) async fn create(
     });
     if let Err(e) = built {
         let _ = std::fs::remove_dir_all(&dir);
+        tracing::warn!("machine {}: making the root disk: {e}", machine.name);
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("making the root disk: {e}"),

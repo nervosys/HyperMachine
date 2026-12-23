@@ -166,6 +166,7 @@ async fn loopback_pair() -> std::io::Result<(tokio::net::TcpStream, tokio::net::
 /// Carry `stream`, with `early` already read from it, until either end is
 /// done, and return the other end as a socket. Closed with the machine `id`'s
 /// other connections when it stops.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) async fn carry_stream(
     state: Arc<AppState>,
     id: String,

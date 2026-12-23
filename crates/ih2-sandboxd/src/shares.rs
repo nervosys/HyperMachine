@@ -19,6 +19,8 @@ pub(crate) struct Offered {
 }
 
 /// A folder a machine asked for, and where its guest finds it.
+// Other hosts have no machines.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Mount {
@@ -63,6 +65,7 @@ pub(crate) fn offer(
 }
 
 /// Whether this node can give a machine `asked`, or why not.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn check(offered: &BTreeMap<String, Offered>, asked: &[Mount]) -> Result<(), String> {
     for (i, mount) in asked.iter().enumerate() {
         let name = &mount.name;

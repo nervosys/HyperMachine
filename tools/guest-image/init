@@ -24,7 +24,7 @@ mount -o remount,size=90% / 2>/dev/null
 
 # The kernel configured the network from `ip=` on its command line and wrote
 # the nameserver to /proc/net/pnp, which is in resolv.conf's own format.
-[ -e /etc/resolv.conf ] || ln -s /proc/net/pnp /etc/resolv.conf
+[ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ] || ln -s /proc/net/pnp /etc/resolv.conf
 ip link set lo up 2>/dev/null
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
@@ -34,4 +34,11 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/r
 boot_trace agent_launch
 /bin/ih2-guest-agentd &
 echo "=== IH2 READY ==="
-exec setsid sh -c "exec sh </dev/console >/dev/console 2>&1"
+# A shell on the console, and a new one when it ends.
+while :; do
+    setsid sh -c "exec sh </dev/console >/dev/console 2>&1"
+    sleep 1
+done &
+# PID 1 inherits every process whose parent died. It must wait for them, or
+# each stays as a zombie; a shell reading the console never did.
+while :; do wait; done
