@@ -31,7 +31,7 @@ half = { version = "2.4", default-features = false }
 libm = "0.2"
 
 # The standard library's hash map, which works without the standard library.
-hashbrown = "0.15"
+hashbrown = "0.17"
 
 [features]
 # The host build: a model mapped from a file, rayon's threads, wall-clock
