@@ -1034,6 +1034,12 @@
     },
     {
       "component": "ih2-cluster",
+      "id": "stream_exec_in_machine",
+      "method": "POST",
+      "path": "/machines/{name}/exec/stream"
+    },
+    {
+      "component": "ih2-cluster",
       "id": "read_machine_file",
       "method": "GET",
       "path": "/machines/{name}/files"

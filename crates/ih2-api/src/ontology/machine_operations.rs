@@ -4,7 +4,7 @@
 //! the modules under `machines/`) serve them. Modelled as data: `ih2-api`
 //! depends on neither crate.
 //!
-//! The control plane serves 35 of the node's 45 machine routes. It does not
+//! The control plane serves 36 of the node's 46 machine routes. It does not
 //! route conversations or the desktop. Every one it does route is the node's
 //! own handler behind a lookup: it asks each live node which one holds the
 //! machine, then relays.
@@ -60,9 +60,8 @@ fn machine_schema(node: bool) -> Value {
     json!({ "type": "object", "properties": properties })
 }
 
-/// The one machine command only a node serves: its control plane does not
-/// carry the upgrade.
-fn exec_stream_spec() -> Spec {
+/// One program with its streams, which a control plane carries to the node.
+fn exec_stream_spec(node: bool) -> Spec {
     Spec::new(
         "stream_exec_in_machine",
         "Run A Program In A Machine With Its Streams",
@@ -106,8 +105,8 @@ fn exec_stream_spec() -> Spec {
         "the program could not be started, for one because the guest has none of that name, or \
          the guest could not be reached",
     ))
-    .answers(fail(500, "this node could not carry the connection"))
-    .answers_all(access(true, true))
+    .answers(fail(500, "the node could not carry the connection"))
+    .answers_all(access(node, true))
 }
 
 /// A run as `Run::describe` gives it, with or without its output.
@@ -644,7 +643,7 @@ impl IronHypervisorOntology {
                 json!({ "type": "integer", "minimum": 0 }),
             )
         };
-        let mut specs = vec![
+        vec![
             Spec::new(
                 "exec_in_machine",
                 "Run A Command In A Machine",
@@ -943,11 +942,8 @@ impl IronHypervisorOntology {
             .answers(fail(409, "the run has ended, or the machine is not running or has no agent answering"))
             .answers(fail(502, "the guest could not deliver it"))
             .answers_all(access(node, true)),
-        ];
-        if node {
-            specs.push(exec_stream_spec());
-        }
-        specs
+            exec_stream_spec(node),
+        ]
     }
 
     fn machine_agent_specs(node: bool) -> Vec<Spec> {

@@ -742,9 +742,10 @@ everything the program started, where the guest has cgroups (a machine from a
 template does). `--cwd`, `--user` and `--env NAME=VALUE` go before the machine's
 name.
 
-It talks to a node (`--endpoint` or `IH2_SANDBOX_URL`). A control plane does not
-carry it yet. The route is `POST /machines/{name}/exec/stream`, which other
-clients may use; its frames are in the node's agent ontology.
+It talks to a node or a control plane (`--endpoint` or `IH2_SANDBOX_URL`); a
+control plane finds the machine's node and carries the streams to it. The route
+is `POST /machines/{name}/exec/stream`, which other clients may use; its frames
+are in the agent ontology.
 
 ## On Windows
 

@@ -478,6 +478,7 @@ pub fn router(control: Arc<ControlPlane>) -> Router {
                 .patch(to_machine_node),
         )
         .route("/machines/{name}/exec", post(to_machine_node))
+        .route("/machines/{name}/exec/stream", post(machine_exec_stream))
         .route("/machines/{name}/processes", get(to_machine_node))
         .route(
             "/machines/{name}/runs",
@@ -3002,6 +3003,100 @@ async fn machine_reverse_tunnel(
     {
         Ok(stream) => ih2_api::tcp_tunnel::accept_reverse(request, stream),
         Err((status, message)) => api_error(status, message),
+    }
+}
+
+/// The most a request to run a program may be, which is what a node takes.
+const MAX_EXEC_REQUEST: usize = 1 << 20;
+
+/// How long a node has to start a program: longer than the node gives its
+/// guest, so that the node is the one to say what went wrong.
+const EXEC_START_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// `POST /machines/{name}/exec/stream`: a program in a machine on whichever
+/// node holds it, its standard streams carried for as long as it runs. Found
+/// as the machine's other routes are, so another team's machine is one that
+/// does not exist. Either side hanging up hangs up the other, which is what
+/// ends the program.
+async fn machine_exec_stream(
+    State(control): State<Arc<ControlPlane>>,
+    Extension(team): Extension<crate::ownership::RequestTeam>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    if let Err(message) = ih2_api::tcp_tunnel::validate_exec(&request) {
+        return api_error(StatusCode::BAD_REQUEST, message);
+    }
+    if !forwards_verbatim(request.uri().path()) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid request path");
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, MAX_EXEC_REQUEST).await else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "what to run could not be read, or is over 1 MiB",
+        );
+    };
+    let inventory = match machine_inventory(&control).await {
+        Ok(inventory) => inventory,
+        Err((status, message)) => return api_error(status, message),
+    };
+    let Some(node) = inventory.locate(&team, &name) else {
+        return if inventory.complete {
+            api_error(StatusCode::NOT_FOUND, format!("no machine {name}"))
+        } else {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "a node is not answering; the machine may be there",
+            )
+        };
+    };
+    let protocol = ih2_api::tcp_tunnel::EXEC_PROTOCOL;
+    let mut upstream = control
+        .tcp_http
+        .post(format!("{}{}", node.api, parts.uri.path()))
+        .version(reqwest::Version::HTTP_11)
+        .header("connection", "upgrade")
+        .header("upgrade", protocol)
+        .header("content-type", "application/json")
+        .body(body);
+    if let Some(token) = &control.config.cluster_token {
+        upstream = upstream.header(CLUSTER_TOKEN_HEADER, token);
+    }
+    if let Some(team) = &team.0 {
+        upstream = upstream.header(crate::ownership::TEAM_HEADER, team.as_str());
+    }
+    let opened = tokio::time::timeout(EXEC_START_TIMEOUT, async {
+        let response = upstream.send().await?;
+        let status = response.status();
+        if status != StatusCode::SWITCHING_PROTOCOLS {
+            // The node's own reason, as its other machine routes give it: a
+            // caller has to know that there is no such program.
+            let said = response.json::<Value>().await.unwrap_or_default();
+            let message = said["message"].as_str().unwrap_or("the node refused");
+            return Ok(Err((status, message.to_string())));
+        }
+        let agreed = response.headers().get("upgrade");
+        if agreed.is_none_or(|v| v.as_bytes() != protocol.as_bytes()) {
+            let message = "the node answered with another protocol".to_string();
+            return Ok(Err((StatusCode::BAD_GATEWAY, message)));
+        }
+        response.upgrade().await.map(Ok::<_, (StatusCode, String)>)
+    })
+    .await;
+    match opened {
+        Ok(Ok(Ok(stream))) => {
+            ih2_api::tcp_tunnel::accept_exec(Request::from_parts(parts, Body::empty()), stream)
+        }
+        Ok(Ok(Err((status, message)))) => api_error(status, message),
+        Ok(Err(error)) => {
+            tracing::debug!(%name, %error, "running a program: the node could not be reached");
+            api_error(StatusCode::BAD_GATEWAY, "the machine's node did not answer")
+        }
+        Err(_) => api_error(
+            StatusCode::GATEWAY_TIMEOUT,
+            "the machine's node did not start the program in time",
+        ),
     }
 }
 
