@@ -21,6 +21,9 @@
 //! differ, and elsewhere it costs what the disk holds, not its size. Each
 //! snapshot's answer says how many bytes it holds on the node's disk.
 //!
+//! On Windows the disk is a `.vhdx`, which holds only what was written to it,
+//! and is copied whole. It is not downloaded: what it would be is not raw.
+//!
 //! A machine's cloud-init seed is not in a snapshot: it is made once, at
 //! creation, and restoring the root disk leaves it as it is.
 //!
@@ -32,6 +35,7 @@
 
 use std::path::{Path as FsPath, PathBuf};
 
+#[cfg(target_os = "linux")]
 use axum::body::Body;
 use axum::http::HeaderMap;
 use serde::Serialize;
@@ -41,7 +45,7 @@ use super::super::{
     api_error, now_ms, AppState, Arc, Deserialize, IntoResponse, Json, Path, Response, State,
     StatusCode,
 };
-use super::{dir_of, live, named, save, Stored, OPS};
+use super::{dir_of, live, named, save, Stored, OPS, ROOT_DISK};
 
 /// The most snapshots one machine may have.
 pub(crate) const MOST: usize = 32;
@@ -75,7 +79,15 @@ fn valid_name(name: &str) -> bool {
         && name.trim() == name
 }
 
+/// Bytes the file at `path` holds on the node's disk: its length, since a
+/// `.vhdx` has no holes.
+#[cfg(windows)]
+fn allocated(path: &FsPath) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
 /// Bytes the file at `path` holds on the node's disk, not its length.
+#[cfg(target_os = "linux")]
 fn allocated(path: &FsPath) -> u64 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).map_or(0, |m| m.blocks() * 512)
@@ -87,7 +99,7 @@ fn describe(dir: &FsPath, meta: &Meta) -> Value {
         "name": meta.name,
         "createdAt": crate_rfc3339(meta.created_ms),
         "diskGiB": meta.disk_gib,
-        "bytesOnNode": allocated(&dir.join(&meta.id).join("root.img")),
+        "bytesOnNode": allocated(&dir.join(&meta.id).join(ROOT_DISK)),
     })
 }
 
@@ -109,8 +121,9 @@ fn all(state: &AppState, machine: &Stored) -> Vec<Meta> {
 }
 
 /// Where the disk of `machine`'s snapshot `id` is, if it has that one.
+#[cfg(target_os = "linux")]
 pub(super) fn disk_path(state: &AppState, machine: &Stored, id: &str) -> Option<PathBuf> {
-    one(state, machine, id).map(|meta| root_of(state, machine).join(meta.id).join("root.img"))
+    one(state, machine, id).map(|meta| root_of(state, machine).join(meta.id).join(ROOT_DISK))
 }
 
 fn one(state: &AppState, machine: &Stored, id: &str) -> Option<Meta> {
@@ -121,8 +134,23 @@ fn one(state: &AppState, machine: &Stored, id: &str) -> Option<Meta> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Copy `from` to `to`, sharing blocks where the filesystem can, and leave
+/// nothing behind if it cannot be done.
+#[cfg(windows)]
+fn copy_disk(from: &FsPath, to: &FsPath) -> Result<(), String> {
+    std::fs::copy(from, to)
+        // Windows flushes only through a handle that may write.
+        .and_then(|_| std::fs::OpenOptions::new().write(true).open(to))
+        .and_then(|file| file.sync_all())
+        .map_err(|e| {
+            let _ = std::fs::remove_file(to);
+            format!("copying the disk: {e}")
+        })
+}
+
 /// Copy `from` to `to`, sharing blocks where the filesystem can and leaving
 /// holes as holes.
+#[cfg(target_os = "linux")]
 fn copy_disk(from: &FsPath, to: &FsPath) -> Result<(), String> {
     let out = std::process::Command::new("cp")
         .args(["--sparse=always", "--reflink=auto", "--"])
@@ -205,7 +233,7 @@ pub(crate) async fn take(
         created_ms,
         disk_gib: machine.disk_gib,
     };
-    let disk = dir_of(&state, &machine.id).join("root.img");
+    let disk = dir_of(&state, &machine.id).join(ROOT_DISK);
     let made = {
         let (dir, meta) = (dir.clone(), meta.clone());
         tokio::task::spawn_blocking(move || -> Result<(), String> {
@@ -213,7 +241,7 @@ pub(crate) async fn take(
             // snapshot is listed when its record is there, and the record is
             // written last.
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            copy_disk(&disk, &dir.join("root.img"))?;
+            copy_disk(&disk, &dir.join(ROOT_DISK))?;
             let record = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
             let temporary = dir.join(".snapshot.json");
             std::fs::write(&temporary, record).map_err(|e| e.to_string())?;
@@ -296,8 +324,8 @@ pub(crate) async fn restore(
         Ok(meta) => meta,
         Err(response) => return response,
     };
-    let from = root_of(&state, &machine).join(&id).join("root.img");
-    let disk = dir_of(&state, &machine.id).join("root.img");
+    let from = root_of(&state, &machine).join(&id).join(ROOT_DISK);
+    let disk = dir_of(&state, &machine.id).join(ROOT_DISK);
     let copied = tokio::task::spawn_blocking(move || -> Result<(), String> {
         // Beside the disk, then over it in one rename: a restore that fails
         // part way leaves the disk as it was.
@@ -332,8 +360,25 @@ pub(crate) async fn disk(
     if let Err(response) = found(&state, &machine, &name, &id) {
         return response;
     }
-    let path = root_of(&state, &machine).join(&id).join("root.img");
-    let file = match tokio::fs::File::open(&path).await {
+    download(
+        &root_of(&state, &machine).join(&id).join(ROOT_DISK),
+        &format!("{name}-{id}.img"),
+    )
+    .await
+}
+
+#[cfg(windows)]
+async fn download(_disk: &FsPath, _name: &str) -> Response {
+    api_error(
+        StatusCode::NOT_IMPLEMENTED,
+        "downloading a snapshot's disk needs a Linux node: this one keeps it as a .vhdx",
+    )
+}
+
+/// The disk at `path`, raw, as a download called `name`.
+#[cfg(target_os = "linux")]
+async fn download(path: &FsPath, name: &str) -> Response {
+    let file = match tokio::fs::File::open(path).await {
         Ok(file) => file,
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
@@ -347,7 +392,7 @@ pub(crate) async fn disk(
         .header("content-length", length)
         .header(
             "content-disposition",
-            format!("attachment; filename=\"{name}-{id}.img\""),
+            format!("attachment; filename=\"{name}\""),
         )
         .body(Body::from_stream(super::super::volumes::file_stream(file)))
         .unwrap_or_else(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -425,6 +470,7 @@ mod tests {
         let (a, b) = (std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
         assert_eq!(a, b);
         // 64 MiB long, and nearly all of it a hole in the copy too.
+        #[cfg(target_os = "linux")]
         assert!(allocated(&to) < 4 << 20, "{} bytes on disk", allocated(&to));
         // A copy that cannot be made says so and leaves nothing.
         let refused = copy_disk(&dir.path().join("absent.img"), &dir.path().join("x.img"));

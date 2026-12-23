@@ -11,14 +11,17 @@
 //! makes, whose frames come here over a Hyper-V socket, to the same gateway
 //! every sandbox and machine is behind.
 //!
+//! A disk is grown the same way: another such VM, booted from the node's own
+//! guest kit, checks its filesystem and grows it.
+//!
 //! Not here yet, and refused rather than ignored: firmware boot from an
-//! image, snapshots, and growing a disk.
+//! image, and reading a snapshot's disk or files out of the node.
 
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
 use ih2_agent::hcs_guest::{self, HcsDisk, HcsGuest, HcsGuestConfig, HcsShare};
-use ih2_agent::{AgentVM, Capability, CapabilitySet};
+use ih2_agent::{AgentVM, Capability, CapabilitySet, GuestExec};
 
 use super::{
     api_error, dir_of, live, now_ms, AppState, Arc, Live, NewMachine, Response, Slot, StatusCode,
@@ -107,13 +110,37 @@ pub(super) fn build_root(
         .map_err(|e| format!("{}: {e}", source.display()))?
         .len();
     hcs_guest::create_vhdx(image, size_gib << 30).map_err(|e| e.to_string())?;
+    // It holds the archive and what it unpacks to at once.
+    let memory_mb = 1024 + (packed >> 20) * 8;
+    let made = beside_tools(source, image, tools, memory_mb, BUILD_SCRIPT, BUILD_TIMEOUT)?;
+    if made.exit_code != Some(0) {
+        return Err(format!(
+            "filling the disk exited {:?}: {}",
+            made.exit_code,
+            made.stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Run `script` in a VM of its own, booted from memory with `initrd`, that
+/// has `image` as `/dev/sda` and WSL's system disk, `tools`, as `/dev/sdb`.
+/// The VM is gone, and `image` let go of, when this returns. Called from a
+/// blocking task.
+fn beside_tools(
+    initrd: &FsPath,
+    image: &FsPath,
+    tools: PathBuf,
+    memory_mb: u64,
+    script: &str,
+    timeout: Duration,
+) -> Result<GuestExec, String> {
     let config = HcsGuestConfig {
         kernel: kernel()?,
-        initrd: Some(source.to_path_buf()),
+        initrd: Some(initrd.to_path_buf()),
         cmdline: format!("rdinit=/init {QUIET}"),
         cpus: 2,
-        // It holds the archive and what it unpacks to at once.
-        memory_mb: 1024 + (packed >> 20) * 8,
+        memory_mb,
         disks: vec![
             HcsDisk {
                 path: image.to_path_buf(),
@@ -130,24 +157,78 @@ pub(super) fn build_root(
     tokio::runtime::Handle::current().block_on(async {
         let vm = start(config).await?;
         answered(&vm).await?;
-        let made = vm
-            .exec_in_guest(
-                "/bin/sh",
-                &["-c".to_string(), BUILD_SCRIPT.to_string()],
-                BUILD_TIMEOUT,
-            )
+        let ran = vm
+            .exec_in_guest("/bin/sh", &["-c".to_string(), script.to_string()], timeout)
             .await;
         let stopped = vm.stop().await;
-        let made = made.map_err(|e| format!("filling the disk: {e}"))?;
-        if made.exit_code != Some(0) {
-            return Err(format!(
-                "filling the disk exited {:?}: {}",
-                made.exit_code,
-                made.stderr.trim()
-            ));
-        }
-        stopped.map_err(|e| format!("letting go of the disk: {e}"))
+        let ran = ran.map_err(|e| format!("working on the disk: {e}"))?;
+        stopped.map_err(|e| format!("letting go of the disk: {e}"))?;
+        Ok(ran)
     })
+}
+
+/// How long checking and growing a filesystem may take.
+const GROW_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// What [`GROW_SCRIPT`] exits with when the check found damage it could not
+/// put right by itself, and when the filesystem would not grow.
+const CHECK_FAILED: i32 = 91;
+const GROW_FAILED: i32 = 92;
+
+/// Check the filesystem that is the whole disk, then grow it to `$gib`. The
+/// check exits 0 for clean and 1 for errors put right; anything more was not.
+const GROW_SCRIPT: &str = r#"b=/bin/busybox
+$b mkdir -p /tmp/tools &&
+$b mount -t ext4 -o ro,noload /dev/sdb /tmp/tools &&
+$b mount -o bind /dev /tmp/tools/dev &&
+$b mount -o bind /proc /tmp/tools/proc || exit 90
+$b chroot /tmp/tools /usr/sbin/e2fsck -f -p /dev/sda 2>&1
+[ $? -le 1 ] || exit 91
+$b chroot /tmp/tools /usr/sbin/resize2fs /dev/sda "${gib}G" 2>&1 || exit 92
+$b sync
+"#;
+
+/// Grow the disk at `image` to `gib`, and the ext4 filesystem that is the
+/// whole of it: what `resize::grow` does on Linux. Called from a blocking
+/// task.
+///
+/// The file is lengthened first, since one VM then does the rest. Stopping
+/// after any step leaves a disk that boots as it did, with space at its end
+/// that nothing uses, and growing it again carries on from there.
+pub(super) fn grow_root(kit: Option<&FsPath>, image: &FsPath, gib: u64) -> Result<(), String> {
+    let kit = kit.ok_or("growing a machine's disk needs a node with --guest-kit")?;
+    let tools = hcs_guest::wsl_system_disk().ok_or(
+        r"no resize2fs to grow the filesystem with: WSL\system.vhd is not in Program Files",
+    )?;
+    // The kit and nothing else: the machine's template may be gone by now.
+    let kit = crate::initramfs::GuestKit::check(kit)?;
+    let archive = crate::initramfs::build(&crate::oci::Image::default(), &kit)?;
+    let initrd = image.with_extension("growing.cpio.gz");
+    std::fs::write(&initrd, archive).map_err(|e| format!("{}: {e}", initrd.display()))?;
+    let ran = hcs_guest::grow_vhdx(image, gib << 30)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            let script = format!("gib={gib}\n{GROW_SCRIPT}");
+            beside_tools(&initrd, image, tools, 1024, &script, GROW_TIMEOUT)
+        });
+    let _ = std::fs::remove_file(&initrd);
+    let ran = ran?;
+    grown(ran.exit_code, &format!("{}{}", ran.stdout, ran.stderr))
+}
+
+/// What [`GROW_SCRIPT`]'s end means.
+fn grown(exit_code: Option<i32>, said: &str) -> Result<(), String> {
+    let said = said.trim();
+    match exit_code {
+        Some(0) => Ok(()),
+        Some(CHECK_FAILED) => Err(format!(
+            "the disk's filesystem did not pass its check, so it was not grown: {said}"
+        )),
+        Some(GROW_FAILED) => Err(format!(
+            "the disk grew and its filesystem did not; it is as large as it was: {said}"
+        )),
+        other => Err(format!("growing the filesystem exited {other:?}: {said}")),
+    }
 }
 
 /// How long the guest may take to mount a folder or make its interface.
@@ -353,11 +434,13 @@ async fn set_up(
 fn refused() -> Response {
     api_error(
         StatusCode::NOT_IMPLEMENTED,
-        "a machine's snapshots need a Linux node".to_string(),
+        "reading the files in a snapshot needs a Linux node; restore it to a machine instead"
+            .to_string(),
     )
 }
 
-/// The files in a machine's snapshots: none are kept here.
+/// The files in a machine's snapshots, which are not read here: the tool that
+/// reads them on Linux is not on Windows.
 pub(crate) mod snapshot_files {
     use super::{refused, Response};
 
@@ -372,26 +455,24 @@ pub(crate) mod snapshot_files {
     }
 }
 
-/// A machine's snapshots: none are kept here.
-pub(crate) mod snapshots {
-    use super::{refused, Response};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    pub(crate) async fn take() -> Response {
-        refused()
-    }
-    pub(crate) async fn list() -> Response {
-        refused()
-    }
-    pub(crate) async fn get() -> Response {
-        refused()
-    }
-    pub(crate) async fn delete() -> Response {
-        refused()
-    }
-    pub(crate) async fn restore() -> Response {
-        refused()
-    }
-    pub(crate) async fn disk() -> Response {
-        refused()
+    #[test]
+    fn a_filesystem_that_did_not_grow_is_never_said_to_have() {
+        assert!(grown(Some(0), "clean").is_ok());
+        for (code, expect) in [
+            (Some(CHECK_FAILED), "did not pass its check"),
+            (Some(GROW_FAILED), "its filesystem did not"),
+            (Some(90), "exited Some(90)"),
+            (None, "exited None"),
+        ] {
+            let why = grown(code, " why \n").unwrap_err();
+            assert!(why.contains(expect) && why.ends_with(": why"), "{why}");
+        }
+        for code in [CHECK_FAILED, GROW_FAILED] {
+            assert!(GROW_SCRIPT.contains(&format!("exit {code}\n")), "{code}");
+        }
     }
 }
