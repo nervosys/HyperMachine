@@ -644,3 +644,227 @@ async fn a_machines_reverse_port_is_carried_to_its_node_as_its_team() {
         409
     );
 }
+
+/// A program's streams through the control plane: the request reaches the
+/// machine's node as its team with its body whole, the bytes go both ways,
+/// each side's hanging up reaches the other, and a refusal keeps the node's
+/// own words.
+#[tokio::test]
+async fn a_programs_streams_are_carried_to_the_machines_node_as_its_team() {
+    use axum::body::Body;
+    use axum::extract::{Path, Request};
+    use axum::response::IntoResponse;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
+    // What the node was asked: the machine, the teams, the token, the body.
+    type Seen = Arc<Mutex<Vec<(String, Vec<String>, Option<String>, Value)>>>;
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    // Told when the node's side of a program's connection ends.
+    let (ended, mut hung_up) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let machines = json!([
+        {"machineID":"vm-0000000000000001","name":"web-01","teamID":"red"},
+        {"machineID":"vm-0000000000000002","name":"web-01","teamID":"blue"},
+    ]);
+    let app = Router::new()
+        .route(
+            "/machines",
+            axum::routing::get(move || {
+                let machines = machines.clone();
+                async move { Json(machines) }
+            }),
+        )
+        .route(
+            "/machines/{name}/exec/stream",
+            axum::routing::post({
+                let seen = seen.clone();
+                move |Path(name): Path<String>, request: Request| {
+                    let (seen, ended) = (seen.clone(), ended.clone());
+                    async move {
+                        ih2_api::tcp_tunnel::validate_exec(&request).unwrap();
+                        let (parts, body) = request.into_parts();
+                        let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                        let asked: Value = serde_json::from_slice(&body).unwrap();
+                        let program = asked["program"].as_str().unwrap().to_owned();
+                        seen.lock().push((
+                            name,
+                            parts
+                                .headers
+                                .get_all(TEAM_HEADER)
+                                .iter()
+                                .map(|v| v.to_str().unwrap().to_owned())
+                                .collect(),
+                            parts
+                                .headers
+                                .get(ih2_cluster::control::CLUSTER_TOKEN_HEADER)
+                                .map(|v| v.to_str().unwrap().to_owned()),
+                            asked,
+                        ));
+                        if program == "absent" {
+                            let why = json!({"code": 502, "message": "absent: no such program"});
+                            return (StatusCode::BAD_GATEWAY, Json(why)).into_response();
+                        }
+                        let (relay, mut service) = tokio::io::duplex(4096);
+                        tokio::spawn(async move {
+                            let mut buffer = [0u8; 1024];
+                            loop {
+                                match service.read(&mut buffer).await {
+                                    Ok(0) | Err(_) => break,
+                                    // `exit` ends the program from its side.
+                                    Ok(n) if program == "exit" => {
+                                        service.write_all(&buffer[..n]).await.unwrap();
+                                        return;
+                                    }
+                                    Ok(n) => service.write_all(&buffer[..n]).await.unwrap(),
+                                }
+                            }
+                            let _ = ended.send(());
+                        });
+                        ih2_api::tcp_tunnel::accept_exec(
+                            Request::from_parts(parts, Body::empty()),
+                            relay,
+                        )
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _node = Owned(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    }));
+    store
+        .put_node(
+            &NodeInfo {
+                id: "only".into(),
+                api: format!("http://{address}"),
+                proxy: address,
+                capacity: 8,
+                running: 0,
+                heartbeat_ms: now_ms(),
+                version: "fixture".into(),
+                jwk: None,
+                templates: vec!["base".into()],
+                template_metadata: Default::default(),
+                wasm: false,
+                allocatable_cores: None,
+                cores_used: 0,
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    let digest = |key: &str| {
+        Sha256::digest(key.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let expires = chrono::Utc::now().timestamp() + 60;
+    let policies = json!([
+        {"sha256":digest("red-key"),"expires_at":expires,"scopes":["machines"],
+         "principal_id":"alice","team_id":"red"},
+        {"sha256":digest("sandbox-key"),"expires_at":expires,"scopes":["sandboxes"],
+         "principal_id":"bob","team_id":"red"},
+    ]);
+    let control = ControlPlane::new(
+        store.clone(),
+        ControlConfig {
+            api_key: None,
+            api_keys: ih2_cluster::keys::ApiKeyPolicy::from_json(&policies.to_string()).unwrap(),
+            access_audit: None,
+            cluster_token: Some(TOKEN.into()),
+            proxy_port: 3000,
+            create_timeout: Duration::from_secs(5),
+            identity_issuer: None,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = control::router(control.clone());
+    let _server = Owned(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+    let http = ih2_tls::http_client_builder().http1_only().build().unwrap();
+    // Every request also claims to be blue, which must not be forwarded.
+    let run = |machine: &str, key: &str, program: &str| {
+        http.post(format!("{base}/machines/{machine}/exec/stream"))
+            .header("x-api-key", key)
+            .header(TEAM_HEADER, "blue")
+            .header("connection", "upgrade")
+            .header("upgrade", ih2_api::tcp_tunnel::EXEC_PROTOCOL)
+            .json(&json!({"program": program, "args": ["a b", "\u{fc}"]}))
+    };
+
+    // Refused before any node is asked to run anything.
+    for (machine, key, status) in [
+        ("web-01", "wrong", 401),
+        ("web-01", "sandbox-key", 403),
+        ("vm-0000000000000002", "red-key", 404),
+        ("nothing", "red-key", 404),
+    ] {
+        let response = run(machine, key, "cat").send().await.unwrap();
+        assert_eq!(response.status(), status, "{machine} {key}");
+    }
+    let plain = http
+        .post(format!("{base}/machines/web-01/exec/stream"))
+        .header("x-api-key", "red-key")
+        .json(&json!({"program": "cat"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 400, "no upgrade asked for");
+    let large = "x".repeat((1 << 20) + 1);
+    let response = run("web-01", "red-key", &large).send().await.unwrap();
+    assert_eq!(response.status(), 400, "more than a node takes");
+    assert!(seen.lock().is_empty(), "{:?}", seen.lock());
+
+    // The team's own: bytes both ways, and hanging up reaches the node.
+    let response = run("web-01", "red-key", "cat").send().await.unwrap();
+    assert_eq!(response.status(), 101);
+    let mut stream = response.upgrade().await.unwrap();
+    let within = Duration::from_secs(10);
+    tokio::time::timeout(within, async {
+        let bytes: Vec<u8> = (0..65536).map(|n| (n % 251) as u8).collect();
+        let (mut from, mut to) = tokio::io::split(&mut stream);
+        let mut reply = vec![0u8; bytes.len()];
+        let (wrote, read) = tokio::join!(to.write_all(&bytes), from.read_exact(&mut reply));
+        wrote.unwrap();
+        read.unwrap();
+        assert_eq!(reply, bytes);
+    })
+    .await
+    .unwrap();
+    assert!(hung_up.try_recv().is_err(), "it is still running");
+    drop(stream);
+    tokio::time::timeout(within, hung_up.recv())
+        .await
+        .expect("the node hears that the caller has gone")
+        .unwrap();
+    assert_eq!(
+        *seen.lock(),
+        vec![(
+            "web-01".to_owned(),
+            vec!["red".to_owned()],
+            Some(TOKEN.to_owned()),
+            json!({"program": "cat", "args": ["a b", "\u{fc}"]}),
+        )]
+    );
+
+    // A program that ends: the caller has its last bytes, then the end.
+    let response = run("web-01", "red-key", "exit").send().await.unwrap();
+    let mut stream = response.upgrade().await.unwrap();
+    stream.write_all(b"last").await.unwrap();
+    let mut reply = Vec::new();
+    tokio::time::timeout(within, stream.read_to_end(&mut reply))
+        .await
+        .expect("the caller hears that the program has ended")
+        .unwrap();
+    assert_eq!(reply, b"last");
+
+    // One that cannot start says why, as the node says it.
+    let response = run("web-01", "red-key", "absent").send().await.unwrap();
+    assert_eq!(response.status(), 502);
+    let said: Value = response.json().await.unwrap();
+    assert_eq!(said["message"], "absent: no such program");
+}

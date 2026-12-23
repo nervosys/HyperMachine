@@ -47,8 +47,9 @@ impl IronHypervisorOntology {
             "send_machine_console_input",
             "get_machine_network_decisions",
         ];
-        let mut commands = vec![
+        let commands = vec![
             "exec_in_machine",
+            "stream_exec_in_machine",
             "list_machine_processes",
             "read_machine_file",
             "write_machine_file",
@@ -58,9 +59,6 @@ impl IronHypervisorOntology {
             "write_machine_run_stdin",
             "signal_machine_run",
         ];
-        if node {
-            commands.push("stream_exec_in_machine");
-        }
         let mut agents = vec![
             "list_machine_prompts",
             "start_machine_prompt",

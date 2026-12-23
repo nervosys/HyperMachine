@@ -854,6 +854,7 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
             "POST",
             format!("{m}/prompts/{{promptID}}/interrupt"),
         ),
+        ("stream_exec_in_machine", "POST", format!("{m}/exec/stream")),
         ("list_machine_ports", "GET", format!("{m}/ports")),
         ("publish_machine_port", "POST", format!("{m}/ports")),
         (
@@ -942,9 +943,8 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
         ("snapshot_sandbox", "POST", format!("{sb}/snapshots")),
         ("list_snapshots", "GET", "/snapshots".into()),
     ];
-    // Only the node serves a program's streams, conversations and the desktop.
+    // Only the node serves conversations and the desktop.
     let node_only: Vec<(&str, &str, String)> = vec![
-        ("stream_exec_in_machine", "POST", format!("{m}/exec/stream")),
         (
             "list_machine_conversations",
             "GET",
@@ -992,7 +992,7 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
             format!("{m}/desktop/actions"),
         ),
     ];
-    assert_eq!(shared.len(), 45);
+    assert_eq!(shared.len(), 46);
     let check = |id: &str, component: &str, method: &str, path: &str| {
         let op = onto
             .operations
@@ -1063,7 +1063,7 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
             .iter()
             .filter(|o| o.path.starts_with("/machines") && !o.id.starts_with("node_"))
             .count(),
-        35
+        36
     );
 
     // What each component's responses name.
