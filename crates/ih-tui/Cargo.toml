@@ -13,7 +13,7 @@ categories.workspace = true
 
 [dependencies]
 ratatui = "0.29"
-crossterm = "0.28"
+crossterm = "0.29"
 tokio = { workspace = true }
 reqwest = { workspace = true }
 ih2-tls = { path = "../ih2-tls", version = "1.2.0" }
