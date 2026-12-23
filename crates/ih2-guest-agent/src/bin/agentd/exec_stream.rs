@@ -141,14 +141,25 @@ impl Shared {
 }
 
 /// Wait up to `ms` for any of `events` on `fd`. An error counts as one.
+///
+/// A wait cut short by a signal is begun again: taken for silence, it would
+/// end [`relay`] with the last of the program's output unread.
 fn poll(fd: RawFd, events: libc::c_short, ms: libc::c_int) -> bool {
     let mut poll = libc::pollfd {
         fd,
         events,
         revents: 0,
     };
-    // SAFETY: one valid pollfd, for the length given.
-    unsafe { libc::poll(&mut poll, 1, ms) > 0 }
+    loop {
+        // SAFETY: one valid pollfd, for the length given.
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        if ready >= 0 {
+            return ready > 0;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return true;
+        }
+    }
 }
 
 /// Send what arrives on `pipe`, as `frame` wraps it, until it is closed, or
@@ -368,13 +379,14 @@ mod tests {
     }
 
     /// Past the answer: what was printed on each stream, and the last frame.
-    fn collect(mut host: UnixStream) -> (Vec<u8>, Vec<u8>, Option<Frame>) {
+    fn collect(host: UnixStream) -> (Vec<u8>, Vec<u8>, Option<Frame>) {
         let mut wire = Vec::new();
         let mut decoder = None;
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut chunk = vec![0; 65536];
         loop {
-            let n = host.read(&mut chunk).unwrap();
+            // Not `Read::read`: a signal to the test process may cut it short.
+            let n = read_fd(host.as_raw_fd(), &mut chunk).unwrap();
             if n == 0 {
                 return (out, err, None);
             }
