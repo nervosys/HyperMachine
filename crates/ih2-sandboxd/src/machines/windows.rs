@@ -7,13 +7,17 @@
 //! the filesystem and copies itself into it. The machine then boots from
 //! that disk as it does on Linux.
 //!
-//! Not here yet, and refused rather than ignored: a network, firmware boot
-//! from an image, snapshots, and growing a disk.
+//! It has no network device. Its network is an interface the guest's agent
+//! makes, whose frames come here over a Hyper-V socket, to the same gateway
+//! every sandbox and machine is behind.
+//!
+//! Not here yet, and refused rather than ignored: firmware boot from an
+//! image, snapshots, and growing a disk.
 
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
-use ih2_agent::hcs_guest::{self, HcsDisk, HcsGuest, HcsGuestConfig};
+use ih2_agent::hcs_guest::{self, HcsDisk, HcsGuest, HcsGuestConfig, HcsShare};
 use ih2_agent::{AgentVM, Capability, CapabilitySet};
 
 use super::{
@@ -50,8 +54,6 @@ $b umount /tmp/root
 pub(super) fn refusal(asked: &NewMachine) -> Option<&'static str> {
     if asked.image.is_some() {
         Some("a machine from a disk image needs a Linux node: this one boots templates only")
-    } else if asked.network.is_some() {
-        Some("a machine on a Windows node has no network yet; create it without one")
     } else {
         None
     }
@@ -122,6 +124,7 @@ pub(super) fn build_root(
                 read_only: true,
             },
         ],
+        shares: Vec::new(),
         gpu: false,
     };
     tokio::runtime::Handle::current().block_on(async {
@@ -147,12 +150,91 @@ pub(super) fn build_root(
     })
 }
 
+/// How long the guest may take to mount a folder or make its interface.
+const SET_UP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where WSL's Linux programs look for the Windows graphics driver, and so
+/// where the driver's own libraries do.
+const GPU_DRIVERS: &str = "/usr/lib/wsl/drivers";
+
+/// Put the driver's libraries where the guest's programs find them. Links,
+/// made again at each boot: the host's driver may have been updated.
+const GPU_SCRIPT: &str = r#"set -e
+b=/bin/busybox
+$b mkdir -p /usr/lib/wsl/lib /etc/ld.so.conf.d
+$b rm -f /usr/lib/wsl/lib/*
+for f in /run/ih-gpu/driver/* /run/ih-gpu/wsl/*; do $b ln -sf "$f" /usr/lib/wsl/lib/; done
+echo /usr/lib/wsl/lib > /etc/ld.so.conf.d/ih-gpu.conf
+if command -v ldconfig >/dev/null; then ldconfig; fi
+"#;
+
+/// The host's folders a guest needs to use its GPUs, and where each goes.
+fn gpu_folders() -> Result<Vec<(HcsShare, &'static str)>, String> {
+    let folder = |variable: &str, rest: &str| {
+        std::env::var_os(variable)
+            .map(|root| PathBuf::from(root).join(rest))
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| format!("sharing the GPUs: there is no {rest} in %{variable}%"))
+    };
+    let share = |name: &str, path| HcsShare {
+        name: format!("{}{name}", crate::shares::RESERVED),
+        path,
+        read_only: true,
+    };
+    Ok(vec![
+        (
+            share(
+                "gpu-store",
+                folder("SystemRoot", r"System32\DriverStore\FileRepository")?,
+            ),
+            GPU_DRIVERS,
+        ),
+        (
+            share("gpu-driver", folder("SystemRoot", r"System32\lxss\lib")?),
+            "/run/ih-gpu/driver",
+        ),
+        (
+            share("gpu-wsl", folder("ProgramFiles", r"WSL\lib")?),
+            "/run/ih-gpu/wsl",
+        ),
+    ])
+}
+
 /// Boot `machine` from its root disk. The caller holds [`super::OPS`].
 pub(super) async fn boot(
     state: &Arc<AppState>,
     machine: &Stored,
     slot: Slot,
 ) -> Result<(), String> {
+    // Decided at every boot: the node's rules and folders may have changed.
+    let spec = match &machine.network {
+        Some(network) => Some(network.decide(state).await?),
+        None => None,
+    };
+    crate::shares::check(&state.opts.shares, &machine.shares)?;
+    if machine.gpu && !state.opts.share_gpus {
+        return Err("this node does not share its GPUs (see --share-gpus)".into());
+    }
+    let mut mounts: Vec<(HcsShare, &str)> = machine
+        .shares
+        .iter()
+        .map(|mount| {
+            let share = HcsShare {
+                name: mount.name.clone(),
+                path: state.opts.shares[&mount.name].path.clone(),
+                read_only: mount.read_only,
+            };
+            (share, mount.path.as_str())
+        })
+        .collect();
+    // One folder may be mounted in two places, but is shared under a name of
+    // its own for each: one of them may be read-only.
+    for (i, (share, _)) in mounts.iter_mut().enumerate() {
+        share.name = format!("{}-{i}", share.name);
+    }
+    if machine.gpu {
+        mounts.extend(gpu_folders()?);
+    }
     let vm = start(HcsGuestConfig {
         kernel: kernel()?,
         initrd: None,
@@ -163,12 +245,20 @@ pub(super) async fn boot(
             path: dir_of(state, &machine.id).join(ROOT_DISK),
             read_only: false,
         }],
-        gpu: false,
+        shares: mounts.iter().map(|(share, _)| share.clone()).collect(),
+        gpu: machine.gpu,
     })
     .await?;
     answered(&vm).await?;
     // Shielded as a sandbox is, before anything is run in it.
     crate::guest_shields::push_now(state, &machine.id, &vm).await;
+    let network = match set_up(state, machine, &vm, &mounts, spec).await {
+        Ok(network) => network,
+        Err(e) => {
+            let _ = vm.stop().await;
+            return Err(e);
+        }
+    };
     live(|l| {
         l.insert(
             machine.id.clone(),
@@ -176,13 +266,88 @@ pub(super) async fn boot(
                 vm,
                 _slot: slot,
                 started_ms: now_ms(),
-                network: None,
+                network,
                 agent: true,
             },
         )
     });
     tracing::info!("machine {} is running", machine.name);
     Ok(())
+}
+
+/// Mount what was shared, and connect the network, in a guest that answers.
+async fn set_up(
+    state: &Arc<AppState>,
+    machine: &Stored,
+    vm: &AgentVM,
+    mounts: &[(HcsShare, &str)],
+    spec: Option<crate::NetworkSpec>,
+) -> Result<Option<crate::LiveNetwork>, String> {
+    for (share, path) in mounts {
+        vm.mount_share(
+            share.name.clone(),
+            (*path).to_string(),
+            share.read_only,
+            SET_UP_TIMEOUT,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if machine.gpu {
+        let done = vm
+            .exec_in_guest(
+                "/bin/sh",
+                &["-c".to_string(), GPU_SCRIPT.to_string()],
+                SET_UP_TIMEOUT,
+            )
+            .await
+            .map_err(|e| format!("setting up the GPUs: {e}"))?;
+        if done.exit_code != Some(0) {
+            return Err(format!("setting up the GPUs: {}", done.stderr.trim()));
+        }
+    }
+    let Some(spec) = spec else { return Ok(None) };
+    let gateway = crate::build_gateway(
+        state,
+        &machine.id,
+        crate::PrivateNetworks::Neither,
+        spec,
+        None,
+    )?;
+    let handle = gateway.handle();
+    let addresses = crate::GatewayConfig::default();
+    let (stream, early) = vm
+        .guest_network(
+            ih2_guest_agent::NetworkConfig {
+                address: addresses.guest,
+                prefix: addresses.prefix,
+                gateway: addresses.gateway,
+                dns: addresses.dns,
+                mtu: 1500,
+            },
+            SET_UP_TIMEOUT,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let link = crate::forwards::carry_stream(Arc::clone(state), machine.id.clone(), stream, early)
+        .await
+        .map_err(|e| format!("connecting the network: {e}"))?;
+    let name = machine.name.clone();
+    let bridge = tokio::spawn(async move {
+        match ih2_net::stream_link::carry(link, &gateway).await {
+            Ok(stats) => tracing::debug!("{name}: network link closed: {stats:?}"),
+            Err(e) => tracing::debug!("{name}: network link stopped: {e}"),
+        }
+    });
+    let network = crate::LiveNetwork {
+        gateway: handle,
+        bridge,
+    };
+    if let Err(e) = super::configure_network(vm, network.gateway.ca_pem().as_deref()).await {
+        network.bridge.abort();
+        return Err(e);
+    }
+    Ok(Some(network))
 }
 
 fn refused() -> Response {

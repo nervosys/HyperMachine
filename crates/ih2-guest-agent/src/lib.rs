@@ -278,6 +278,22 @@ pub enum Operation {
     /// ends the wait. [`OpResult::Failed`] if the port cannot be listened on.
     Listen { port: u16 },
 
+    /// Give the guest a network interface, `eth0`, and carry its Ethernet
+    /// frames over this connection both ways, each after its length (32-bit,
+    /// big-endian). For a guest with no network device of its own; the host
+    /// decides what the frames reach. The interface lasts as long as the
+    /// connection, and a new one replaces it.
+    Network(NetworkConfig),
+
+    /// Mount a folder the host shares, by the name it shares it under, at
+    /// `path`. The guest connects to the host's 9P server itself, over a
+    /// Hyper-V socket, so this works only where Windows runs the VM.
+    MountShare {
+        name: String,
+        path: String,
+        read_only: bool,
+    },
+
     /// Carry length-prefixed datagrams to IPv4 loopback UDP `port`.
     /// Acknowledgement confirms socket setup, not a listening peer.
     /// Framing is defined by [`datagram`]; host inactivity ends the session.
@@ -690,6 +706,18 @@ pub enum DirEntryKind {
     Symlink,
     /// A device, socket, FIFO...
     Other,
+}
+
+/// The interface [`Operation::Network`] makes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    pub address: std::net::Ipv4Addr,
+    pub prefix: u8,
+    /// The default route.
+    pub gateway: std::net::Ipv4Addr,
+    /// The resolver, unless the guest's own files name another.
+    pub dns: std::net::Ipv4Addr,
+    pub mtu: u16,
 }
 
 /// One filesystem entry, from `lstat` or `stat`.

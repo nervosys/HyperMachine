@@ -28,9 +28,13 @@
 #[cfg(target_os = "linux")]
 #[path = "agentd/exec_stream.rs"]
 mod exec_stream;
+
 #[cfg(target_os = "linux")]
 #[path = "agentd/hooks.rs"]
 mod hooks;
+#[cfg(target_os = "linux")]
+#[path = "agentd/network.rs"]
+mod network;
 #[cfg(target_os = "linux")]
 #[path = "agentd/shield.rs"]
 mod shield;
@@ -660,6 +664,9 @@ mod linux {
                     };
                     return super::exec_stream::serve(fd, request.id, program, prepared, &buf);
                 }
+                if let Operation::Network(config) = &request.op {
+                    return super::network::serve(fd, request.id, config, &buf);
+                }
                 // A listen takes it too: answered, then held until a guest
                 // program connects, then spliced.
                 if let Operation::Listen { port } = request.op {
@@ -1158,6 +1165,63 @@ mod linux {
         Ok(())
     }
 
+    /// The host's folder `name`, from the 9P server Windows runs for its VMs.
+    fn mount_share(name: &str, path: &str, read_only: bool) -> std::io::Result<()> {
+        const HOST: u32 = 2;
+        const PORT: u32 = 564;
+        let usable = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if name.is_empty() || !name.chars().all(usable) {
+            return Err(std::io::Error::other("not a share's name"));
+        }
+        // SAFETY: no pointers; the result is checked.
+        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // The kernel holds its own reference once mounted.
+        // SAFETY: a new descriptor nothing else owns.
+        let socket: std::os::fd::OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
+        // SAFETY: all zeroes is a valid `sockaddr_vm`.
+        let mut address: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+        address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+        address.svm_cid = HOST;
+        address.svm_port = PORT;
+        // SAFETY: an address of the size said, which outlives the call.
+        let connected = unsafe {
+            libc::connect(
+                fd,
+                (&raw const address).cast(),
+                std::mem::size_of_val(&address) as libc::socklen_t,
+            )
+        };
+        if connected < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // `cache=mmap`: without it a file cannot be mapped for writing, which
+        // linkers do. The size is the most the server agrees to.
+        let options = format!(
+            "trans=fd,rfdno={fd},wfdno={fd},version=9p2000.L,msize=262144,cache=mmap,aname={name}"
+        );
+        let c = |s: &str| std::ffi::CString::new(s).map_err(std::io::Error::other);
+        let (source, target, kind, options) = (c(name)?, c(path)?, c("9p")?, c(&options)?);
+        let flags = libc::MS_NOSUID | libc::MS_NODEV | if read_only { libc::MS_RDONLY } else { 0 };
+        // SAFETY: NUL-terminated strings that outlive the call.
+        let mounted = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                kind.as_ptr(),
+                flags,
+                options.as_ptr().cast(),
+            )
+        };
+        drop(socket);
+        if mounted < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Mount 9P over connection `fd` at `path`: the kernel reads and writes
     /// the socket from here on, and this call returns once it has attached.
     fn mount_volume(fd: libc::c_int, path: &str) -> std::io::Result<()> {
@@ -1326,9 +1390,22 @@ mod linux {
             Operation::Forward { .. }
             | Operation::Listen { .. }
             | Operation::ExecStream { .. }
+            | Operation::Network(_)
             | Operation::ForwardUdp { .. }
             | Operation::ForwardUdp6 { .. } => OpResult::Failed {
                 message: "this must be the connection's own request, not one of several".into(),
+            },
+            Operation::MountShare {
+                name,
+                path,
+                read_only,
+            } => match prepare_mount_point(&path)
+                .and_then(|()| mount_share(&name, &path, read_only).map_err(|e| e.to_string()))
+            {
+                Ok(()) => OpResult::Acknowledged,
+                Err(e) => OpResult::Failed {
+                    message: format!("mounting the shared folder {name} at {path}: {e}"),
+                },
             },
             // Served in `serve`, which owns the connection it takes.
             Operation::MountVolume { .. } => OpResult::Failed {

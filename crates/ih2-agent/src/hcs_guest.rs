@@ -89,6 +89,14 @@ pub struct HcsDisk {
     pub read_only: bool,
 }
 
+/// A folder of the host's, for the guest to mount by name.
+#[derive(Debug, Clone)]
+pub struct HcsShare {
+    pub name: String,
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
 /// How to start an [`HcsGuest`].
 #[derive(Debug, Clone)]
 pub struct HcsGuestConfig {
@@ -102,6 +110,8 @@ pub struct HcsGuestConfig {
     pub cpus: u32,
     pub memory_mb: u64,
     pub disks: Vec<HcsDisk>,
+    /// Folders the guest may mount. Windows serves them over a Hyper-V socket.
+    pub shares: Vec<HcsShare>,
     /// Share the host's GPUs with the guest. See the module's documentation.
     pub gpu: bool,
 }
@@ -255,6 +265,25 @@ fn document(config: &HcsGuestConfig, pipe: &str) -> Value {
                 "Processor": { "Count": config.cpus },
             },
             "Devices": devices,
+        },
+    })
+}
+
+/// The request that shares a folder with a running VM.
+fn share_request(share: &HcsShare) -> Value {
+    const READ_ONLY: u32 = 1;
+    // Linux modes, owners and links are kept beside each file, as WSL does.
+    const LINUX_METADATA: u32 = 4;
+    let flags = LINUX_METADATA | if share.read_only { READ_ONLY } else { 0 };
+    json!({
+        "ResourcePath": "VirtualMachine/Devices/Plan9/Shares",
+        "RequestType": "Add",
+        "Settings": {
+            "Name": share.name,
+            "AccessName": share.name,
+            "Port": 564,
+            "Flags": flags,
+            "Path": share.path,
         },
     })
 }
@@ -597,6 +626,12 @@ impl HcsGuest {
                 }),
             )?;
         }
+        for share in &config.shares {
+            self.modify(
+                &format!("sharing {}", share.path.display()),
+                &share_request(share),
+            )?;
+        }
         Ok(())
     }
 
@@ -705,6 +740,7 @@ mod tests {
             cpus: 2,
             memory_mb: 1024,
             disks: Vec::new(),
+            shares: Vec::new(),
             gpu: false,
         }
     }
@@ -733,6 +769,20 @@ mod tests {
         assert_eq!(disks["0"]["Path"], r"E:\root.vhdx");
         assert_eq!(disks["0"]["ReadOnly"], false);
         assert_eq!(disks["1"]["ReadOnly"], true);
+    }
+
+    #[test]
+    fn a_folder_is_shared_read_only_unless_it_may_be_written() {
+        let mut share = HcsShare {
+            name: "build".into(),
+            path: r"E:\build".into(),
+            read_only: true,
+        };
+        assert_eq!(share_request(&share)["Settings"]["Flags"], 5);
+        share.read_only = false;
+        let request = share_request(&share);
+        assert_eq!(request["Settings"]["Flags"], 4);
+        assert_eq!(request["Settings"]["Path"], r"E:\build");
     }
 
     #[test]

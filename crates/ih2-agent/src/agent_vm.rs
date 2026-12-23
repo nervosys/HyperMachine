@@ -1223,6 +1223,46 @@ impl AgentVM {
         .map_err(|e| AgentError::Script(format!("guest exec task failed: {e}")))?
     }
 
+    /// Give a guest that has no network device an interface: see
+    /// [`GuestAgent::network`].
+    ///
+    /// # Errors
+    ///
+    /// Requires the `GuestExec` capability; the guest could not make it.
+    pub async fn guest_network(
+        &self,
+        config: ih2_guest_agent::NetworkConfig,
+        timeout: Duration,
+    ) -> Result<(crate::guest_agent::VsockStream, Vec<u8>)> {
+        let target = self.guest_channel("give the guest a network")?;
+        tokio::task::spawn_blocking(move || target.connect(timeout)?.network(config, timeout))
+            .await
+            .map_err(|e| AgentError::Script(format!("guest network task failed: {e}")))?
+    }
+
+    /// Mount a folder the host shares with this VM: see
+    /// [`GuestAgent::mount_share`].
+    ///
+    /// # Errors
+    ///
+    /// Requires the `GuestExec` capability; the guest could not mount it.
+    pub async fn mount_share(
+        &self,
+        name: String,
+        path: String,
+        read_only: bool,
+        timeout: Duration,
+    ) -> Result<()> {
+        let target = self.guest_channel("mount a shared folder")?;
+        tokio::task::spawn_blocking(move || {
+            target
+                .connect(timeout)?
+                .mount_share(&name, &path, read_only, timeout)
+        })
+        .await
+        .map_err(|e| AgentError::Script(format!("guest mount task failed: {e}")))?
+    }
+
     /// The next connection a guest program makes to its TCP `port`, carried
     /// over vsock or Unix out to the host: see [`GuestAgent::listen`]. Returns
     /// once the guest listens, not when a program connects.

@@ -1518,6 +1518,49 @@ impl GuestAgent {
         }
     }
 
+    /// Give the guest a network interface whose Ethernet frames this
+    /// connection then carries, each after its 32-bit big-endian length: see
+    /// [`Operation::Network`]. The interface goes when the stream is closed.
+    ///
+    /// # Errors
+    ///
+    /// The guest could not make the interface, or the transport failed.
+    pub fn network(
+        self,
+        config: ih2_guest_agent::NetworkConfig,
+        timeout: Duration,
+    ) -> Result<(VsockStream, Vec<u8>)> {
+        self.forward_transport(Operation::Network(config), timeout)
+            .map_err(|e| unsupported_if_dropped("network", e))
+    }
+
+    /// Have the guest mount the host's folder shared as `name`: see
+    /// [`Operation::MountShare`].
+    ///
+    /// # Errors
+    ///
+    /// The guest's reason for refusing, or the transport failed.
+    pub fn mount_share(
+        mut self,
+        name: &str,
+        path: &str,
+        read_only: bool,
+        timeout: Duration,
+    ) -> Result<()> {
+        let op = Operation::MountShare {
+            name: name.to_string(),
+            path: path.to_string(),
+            read_only,
+        };
+        match self.request(op, timeout)? {
+            OpResult::Acknowledged => Ok(()),
+            OpResult::Failed { message } => Err(AgentError::Script(message)),
+            other => Err(AgentError::Script(format!(
+                "the guest answered a mount with {other:?}"
+            ))),
+        }
+    }
+
     /// Have the guest mount a volume at `path` over this connection, and
     /// give the connection up to whoever serves it: after the agent's answer
     /// every byte on it is 9P. Returns the channel and what already arrived

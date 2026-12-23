@@ -46,7 +46,10 @@ fn machine_schema(node: bool) -> Value {
         "agents": { "type": "array", "items": { "type": "string" } },
         "desktop": { "type": ["object", "null"], "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } } },
         "ports": { "type": "array", "items": { "type": "object", "properties": {
-            "hostPort": { "type": "integer" }, "guestPort": { "type": "integer" }, "proxy": { "type": "boolean" } } } }
+            "hostPort": { "type": "integer" }, "guestPort": { "type": "integer" }, "proxy": { "type": "boolean" } } } },
+        "shares": { "type": "array", "description": "folders of the host it mounts at each boot", "items": { "type": "object", "properties": {
+            "name": { "type": "string" }, "path": { "type": "string" }, "readOnly": { "type": "boolean" } } } },
+        "gpu": { "type": "boolean", "description": "whether the host's GPUs are shared with it" }
     });
     if !node {
         properties["nodeID"] = json!({
@@ -354,6 +357,12 @@ impl IronHypervisorOntology {
                         "allowInternetAccess": { "type": "boolean" },
                         "allowOut": { "type": "array", "items": { "type": "string" } },
                         "denyOut": { "type": "array", "items": { "type": "string" } } } },
+                "shares": { "type": "array", "description": "Windows nodes only: folders of the host to mount at each boot, of those the operator named with `--share` or `--share-ro`; any other name is refused, and a path of the host is never taken. What the guest writes to a writable one is written on the host",
+                    "items": { "type": "object", "required": ["name", "path"], "properties": {
+                        "name": { "type": "string" },
+                        "path": { "type": "string", "description": "absolute, in the guest" },
+                        "readOnly": { "type": "boolean", "default": false, "description": "must be true for a folder offered read-only" } } } },
+                "gpu": { "type": "boolean", "default": false, "description": "Windows nodes run with `--share-gpus` only: share every GPU of the host. The guest then talks to the host's graphics driver, a much larger surface than a VM otherwise has: not for code that is not trusted" },
                 "nodeID": { "type": "string", "description": "control plane only: place it on this node" }
             }
         });

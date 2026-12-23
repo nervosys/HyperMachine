@@ -77,12 +77,15 @@ pub(crate) async fn open(
         )
         .await;
     match opened {
-        Ok((stream, early)) => match crate::forwards::carry_exec(state, id, stream, early).await {
-            Ok(client) => {
-                ih2_api::tcp_tunnel::accept_exec(Request::from_parts(parts, Body::empty()), client)
+        Ok((stream, early)) => {
+            match crate::forwards::carry_stream(state, id, stream, early).await {
+                Ok(client) => ih2_api::tcp_tunnel::accept_exec(
+                    Request::from_parts(parts, Body::empty()),
+                    client,
+                ),
+                Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
             }
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-        },
+        }
         Err(e) => api_error(StatusCode::BAD_GATEWAY, e),
     }
 }

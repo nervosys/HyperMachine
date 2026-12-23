@@ -70,6 +70,7 @@ talking to a control plane.
 | `restartPolicy` | `always` | `always` boots it again when its guest reboots or crashes, at most 5 times in 5 minutes; `never` leaves it stopped. |
 | `start` | true | Start it once created. |
 | `network` | none | Give it a NIC. See [Networking](#networking). Without it the machine has no network device at all. |
+| `shares`, `gpu` | none | On a Windows node: [folders](#sharing-folders) of the host to mount, and the host's [GPUs](#gpus). Refused on Linux. |
 
 ## From a disk image
 
@@ -767,8 +768,32 @@ curl.exe -X POST localhost:3980/templates -d '{\"templateID\":\"debian\",\"image
   short-lived VM formats it and copies the template in.
 - **A guest that turns itself off** stays off. One that restarts or panics is
   started again by its restart policy.
-- **Refused for now:** `network`, `image`, snapshots and growing a disk. A
-  machine there has no network device.
+- **Network.** `network` works [as on Linux](#networking): the same egress
+  gateway and rules, and nothing can connect in. The guest has no network
+  device; its agent makes `eth0` and carries the frames over a Hyper-V socket.
+- **Refused for now:** `image`, snapshots and growing a disk.
+
+### Sharing folders
+
+A machine can mount folders of the host. The operator names them, and a machine
+asks for a name; no caller can give the node a path of the host.
+
+```powershell
+ih2-sandboxd --machine-dir D:\ih\machines --share build=E:\build --share-ro models=E:\models
+ih sandbox vm machine create dev-01 --template debian --share build=/mnt/e/build --share models=/mnt/models,ro
+```
+
+In the API it is `"shares":[{"name":"build","path":"/mnt/e/build","readOnly":false}]`.
+Any caller of the node may ask for any folder it offers. Windows serves the
+folder over 9P, which is slow for many small files: keep build output on the
+machine's own disk where you can.
+
+### GPUs
+
+`ih2-sandboxd --share-gpus` lets a machine ask for the host's GPUs (`"gpu": true`,
+or `--gpu`). It gets **every** GPU, as WSL does, with the driver's libraries in
+`/usr/lib/wsl/lib`. The guest then talks to the host's graphics driver, a much
+larger surface than a VM otherwise has. Do not run code you do not trust in one.
 
 ## How it boots
 

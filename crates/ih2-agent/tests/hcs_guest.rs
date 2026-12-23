@@ -89,6 +89,7 @@ async fn a_windows_run_vm_carries_programs_streams_byte_for_byte() {
         cpus: 2,
         memory_mb: 2048,
         disks: Vec::new(),
+        shares: Vec::new(),
         gpu: false,
     };
     let begun = Instant::now();

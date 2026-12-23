@@ -198,6 +198,12 @@ pub(crate) struct Stored {
     /// ports.rs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ports: Vec<ports::Published>,
+    /// Folders of the host it mounts at every boot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shares: Vec<crate::shares::Mount>,
+    /// Whether the host's GPUs are shared with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gpu: bool,
 }
 
 /// A machine's network: one NIC behind this node's egress gateway, which
@@ -346,6 +352,8 @@ fn describe(machine: &Stored) -> Value {
         "agents": machine.agents,
         "desktop": machine.desktop,
         "ports": machine.ports,
+        "shares": machine.shares,
+        "gpu": machine.gpu,
     })
 }
 
@@ -568,9 +576,13 @@ async fn boot_wasm(state: &Arc<AppState>, machine: &Stored, slot: Slot) -> Resul
 /// Unlike a sandbox's, this runs at every boot on a disk that persists, so it
 /// changes nothing it already did: the CA is appended to the trust bundle only
 /// when the bundle does not hold it.
-#[cfg(target_os = "linux")]
 async fn configure_network(vm: &AgentVM, ca: Option<&str>) -> Result<(), String> {
-    let mut script = String::from("mkdir -p /etc && ln -sf /proc/net/pnp /etc/resolv.conf");
+    // Where Windows runs the VM, its agent has named the resolver.
+    let mut script = String::from(if cfg!(windows) {
+        "true"
+    } else {
+        "mkdir -p /etc && ln -sf /proc/net/pnp /etc/resolv.conf"
+    });
     // A line of the certificate's base64 body: enough to recognise it by.
     let marker = ca.and_then(crate::guest_setup::ca_marker);
     if let (Some(ca), Some(marker)) = (ca, marker) {
@@ -1015,6 +1027,12 @@ pub(crate) struct NewMachine {
     /// A desktop, and computer use on it: `true` for the default size, or
     /// `{"width", "height"}`. For a machine from an image with `guestAgent`.
     desktop: Option<desktop::Asked>,
+    /// Folders to mount, of those the node's operator offers.
+    #[serde(default)]
+    shares: Vec<crate::shares::Mount>,
+    /// Share the host's GPUs with it, where the node's operator allows it.
+    #[serde(default)]
+    gpu: bool,
 }
 
 /// How many processors a new machine has, or why what was asked cannot be.
@@ -1062,6 +1080,18 @@ pub(crate) async fn create(
     #[cfg(windows)]
     if let Some(why) = windows::refusal(&req) {
         return api_error(StatusCode::NOT_IMPLEMENTED, why);
+    }
+    if cfg!(not(windows)) && (req.gpu || !req.shares.is_empty()) {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "sharing a folder or the GPUs with a machine needs a Windows node",
+        );
+    }
+    if req.gpu && !state.opts.share_gpus {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "this node does not share its GPUs (see --share-gpus)",
+        );
     }
     let team = match caller_team(&state, &headers) {
         Ok(team) => team,
@@ -1216,6 +1246,9 @@ pub(crate) async fn create(
             return api_error(StatusCode::BAD_REQUEST, format!("network: {e}"));
         }
     }
+    if let Err(e) = crate::shares::check(&state.opts.shares, &req.shares) {
+        return api_error(StatusCode::BAD_REQUEST, e);
+    }
     let node = Sizes::of(&state.opts);
     let cpus = if wasm {
         match req.cpus {
@@ -1261,6 +1294,8 @@ pub(crate) async fn create(
         agents,
         desktop,
         ports: Vec::new(),
+        shares: req.shares,
+        gpu: req.gpu,
     };
     let dir = dir_of(&state, &machine.id);
     if let Err(e) = std::fs::create_dir_all(root(&state)) {

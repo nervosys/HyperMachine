@@ -690,6 +690,14 @@ pub enum MachineCommand {
         /// Root disk size; the image is sparse [default: 8, or the image's size]
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=2048))]
         disk_gib: Option<u64>,
+        /// Mount a folder the node offers by name (its --share). `ro` makes
+        /// it read-only. Windows nodes only
+        #[arg(long = "share", value_name = "NAME=PATH[,ro]")]
+        shares: Vec<String>,
+        /// Share the host's GPUs with it, for code you trust. Windows nodes
+        /// run with --share-gpus only
+        #[arg(long)]
+        gpu: bool,
         /// Control plane only: the node to place it on
         #[arg(long)]
         node: Option<String>,
@@ -1969,6 +1977,8 @@ pub async fn run(args: VmArgs) -> Result<i32> {
                 cpus,
                 memory_mb,
                 disk_gib,
+                shares,
+                gpu,
                 node,
                 no_autostart,
                 restart,
@@ -2023,6 +2033,23 @@ pub async fn run(args: VmArgs) -> Result<i32> {
                 }
                 if let Some(memory_mb) = memory_mb {
                     body["memoryMB"] = json!(memory_mb);
+                }
+                if !shares.is_empty() {
+                    let shares: Result<Vec<Value>> = shares
+                        .iter()
+                        .map(|share| {
+                            let (name, path) = share.split_once('=').with_context(|| {
+                                format!("--share is NAME=PATH or NAME=PATH,ro, not {share:?}")
+                            })?;
+                            let read_only = path.ends_with(",ro");
+                            let path = path.strip_suffix(",ro").unwrap_or(path);
+                            Ok(json!({"name": name, "path": path, "readOnly": read_only}))
+                        })
+                        .collect();
+                    body["shares"] = json!(shares?);
+                }
+                if gpu {
+                    body["gpu"] = json!(true);
                 }
                 if let Some(node) = node {
                     body["nodeID"] = json!(node);
