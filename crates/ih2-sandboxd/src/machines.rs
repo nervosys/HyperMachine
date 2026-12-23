@@ -51,7 +51,6 @@ mod root_disk;
 pub(crate) mod runs;
 #[cfg(target_os = "linux")]
 pub(crate) mod snapshot_files;
-#[cfg(target_os = "linux")]
 pub(crate) mod snapshots;
 #[cfg(windows)]
 mod windows;
@@ -60,7 +59,7 @@ use root_disk::build_root;
 #[cfg(windows)]
 use windows::build_root;
 #[cfg(windows)]
-pub(crate) use windows::{snapshot_files, snapshots};
+pub(crate) use windows::snapshot_files;
 
 /// A machine's root disk, in its directory.
 #[cfg(target_os = "linux")]

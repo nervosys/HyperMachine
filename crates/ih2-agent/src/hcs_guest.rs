@@ -46,9 +46,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::Storage::Vhd::{
-    CreateVirtualDisk, CREATE_VIRTUAL_DISK_FLAG_NONE, CREATE_VIRTUAL_DISK_PARAMETERS,
+    CreateVirtualDisk, GetVirtualDiskInformation, OpenVirtualDisk, ResizeVirtualDisk,
+    CREATE_VIRTUAL_DISK_FLAG_NONE, CREATE_VIRTUAL_DISK_PARAMETERS,
     CREATE_VIRTUAL_DISK_PARAMETERS_0, CREATE_VIRTUAL_DISK_PARAMETERS_0_1,
-    CREATE_VIRTUAL_DISK_VERSION_2, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
+    CREATE_VIRTUAL_DISK_VERSION_2, GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_SIZE,
+    OPEN_VIRTUAL_DISK_FLAG_NONE, OPEN_VIRTUAL_DISK_PARAMETERS, OPEN_VIRTUAL_DISK_VERSION_2,
+    RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS,
+    RESIZE_VIRTUAL_DISK_PARAMETERS_0, RESIZE_VIRTUAL_DISK_PARAMETERS_0_0,
+    RESIZE_VIRTUAL_DISK_VERSION_1, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
     VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
 use windows_sys::Win32::System::HostComputeSystem::{
@@ -184,6 +189,91 @@ pub fn create_vhdx(path: &Path, bytes: u64) -> Result<()> {
     // file.
     drop(unsafe { OwnedHandle::from_raw_handle(handle) });
     Ok(())
+}
+
+/// Make the disk at `path` at least `bytes` long, and say how long it is. It
+/// is never made shorter, and what is on it stays; the new end reads as zeros
+/// and takes no room until it is written.
+///
+/// # Errors
+///
+/// The disk is not one, is in use, or could not be made longer.
+pub fn grow_vhdx(path: &Path, bytes: u64) -> Result<u64> {
+    let said = |doing: &str, code: u32| {
+        AgentError::Script(format!(
+            "{doing} the disk {}: {}",
+            path.display(),
+            std::io::Error::from_raw_os_error(code as i32)
+        ))
+    };
+    let kind = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
+        Version: OPEN_VIRTUAL_DISK_VERSION_2,
+        ..Default::default()
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: NUL-terminated path, parameters of the version they say (all
+    // zero: read and write), and a place for the handle.
+    let code = unsafe {
+        OpenVirtualDisk(
+            &kind,
+            wide(path).as_ptr(),
+            VIRTUAL_DISK_ACCESS_NONE,
+            OPEN_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            &mut handle,
+        )
+    };
+    if code != 0 {
+        return Err(said("opening", code));
+    }
+    // SAFETY: a new handle nothing else owns.
+    let disk = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut info = GET_VIRTUAL_DISK_INFO {
+        Version: GET_VIRTUAL_DISK_INFO_SIZE,
+        ..Default::default()
+    };
+    let mut length = std::mem::size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
+    // SAFETY: an open disk, and a buffer of the length said.
+    let code = unsafe {
+        GetVirtualDiskInformation(
+            disk.as_raw_handle(),
+            &mut length,
+            &mut info,
+            std::ptr::null_mut(),
+        )
+    };
+    if code != 0 {
+        return Err(said("measuring", code));
+    }
+    // SAFETY: the size is what was asked for, so it is what was written.
+    let now = unsafe { info.Anonymous.Size.VirtualSize };
+    if now >= bytes {
+        return Ok(now);
+    }
+    let parameters = RESIZE_VIRTUAL_DISK_PARAMETERS {
+        Version: RESIZE_VIRTUAL_DISK_VERSION_1,
+        Anonymous: RESIZE_VIRTUAL_DISK_PARAMETERS_0 {
+            Version1: RESIZE_VIRTUAL_DISK_PARAMETERS_0_0 { NewSize: bytes },
+        },
+    };
+    // SAFETY: an open disk, parameters of the version they say, and no
+    // OVERLAPPED, so it is done when this returns.
+    let code = unsafe {
+        ResizeVirtualDisk(
+            disk.as_raw_handle(),
+            RESIZE_VIRTUAL_DISK_FLAG_NONE,
+            &parameters,
+            std::ptr::null(),
+        )
+    };
+    if code != 0 {
+        return Err(said("growing", code));
+    }
+    Ok(bytes)
 }
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
@@ -806,6 +896,26 @@ mod tests {
         assert!(head.len() < 64 << 20, "{} bytes", head.len());
         assert!(create_vhdx(&path, 1 << 30).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), head);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_grows_and_never_shrinks() {
+        let dir = std::env::temp_dir().join(format!("ih2-vhdx-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("root.vhdx");
+        create_vhdx(&path, 1 << 30).unwrap();
+        assert_eq!(grow_vhdx(&path, 0).unwrap(), 1 << 30);
+        assert_eq!(grow_vhdx(&path, 40 << 30).unwrap(), 40 << 30);
+        // Asked again, and asked for less: it stays as long as it is.
+        assert_eq!(grow_vhdx(&path, 40 << 30).unwrap(), 40 << 30);
+        assert_eq!(grow_vhdx(&path, 2 << 30).unwrap(), 40 << 30);
+        assert!(std::fs::metadata(&path).unwrap().len() < 64 << 20);
+        let other = dir.join("not-a-disk.vhdx");
+        std::fs::write(&other, b"text").unwrap();
+        assert!(grow_vhdx(&other, 1 << 30).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"text");
+        assert!(grow_vhdx(&dir.join("absent.vhdx"), 1 << 30).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

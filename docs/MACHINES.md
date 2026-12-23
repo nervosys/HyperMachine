@@ -771,7 +771,13 @@ curl.exe -X POST localhost:3980/templates -d '{\"templateID\":\"debian\",\"image
 - **Network.** `network` works [as on Linux](#networking): the same egress
   gateway and rules, and nothing can connect in. The guest has no network
   device; its agent makes `eth0` and carries the frames over a Hyper-V socket.
-- **Refused for now:** `image`, snapshots and growing a disk.
+- **Growing a disk** works [as on Linux](#resizing) and needs `--guest-kit`: a
+  short-lived VM checks the filesystem and grows it, with WSL's own tools.
+- **Snapshots** are taken, listed, restored and deleted [as on
+  Linux](#snapshots). Each is a whole copy of `root.vhdx`, so it costs what the
+  machine has ever written, not what differs.
+- **Refused for now:** `image`, and downloading a snapshot's disk or reading
+  its files.
 
 ### Sharing folders
 

@@ -18,6 +18,7 @@
 //!   grows the disk and leaves them alone: a cloud image grows its own root
 //!   partition when it boots, and any other is grown from inside.
 
+#[cfg(target_os = "linux")]
 use std::path::Path as FsPath;
 
 use axum::http::HeaderMap;
@@ -144,11 +145,6 @@ fn grow(image: &FsPath, gib: u64, filesystem: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn grow(_image: &FsPath, _gib: u64, _filesystem: bool) -> Result<(), String> {
-    Err("growing a machine's disk is not available on a Windows node yet".into())
-}
-
 /// `PATCH /machines/{name}`.
 pub(crate) async fn patch(
     State(state): State<Arc<AppState>>,
@@ -175,8 +171,19 @@ pub(crate) async fn patch(
     }
     if next.disk_gib > machine.disk_gib {
         let image = dir_of(&state, &machine.id).join(super::ROOT_DISK);
-        let (gib, filesystem) = (next.disk_gib, machine.image.is_none());
-        match tokio::task::spawn_blocking(move || grow(&image, gib, filesystem)).await {
+        let gib = next.disk_gib;
+        #[cfg(target_os = "linux")]
+        let work = {
+            let filesystem = machine.image.is_none();
+            move || grow(&image, gib, filesystem)
+        };
+        // Every machine here is from a template: its filesystem is the node's.
+        #[cfg(windows)]
+        let work = {
+            let kit = state.opts.guest_kit.clone();
+            move || super::windows::grow_root(kit.as_deref(), &image, gib)
+        };
+        match tokio::task::spawn_blocking(work).await {
             Ok(Ok(())) => {}
             Ok(Err(why)) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, why),
             Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
