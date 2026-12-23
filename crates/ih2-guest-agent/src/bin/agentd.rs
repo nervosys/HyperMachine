@@ -164,6 +164,44 @@ mod linux {
         }
     }
 
+    /// Give `dev` the names every Linux system has there and devtmpfs does
+    /// not: links to a process's own streams, and shared memory. What is
+    /// there already is kept. Programs are told to read `/dev/stdin`, and
+    /// without the link they cannot.
+    fn complete_dev(dev: &std::path::Path) -> std::io::Result<()> {
+        for (name, target) in [
+            ("fd", "/proc/self/fd"),
+            ("stdin", "/proc/self/fd/0"),
+            ("stdout", "/proc/self/fd/1"),
+            ("stderr", "/proc/self/fd/2"),
+        ] {
+            match std::os::unix::fs::symlink(target, dev.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        match std::fs::create_dir(dev.join("shm")) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            made => made,
+        }
+    }
+
+    /// [`complete_dev`], and a filesystem of its own for shared memory unless
+    /// something set that up.
+    fn set_up_dev() -> std::io::Result<()> {
+        let shm = std::path::Path::new("/dev/shm");
+        let had = shm.exists();
+        complete_dev(std::path::Path::new("/dev"))?;
+        if had {
+            return Ok(());
+        }
+        mount_one(&MountSpec {
+            source: "tmpfs",
+            target: "/dev/shm",
+            fstype: "tmpfs",
+        })
+    }
+
     fn mount_one(spec: &MountSpec) -> std::io::Result<()> {
         use std::ffi::CString;
         let nul = |s: &str| {
@@ -278,6 +316,20 @@ mod linux {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             dir
+        }
+
+        #[test]
+        fn dev_gets_the_usual_links_and_keeps_what_it_has() {
+            let dev = scratch("dev");
+            std::fs::write(dev.join("stdout"), "kept").unwrap();
+            for _ in 0..2 {
+                complete_dev(&dev).unwrap();
+            }
+            let link = std::fs::read_link(dev.join("stdin")).unwrap();
+            assert_eq!(link, std::path::Path::new("/proc/self/fd/0"));
+            assert!(dev.join("shm").is_dir());
+            assert_eq!(std::fs::read_to_string(dev.join("stdout")).unwrap(), "kept");
+            let _ = std::fs::remove_dir_all(&dev);
         }
 
         #[test]
@@ -432,6 +484,13 @@ mod linux {
             match unix {
                 Some(_) => reap_as_init(),
                 None => become_init(),
+            }
+        }
+        // Whichever init ran before this. In a sandbox of namespaces `/dev` is
+        // the host's to make, and it has them.
+        if unix.is_none() {
+            if let Err(e) = set_up_dev() {
+                eprintln!("ih2-guest-agentd: completing /dev: {e}");
             }
         }
         let listener = match &unix {
