@@ -265,6 +265,130 @@ impl Drop for VsockChannel {
     }
 }
 
+/// The socket under a [`VsockStream`] that is not a virtual device of ours.
+#[cfg(unix)]
+type HostSocket = std::os::unix::net::UnixStream;
+/// A Hyper-V socket. Winsock's stream calls work on any stream socket, so
+/// the standard library's TCP type carries it.
+#[cfg(windows)]
+type HostSocket = std::net::TcpStream;
+
+/// A connection to the agent in a VM Windows runs, over a Hyper-V socket: a
+/// vsock port, to the guest. Non-blocking, as `UnixChannel` is.
+#[cfg(windows)]
+pub struct HvSocketChannel {
+    stream: std::net::TcpStream,
+    open: bool,
+}
+
+#[cfg(windows)]
+impl HvSocketChannel {
+    /// Connect to vsock `port` in the VM `vm`, trying until `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::Timeout`] if nothing accepted in time: the guest may
+    /// not be running, may still be booting, or may have nothing listening.
+    pub fn connect(vm: windows_sys::core::GUID, port: u32, timeout: Duration) -> Result<Self> {
+        let deadline = deadline_in(timeout);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match Self::connect_once(vm, port, left) {
+                Ok(stream) => {
+                    stream
+                        .set_nonblocking(true)
+                        .map_err(|e| AgentError::Script(format!("agent socket: {e}")))?;
+                    return Ok(Self { stream, open: true });
+                }
+                Err(e) if Instant::now() + POLL_INTERVAL >= deadline => {
+                    return Err(AgentError::Timeout(format!(
+                        "no answer from a guest agent on vsock port {port} within {timeout:?} \
+                         (last: {e}). The guest may not be running, may still be booting, or \
+                         may not be running ih2-guest-agentd"
+                    )));
+                }
+                Err(_) => std::thread::sleep(POLL_INTERVAL),
+            }
+        }
+    }
+
+    fn connect_once(
+        vm: windows_sys::core::GUID,
+        port: u32,
+        timeout: Duration,
+    ) -> std::io::Result<std::net::TcpStream> {
+        use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        use windows_sys::Win32::Networking::WinSock::{
+            connect, setsockopt, WSASocketW, AF_HYPERV, INVALID_SOCKET, SOCK_STREAM,
+            WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+        };
+        use windows_sys::Win32::System::Hypervisor::{
+            HVSOCKET_CONNECT_TIMEOUT, HV_PROTOCOL_RAW, SOCKADDR_HV,
+        };
+        // The standard library starts Winsock when it first makes a socket.
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| drop(std::net::UdpSocket::bind(("127.0.0.1", 0))));
+
+        // SAFETY: no pointers but a null protocol description.
+        let raw = unsafe {
+            WSASocketW(
+                i32::from(AF_HYPERV),
+                SOCK_STREAM,
+                HV_PROTOCOL_RAW as i32,
+                std::ptr::null(),
+                0,
+                WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+            )
+        };
+        if raw == INVALID_SOCKET {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a new socket nothing else owns.
+        let stream = unsafe { std::net::TcpStream::from_raw_socket(raw as _) };
+        let raw = stream.as_raw_socket() as usize;
+        let ms = u32::try_from(timeout.as_millis())
+            .unwrap_or(u32::MAX)
+            .clamp(1, 5_000);
+        let address = SOCKADDR_HV {
+            Family: AF_HYPERV,
+            Reserved: 0,
+            VmId: vm,
+            ServiceId: vsock_service(port),
+        };
+        // SAFETY: an option of four bytes, and an address of the size given.
+        let failed = unsafe {
+            setsockopt(
+                raw,
+                HV_PROTOCOL_RAW as i32,
+                HVSOCKET_CONNECT_TIMEOUT as i32,
+                std::ptr::from_ref(&ms).cast(),
+                4,
+            ) != 0
+                || connect(
+                    raw,
+                    std::ptr::from_ref(&address).cast(),
+                    std::mem::size_of::<SOCKADDR_HV>() as i32,
+                ) != 0
+        };
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(stream)
+    }
+}
+
+/// The Hyper-V socket service that is vsock `port` to a Linux guest:
+/// `<port>-facb-11e6-bd58-64006a7986d3`.
+#[cfg(windows)]
+fn vsock_service(port: u32) -> windows_sys::core::GUID {
+    windows_sys::core::GUID {
+        data1: port,
+        data2: 0xfacb,
+        data3: 0x11e6,
+        data4: [0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3],
+    }
+}
+
 /// A connection to an agent over a Unix socket: a sandbox of namespaces.
 ///
 /// Non-blocking, as [`VsockChannel`] is in effect: `send` takes what the
@@ -492,7 +616,75 @@ impl GuestChannel for UnixChannel {
     fn into_stream(self: Box<Self>) -> Option<VsockStream> {
         self.stream.set_nonblocking(false).ok()?;
         Some(VsockStream {
-            inner: StreamBackend::Unix(Arc::new(UnixStreamInner {
+            inner: StreamBackend::Host(Arc::new(HostStreamInner {
+                stream: self.stream,
+                read_open: std::sync::atomic::AtomicBool::new(self.open),
+                write_open: std::sync::atomic::AtomicBool::new(self.open),
+            })),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl GuestChannel for HvSocketChannel {
+    fn send(&mut self, data: &[u8]) -> Result<usize> {
+        use std::io::Write;
+        match self.stream.write(data) {
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(0),
+            Err(e) => {
+                self.open = false;
+                Err(AgentError::Script(format!("agent socket: {e}")))
+            }
+        }
+    }
+
+    fn recv(&mut self) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut received = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => {
+                    self.open = false;
+                    return Ok(received);
+                }
+                Ok(n) => received.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(received),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.open = false;
+                    return Err(AgentError::Script(format!("agent socket: {e}")));
+                }
+            }
+        }
+    }
+
+    fn open(&self) -> bool {
+        self.open
+    }
+
+    fn wait(&mut self, timeout: Duration) {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{WSAPoll, POLLRDNORM, WSAPOLLFD};
+        let mut poll = WSAPOLLFD {
+            fd: self.stream.as_raw_socket() as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: one valid WSAPOLLFD, for the length given.
+        if unsafe { WSAPoll(&mut poll, 1, ms) } < 0 {
+            // It did not wait: do not spin.
+            std::thread::sleep(timeout.min(POLL_INTERVAL));
+        }
+    }
+
+    fn into_stream(self: Box<Self>) -> Option<VsockStream> {
+        self.stream.set_nonblocking(false).ok()?;
+        Some(VsockStream {
+            inner: StreamBackend::Host(Arc::new(HostStreamInner {
                 stream: self.stream,
                 read_open: std::sync::atomic::AtomicBool::new(self.open),
                 write_open: std::sync::atomic::AtomicBool::new(self.open),
@@ -534,7 +726,7 @@ impl GuestChannel for VsockChannel {
     }
 }
 
-/// A guest connection (vsock or Unix socket) as a byte stream, for two
+/// A guest connection (vsock, Unix or Hyper-V socket) as a byte stream, for two
 /// threads at once: one reading, one writing. Closed when the last clone goes.
 #[derive(Clone)]
 pub struct VsockStream {
@@ -544,8 +736,8 @@ pub struct VsockStream {
 #[derive(Clone)]
 enum StreamBackend {
     Vsock(Arc<StreamInner>),
-    #[cfg(unix)]
-    Unix(Arc<UnixStreamInner>),
+    #[cfg(any(unix, windows))]
+    Host(Arc<HostStreamInner>),
 }
 
 struct StreamInner {
@@ -562,17 +754,17 @@ impl Drop for StreamInner {
     }
 }
 
-#[cfg(unix)]
-struct UnixStreamInner {
-    stream: std::os::unix::net::UnixStream,
+#[cfg(any(unix, windows))]
+struct HostStreamInner {
+    stream: HostSocket,
     /// Whether the guest->host read half has not yet observed EOF or error.
     read_open: std::sync::atomic::AtomicBool,
     /// Whether the host->guest write half has not yet been shut down or errored.
     write_open: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(unix)]
-impl Drop for UnixStreamInner {
+#[cfg(any(unix, windows))]
+impl Drop for HostStreamInner {
     fn drop(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
@@ -600,8 +792,8 @@ impl VsockStream {
                 }
                 inner.progress.wait_past(seen, Duration::from_secs(1));
             },
-            #[cfg(unix)]
-            StreamBackend::Unix(inner) => {
+            #[cfg(any(unix, windows))]
+            StreamBackend::Host(inner) => {
                 use std::io::Read;
                 let mut buf = vec![0u8; 64 * 1024];
                 loop {
@@ -664,8 +856,8 @@ impl VsockStream {
                 }
                 Ok(())
             }
-            #[cfg(unix)]
-            StreamBackend::Unix(inner) => {
+            #[cfg(any(unix, windows))]
+            StreamBackend::Host(inner) => {
                 use std::io::Write;
                 (&inner.stream).write_all(data).map_err(|e| {
                     inner
@@ -685,8 +877,8 @@ impl VsockStream {
                 inner.device.lock().state(inner.id),
                 Some(VsockConnectionState::Established)
             ),
-            #[cfg(unix)]
-            StreamBackend::Unix(inner) => {
+            #[cfg(any(unix, windows))]
+            StreamBackend::Host(inner) => {
                 inner.read_open.load(std::sync::atomic::Ordering::Relaxed)
                     || inner.write_open.load(std::sync::atomic::Ordering::Relaxed)
             }
@@ -699,8 +891,8 @@ impl VsockStream {
             StreamBackend::Vsock(inner) => {
                 let _ = inner.device.lock().close(inner.id);
             }
-            #[cfg(unix)]
-            StreamBackend::Unix(inner) => {
+            #[cfg(any(unix, windows))]
+            StreamBackend::Host(inner) => {
                 inner
                     .read_open
                     .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -719,8 +911,8 @@ impl VsockStream {
                 inner.device.lock().shutdown_write(inner.id)?;
                 Ok(())
             }
-            #[cfg(unix)]
-            StreamBackend::Unix(inner) => {
+            #[cfg(any(unix, windows))]
+            StreamBackend::Host(inner) => {
                 inner
                     .write_open
                     .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -824,6 +1016,23 @@ impl GuestAgent {
     /// Connect to the agent in a guest over `device`.
     pub fn over_vsock(device: Arc<Mutex<VsockDevice>>, timeout: Duration) -> Result<Self> {
         Ok(Self::new(Box::new(VsockChannel::connect(device, timeout)?)))
+    }
+
+    /// Connect to the agent on vsock `port` of the VM `vm`, which Windows
+    /// runs (see [`crate::hcs_guest`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`HvSocketChannel::connect`].
+    #[cfg(windows)]
+    pub fn over_hvsocket(
+        vm: windows_sys::core::GUID,
+        port: u32,
+        timeout: Duration,
+    ) -> Result<Self> {
+        Ok(Self::new(Box::new(HvSocketChannel::connect(
+            vm, port, timeout,
+        )?)))
     }
 
     /// Connect to an agent listening on the Unix socket at `path`: a sandbox
@@ -1237,6 +1446,36 @@ impl GuestAgent {
         self.forward_transport(Operation::Listen { port }, timeout)
     }
 
+    /// Run a program with its streams carried over this connection as raw
+    /// bytes: see [`Operation::ExecStream`]. Returns the stream, which
+    /// carries [`ih2_guest_agent::exec_stream`] frames, and what already
+    /// arrived past the answer. Dropping it before the program has ended
+    /// kills the program.
+    ///
+    /// # Errors
+    ///
+    /// The program could not be started, the agent predates this (see
+    /// [`is_unsupported_op`]), or the transport failed.
+    pub fn exec_stream(
+        self,
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        envs: std::collections::BTreeMap<String, String>,
+        user: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(VsockStream, Vec<u8>)> {
+        let op = Operation::ExecStream {
+            program: program.to_string(),
+            args: args.to_vec(),
+            cwd: cwd.map(str::to_string),
+            envs,
+            user: user.map(str::to_string),
+        };
+        self.forward_transport(op, timeout)
+            .map_err(|e| unsupported_if_dropped("exec_stream", e))
+    }
+
     /// Open a framed IPv4 loopback UDP session. Setup does not prove a listener.
     ///
     /// # Errors
@@ -1275,6 +1514,49 @@ impl GuestAgent {
             OpResult::Failed { message } => Err(AgentError::Script(message)),
             other => Err(AgentError::Script(format!(
                 "the guest answered a forward with {other:?}"
+            ))),
+        }
+    }
+
+    /// Give the guest a network interface whose Ethernet frames this
+    /// connection then carries, each after its 32-bit big-endian length: see
+    /// [`Operation::Network`]. The interface goes when the stream is closed.
+    ///
+    /// # Errors
+    ///
+    /// The guest could not make the interface, or the transport failed.
+    pub fn network(
+        self,
+        config: ih2_guest_agent::NetworkConfig,
+        timeout: Duration,
+    ) -> Result<(VsockStream, Vec<u8>)> {
+        self.forward_transport(Operation::Network(config), timeout)
+            .map_err(|e| unsupported_if_dropped("network", e))
+    }
+
+    /// Have the guest mount the host's folder shared as `name`: see
+    /// [`Operation::MountShare`].
+    ///
+    /// # Errors
+    ///
+    /// The guest's reason for refusing, or the transport failed.
+    pub fn mount_share(
+        mut self,
+        name: &str,
+        path: &str,
+        read_only: bool,
+        timeout: Duration,
+    ) -> Result<()> {
+        let op = Operation::MountShare {
+            name: name.to_string(),
+            path: path.to_string(),
+            read_only,
+        };
+        match self.request(op, timeout)? {
+            OpResult::Acknowledged => Ok(()),
+            OpResult::Failed { message } => Err(AgentError::Script(message)),
+            other => Err(AgentError::Script(format!(
+                "the guest answered a mount with {other:?}"
             ))),
         }
     }

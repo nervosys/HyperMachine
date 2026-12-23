@@ -16,6 +16,28 @@ pub const PROTOCOL: &str = "ih2-tcp/1";
 /// when the program connects, and the program's bytes follow.
 pub const REVERSE_PROTOCOL: &str = "ih2-reverse/1";
 
+/// A program in a machine, its streams carried as
+/// [`ih2_guest_agent::exec_stream`] frames.
+pub const EXEC_PROTOCOL: &str = "ih2-exec/1";
+
+/// Whether `request` asks for [`EXEC_PROTOCOL`]. Unlike the other tunnels it
+/// is a `POST`: its body says what to run, which does not belong in a URL.
+pub fn validate_exec(request: &Request) -> Result<(), &'static str> {
+    if request.method() == Method::POST && asks_for(request, EXEC_PROTOCOL) {
+        Ok(())
+    } else {
+        Err("use an HTTP/1.1 POST with Connection: Upgrade and Upgrade: ih2-exec/1")
+    }
+}
+
+/// [`accept`], for [`EXEC_PROTOCOL`]. The body has been read by now.
+pub fn accept_exec<T>(request: Request, backend: T) -> Response
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    accept_protocol(request, backend, EXEC_PROTOCOL)
+}
+
 /// [`validate`], for [`REVERSE_PROTOCOL`].
 pub fn validate_reverse(request: &Request) -> Result<(), &'static str> {
     validate_protocol(request, REVERSE_PROTOCOL)
@@ -34,7 +56,8 @@ pub fn validate(request: &Request) -> Result<(), &'static str> {
     validate_protocol(request, PROTOCOL)
 }
 
-pub(crate) fn validate_protocol(request: &Request, protocol: &str) -> Result<(), &'static str> {
+/// Whether `request` is HTTP/1.1 and asks to be upgraded to `protocol`.
+fn asks_for(request: &Request, protocol: &str) -> bool {
     let upgrade = request
         .headers()
         .get(header::UPGRADE)
@@ -49,18 +72,17 @@ pub(crate) fn validate_protocol(request: &Request, protocol: &str) -> Result<(),
                     .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
             })
         });
+    request.version() == Version::HTTP_11 && upgrade == Some(protocol) && connection
+}
+
+pub(crate) fn validate_protocol(request: &Request, protocol: &str) -> Result<(), &'static str> {
     let has_body = request.headers().contains_key(header::TRANSFER_ENCODING)
         || request
             .headers()
             .get_all(header::CONTENT_LENGTH)
             .iter()
             .any(|v| v != "0");
-    if request.method() != Method::GET
-        || request.version() != Version::HTTP_11
-        || upgrade != Some(protocol)
-        || !connection
-        || has_body
-    {
+    if request.method() != Method::GET || !asks_for(request, protocol) || has_body {
         return Err(
             "use a bodyless HTTP/1.1 GET with Connection: Upgrade and the required tunnel protocol",
         );
@@ -133,6 +155,24 @@ mod tests {
                 && length == "0";
             assert_eq!(validate(&request).is_ok(), valid);
         }
+    }
+
+    #[test]
+    fn a_program_is_asked_for_with_a_post_that_may_have_a_body() {
+        let asks = |method: Method, protocol: &str| {
+            let request = Request::builder()
+                .method(method)
+                .version(Version::HTTP_11)
+                .header("upgrade", protocol)
+                .header("connection", "upgrade")
+                .header("content-length", "17")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            validate_exec(&request).is_ok()
+        };
+        assert!(asks(Method::POST, EXEC_PROTOCOL));
+        assert!(!asks(Method::GET, EXEC_PROTOCOL));
+        assert!(!asks(Method::POST, PROTOCOL));
     }
 
     #[tokio::test]

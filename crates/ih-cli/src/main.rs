@@ -69,6 +69,10 @@ enum Commands {
         command: T2Commands,
     },
 
+    /// Run a program in a running machine, with this command's own input,
+    /// output and exit code
+    Exec(ih_cli::exec_cmd::ExecArgs),
+
     /// Start API server (serves both T1 and T2)
     ///
     /// Plain HTTP with no TLS. Binds 127.0.0.1 by default. To expose it, set
@@ -327,8 +331,28 @@ enum T2Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// The stack this program runs on, as large as Linux gives a main thread.
+/// Windows gives one 1 MiB, which parsing the commands alone can overflow.
+const STACK: usize = 8 << 20;
+
+fn main() -> Result<()> {
+    let program = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(run())
+        })?;
+    match program.join() {
+        Ok(result) => result,
+        // Its message is printed already.
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+async fn run() -> Result<()> {
     let cli = Cli::parse();
 
     // Initialize tracing
@@ -391,6 +415,7 @@ async fn main() -> Result<()> {
             let code = ih_cli::sandbox_vm::run(args).await?;
             std::process::exit(code);
         }
+        Commands::Exec(args) => std::process::exit(ih_cli::exec_cmd::run(args).await),
         Commands::Completions { shell } => {
             generate(shell, &mut Cli::command(), "ih", &mut io::stdout());
         }

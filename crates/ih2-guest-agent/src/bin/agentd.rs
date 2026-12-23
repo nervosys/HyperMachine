@@ -26,8 +26,15 @@
 //! whose host you do not trust with the account it runs as.
 
 #[cfg(target_os = "linux")]
+#[path = "agentd/exec_stream.rs"]
+mod exec_stream;
+
+#[cfg(target_os = "linux")]
 #[path = "agentd/hooks.rs"]
 mod hooks;
+#[cfg(target_os = "linux")]
+#[path = "agentd/network.rs"]
+mod network;
 #[cfg(target_os = "linux")]
 #[path = "agentd/shield.rs"]
 mod shield;
@@ -157,6 +164,44 @@ mod linux {
         }
     }
 
+    /// Give `dev` the names every Linux system has there and devtmpfs does
+    /// not: links to a process's own streams, and shared memory. What is
+    /// there already is kept. Programs are told to read `/dev/stdin`, and
+    /// without the link they cannot.
+    fn complete_dev(dev: &std::path::Path) -> std::io::Result<()> {
+        for (name, target) in [
+            ("fd", "/proc/self/fd"),
+            ("stdin", "/proc/self/fd/0"),
+            ("stdout", "/proc/self/fd/1"),
+            ("stderr", "/proc/self/fd/2"),
+        ] {
+            match std::os::unix::fs::symlink(target, dev.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        match std::fs::create_dir(dev.join("shm")) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            made => made,
+        }
+    }
+
+    /// [`complete_dev`], and a filesystem of its own for shared memory unless
+    /// something set that up.
+    fn set_up_dev() -> std::io::Result<()> {
+        let shm = std::path::Path::new("/dev/shm");
+        let had = shm.exists();
+        complete_dev(std::path::Path::new("/dev"))?;
+        if had {
+            return Ok(());
+        }
+        mount_one(&MountSpec {
+            source: "tmpfs",
+            target: "/dev/shm",
+            fstype: "tmpfs",
+        })
+    }
+
     fn mount_one(spec: &MountSpec) -> std::io::Result<()> {
         use std::ffi::CString;
         let nul = |s: &str| {
@@ -271,6 +316,20 @@ mod linux {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             dir
+        }
+
+        #[test]
+        fn dev_gets_the_usual_links_and_keeps_what_it_has() {
+            let dev = scratch("dev");
+            std::fs::write(dev.join("stdout"), "kept").unwrap();
+            for _ in 0..2 {
+                complete_dev(&dev).unwrap();
+            }
+            let link = std::fs::read_link(dev.join("stdin")).unwrap();
+            assert_eq!(link, std::path::Path::new("/proc/self/fd/0"));
+            assert!(dev.join("shm").is_dir());
+            assert_eq!(std::fs::read_to_string(dev.join("stdout")).unwrap(), "kept");
+            let _ = std::fs::remove_dir_all(&dev);
         }
 
         #[test]
@@ -427,6 +486,13 @@ mod linux {
                 None => become_init(),
             }
         }
+        // Whichever init ran before this. In a sandbox of namespaces `/dev` is
+        // the host's to make, and it has them.
+        if unix.is_none() {
+            if let Err(e) = set_up_dev() {
+                eprintln!("ih2-guest-agentd: completing /dev: {e}");
+            }
+        }
         let listener = match &unix {
             Some(path) => bind_unix(path)?,
             None => bind()?,
@@ -498,7 +564,7 @@ mod linux {
     /// another thread does not inherit. -1 on failure, like `dup`. (A copy
     /// handed to a child as its stdio is still inherited: the child's
     /// `dup2` onto 0, 1 or 2 clears the flag on the target.)
-    fn dup_cloexec(fd: libc::c_int) -> libc::c_int {
+    pub(super) fn dup_cloexec(fd: libc::c_int) -> libc::c_int {
         // SAFETY: F_DUPFD_CLOEXEC reads no memory; a bad `fd` gives -1.
         unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) }
     }
@@ -642,6 +708,23 @@ mod linux {
                     let Ok(tcp) = target else { return Ok(()) };
                     splice(fd, tcp, &buf);
                     return Ok(());
+                }
+                // A streamed program takes it too, until the program ends.
+                if let Operation::ExecStream {
+                    program,
+                    args,
+                    cwd,
+                    envs,
+                    user,
+                } = &request.op
+                {
+                    let prepared = |group| {
+                        prepare(program, args, cwd.as_deref(), envs, user.as_deref(), group)
+                    };
+                    return super::exec_stream::serve(fd, request.id, program, prepared, &buf);
+                }
+                if let Operation::Network(config) = &request.op {
+                    return super::network::serve(fd, request.id, config, &buf);
                 }
                 // A listen takes it too: answered, then held until a guest
                 // program connects, then spliced.
@@ -1141,6 +1224,63 @@ mod linux {
         Ok(())
     }
 
+    /// The host's folder `name`, from the 9P server Windows runs for its VMs.
+    fn mount_share(name: &str, path: &str, read_only: bool) -> std::io::Result<()> {
+        const HOST: u32 = 2;
+        const PORT: u32 = 564;
+        let usable = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if name.is_empty() || !name.chars().all(usable) {
+            return Err(std::io::Error::other("not a share's name"));
+        }
+        // SAFETY: no pointers; the result is checked.
+        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // The kernel holds its own reference once mounted.
+        // SAFETY: a new descriptor nothing else owns.
+        let socket: std::os::fd::OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
+        // SAFETY: all zeroes is a valid `sockaddr_vm`.
+        let mut address: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+        address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+        address.svm_cid = HOST;
+        address.svm_port = PORT;
+        // SAFETY: an address of the size said, which outlives the call.
+        let connected = unsafe {
+            libc::connect(
+                fd,
+                (&raw const address).cast(),
+                std::mem::size_of_val(&address) as libc::socklen_t,
+            )
+        };
+        if connected < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // `cache=mmap`: without it a file cannot be mapped for writing, which
+        // linkers do. The size is the most the server agrees to.
+        let options = format!(
+            "trans=fd,rfdno={fd},wfdno={fd},version=9p2000.L,msize=262144,cache=mmap,aname={name}"
+        );
+        let c = |s: &str| std::ffi::CString::new(s).map_err(std::io::Error::other);
+        let (source, target, kind, options) = (c(name)?, c(path)?, c("9p")?, c(&options)?);
+        let flags = libc::MS_NOSUID | libc::MS_NODEV | if read_only { libc::MS_RDONLY } else { 0 };
+        // SAFETY: NUL-terminated strings that outlive the call.
+        let mounted = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                kind.as_ptr(),
+                flags,
+                options.as_ptr().cast(),
+            )
+        };
+        drop(socket);
+        if mounted < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Mount 9P over connection `fd` at `path`: the kernel reads and writes
     /// the socket from here on, and this call returns once it has attached.
     fn mount_volume(fd: libc::c_int, path: &str) -> std::io::Result<()> {
@@ -1168,7 +1308,7 @@ mod linux {
         Ok(())
     }
 
-    fn read_fd(fd: libc::c_int, buf: &mut [u8]) -> std::io::Result<usize> {
+    pub(super) fn read_fd(fd: libc::c_int, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n < 0 {
@@ -1182,7 +1322,7 @@ mod linux {
         }
     }
 
-    fn write_all_fd(fd: libc::c_int, mut data: &[u8]) -> std::io::Result<()> {
+    pub(super) fn write_all_fd(fd: libc::c_int, mut data: &[u8]) -> std::io::Result<()> {
         while !data.is_empty() {
             let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
             if n < 0 {
@@ -1308,9 +1448,23 @@ mod linux {
             // Served in `serve`, which owns the connection it takes.
             Operation::Forward { .. }
             | Operation::Listen { .. }
+            | Operation::ExecStream { .. }
+            | Operation::Network(_)
             | Operation::ForwardUdp { .. }
             | Operation::ForwardUdp6 { .. } => OpResult::Failed {
-                message: "a forward must be the connection's own request".into(),
+                message: "this must be the connection's own request, not one of several".into(),
+            },
+            Operation::MountShare {
+                name,
+                path,
+                read_only,
+            } => match prepare_mount_point(&path)
+                .and_then(|()| mount_share(&name, &path, read_only).map_err(|e| e.to_string()))
+            {
+                Ok(()) => OpResult::Acknowledged,
+                Err(e) => OpResult::Failed {
+                    message: format!("mounting the shared folder {name} at {path}: {e}"),
+                },
             },
             // Served in `serve`, which owns the connection it takes.
             Operation::MountVolume { .. } => OpResult::Failed {
@@ -2146,36 +2300,48 @@ mod linux {
         }
     }
 
-    fn start(
+    /// A command for `program` as [`Operation::Start`] describes it, without
+    /// its stdio, and what must live until it has been spawned. `group`, a
+    /// cgroup's `cgroup.procs`, is joined before it runs.
+    fn prepare(
         program: &str,
         args: &[String],
         cwd: Option<&str>,
         envs: &BTreeMap<String, String>,
-        pty: Option<PtySize>,
         user: Option<&str>,
-    ) -> OpResult {
+        group: Option<std::fs::File>,
+    ) -> Result<(Command, Option<super::shield::Attached>), String> {
+        use std::os::fd::AsRawFd;
         let mut command = Command::new(program);
         command.args(args);
         default_signals(&mut command);
+        if let Some(group) = group {
+            // Before anything drops to another user, who may not do this.
+            // SAFETY: runs in the child between fork and exec, and calls only
+            // `write`, which is async-signal-safe, on a descriptor it holds.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::write(group.as_raw_fd(), b"0".as_ptr().cast(), 1) == 1 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
+                });
+            }
+        }
         // Installed while the child is still the agent's own user (root), and
         // before the closure below drops to the account: see shield.rs.
-        let shielded = match super::shield::attach(&mut command) {
-            Ok(shielded) => shielded,
-            Err(message) => return OpResult::Failed { message },
-        };
+        let shielded = super::shield::attach(&mut command)?;
         // Added to the agent's own environment rather than replacing it:
         // `env_clear` would leave the program without a `PATH`, and the first
         // thing most of them do is look something up in it. The template's
         // defaults go under the request's own.
         let defaults = template_defaults();
-        let account = match user
+        let account = user
             .or(defaults.user.as_deref())
             .map(Account::of)
-            .transpose()
-        {
-            Ok(account) => account.filter(|a| a.uid != 0),
-            Err(message) => return OpResult::Failed { message },
-        };
+            .transpose()?
+            .filter(|a| a.uid != 0);
         if let Some(account) = &account {
             command
                 .env("HOME", &account.home)
@@ -2208,6 +2374,21 @@ mod linux {
                 });
             }
         }
+        Ok((command, shielded))
+    }
+
+    fn start(
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        envs: &BTreeMap<String, String>,
+        pty: Option<PtySize>,
+        user: Option<&str>,
+    ) -> OpResult {
+        let (mut command, shielded) = match prepare(program, args, cwd, envs, user, None) {
+            Ok(prepared) => prepared,
+            Err(message) => return OpResult::Failed { message },
+        };
 
         // Opened before the fork so a failure is reported as a failure to
         // start, rather than leaving a child running against a terminal

@@ -20,6 +20,9 @@ requires `--backend vm`). Each machine lives in a directory under
 `<temp>/ih2-sandboxd-machines`. The directory holds `machine.json` (what the
 machine is and whether it should be running) and `root.img`.
 
+A Windows node serves them too, with fewer features: see
+[On Windows](#on-windows).
+
 ## Using one
 
 ```sh
@@ -67,6 +70,7 @@ talking to a control plane.
 | `restartPolicy` | `always` | `always` boots it again when its guest reboots or crashes, at most 5 times in 5 minutes; `never` leaves it stopped. |
 | `start` | true | Start it once created. |
 | `network` | none | Give it a NIC. See [Networking](#networking). Without it the machine has no network device at all. |
+| `shares`, `gpu` | none | On a Windows node: [folders](#sharing-folders) of the host to mount, and the host's [GPUs](#gpus). Refused on Linux. |
 
 ## From a disk image
 
@@ -714,6 +718,82 @@ key that is not a name and an action that is not one are refused with 400.
 - noVNC to a WebSocket greeting.
 - Claude Code connecting to the MCP server, Codex listing it, and the
   server taking a picture as an unprivileged user.
+
+## Running a program as if it were local
+
+```sh
+ih exec web-01 -- cc -O2 -c main.c          # its output, errors and exit code
+tar c src | ih exec web-01 -- tar x -C /work  # bytes in, bytes out
+```
+
+`ih exec` starts one program with exactly the arguments given, with no shell,
+and carries its standard streams unchanged for as long as it runs. Calls are
+independent and may run at once.
+
+| Exit code | |
+|---|---|
+| the program's own | It ran and exited. |
+| 128 + N | Signal N ended it. |
+| 125, and a line on standard error starting `ih: exec failed:` | It never started, or the machine went away while it ran. |
+
+A program may itself exit with 125, so check for the line too. When `ih exec`
+ends for any reason, killed included, the program ends with it. So does
+everything the program started, where the guest has cgroups (a machine from a
+template does). `--cwd`, `--user` and `--env NAME=VALUE` go before the machine's
+name.
+
+It talks to a node (`--endpoint` or `IH2_SANDBOX_URL`). A control plane does not
+carry it yet. The route is `POST /machines/{name}/exec/stream`, which other
+clients may use; its frames are in the node's agent ontology.
+
+## On Windows
+
+On Windows, `ih2-sandboxd` runs machines on Windows' own hypervisor stack, the
+Host Compute Service. It does not use the WHPX backend that its sandboxes use.
+
+```powershell
+$env:IH2_KERNEL = "$env:ProgramFiles\WSL\tools\kernel"
+$env:IH2_INITRD = "C:\ih\base.cpio.gz"           # any template's initramfs
+ih2-sandboxd --no-template --guest-kit C:\ih\kit --machine-dir D:\ih\machines
+
+curl.exe -X POST localhost:3980/templates -d '{\"templateID\":\"debian\",\"image\":\"debian:trixie\"}' -H "content-type: application/json"
+```
+
+- **Permission.** The node must run as an administrator, or as a member of the
+  *Hyper-V Administrators* group (which takes effect at the next sign-in).
+  Clients need neither.
+- **Kernel and disk tools** come from an installed WSL (`WSL\tools\kernel` and
+  `WSL\system.vhd` in Program Files). No WSL distribution is needed or used.
+- **The root disk** is `root.vhdx`, which grows as it is written. A first,
+  short-lived VM formats it and copies the template in.
+- **A guest that turns itself off** stays off. One that restarts or panics is
+  started again by its restart policy.
+- **Network.** `network` works [as on Linux](#networking): the same egress
+  gateway and rules, and nothing can connect in. The guest has no network
+  device; its agent makes `eth0` and carries the frames over a Hyper-V socket.
+- **Refused for now:** `image`, snapshots and growing a disk.
+
+### Sharing folders
+
+A machine can mount folders of the host. The operator names them, and a machine
+asks for a name; no caller can give the node a path of the host.
+
+```powershell
+ih2-sandboxd --machine-dir D:\ih\machines --share build=E:\build --share-ro models=E:\models
+ih sandbox vm machine create dev-01 --template debian --share build=/mnt/e/build --share models=/mnt/models,ro
+```
+
+In the API it is `"shares":[{"name":"build","path":"/mnt/e/build","readOnly":false}]`.
+Any caller of the node may ask for any folder it offers. Windows serves the
+folder over 9P, which is slow for many small files: keep build output on the
+machine's own disk where you can.
+
+### GPUs
+
+`ih2-sandboxd --share-gpus` lets a machine ask for the host's GPUs (`"gpu": true`,
+or `--gpu`). It gets **every** GPU, as WSL does, with the driver's libraries in
+`/usr/lib/wsl/lib`. The guest then talks to the host's graphics driver, a much
+larger surface than a VM otherwise has. Do not run code you do not trust in one.
 
 ## How it boots
 

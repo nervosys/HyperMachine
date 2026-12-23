@@ -1,4 +1,5 @@
-//! Machines on a host that is not Linux: every route answers 501.
+//! Machines on a host that is neither Linux nor Windows: every route answers
+//! 501.
 //!
 //! A machine's root disk is made with `mkfs.ext4` from a tree with Unix file
 //! modes and symlinks, and KVM is the backend that runs it. This module
@@ -13,7 +14,7 @@ use super::{api_error, AppState, StatusCode};
 fn refused() -> Response {
     api_error(
         StatusCode::NOT_IMPLEMENTED,
-        "machines need a Linux host with KVM".to_string(),
+        "machines need a Linux host with KVM, or a Windows one with Hyper-V".to_string(),
     )
 }
 
@@ -56,6 +57,15 @@ pub(crate) async fn network_decisions() -> Response {
 }
 pub(crate) async fn console_input() -> Response {
     refused()
+}
+
+/// A program's streams: the same answer.
+pub(crate) mod exec_stream {
+    use super::{refused, Response};
+
+    pub(crate) async fn open() -> Response {
+        refused()
+    }
 }
 
 /// A machine's runs: the same answer.

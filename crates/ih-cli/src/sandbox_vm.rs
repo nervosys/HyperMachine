@@ -690,6 +690,14 @@ pub enum MachineCommand {
         /// Root disk size; the image is sparse [default: 8, or the image's size]
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=2048))]
         disk_gib: Option<u64>,
+        /// Mount a folder the node offers by name (its --share). `ro` makes
+        /// it read-only. Windows nodes only
+        #[arg(long = "share", value_name = "NAME=PATH[,ro]")]
+        shares: Vec<String>,
+        /// Share the host's GPUs with it, for code you trust. Windows nodes
+        /// run with --share-gpus only
+        #[arg(long)]
+        gpu: bool,
         /// Control plane only: the node to place it on
         #[arg(long)]
         node: Option<String>,
@@ -1502,6 +1510,43 @@ impl Api {
         self.upgrade(&path, "ih2-reverse/1").await
     }
 
+    /// Start a program in `machine`; its streams, as `ih2-exec/1` frames.
+    pub(crate) async fn exec_stream(
+        &self,
+        machine: &str,
+        what: &Value,
+    ) -> Result<reqwest::Upgraded> {
+        const PROTOCOL: &str = "ih2-exec/1";
+        let response = self
+            .tcp_client
+            .post(self.url(&["machines", machine, "exec", "stream"])?)
+            .version(reqwest::Version::HTTP_11)
+            .header("connection", "upgrade")
+            .header("upgrade", PROTOCOL)
+            .json(what)
+            .send()
+            .await
+            .context("could not reach the sandbox API")?;
+        let status = response.status();
+        if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            let body = response.text().await.unwrap_or_default();
+            let why = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_string))
+                .unwrap_or(body);
+            bail!("{status}: {}", why.trim());
+        }
+        if response
+            .headers()
+            .get("upgrade")
+            .and_then(|v| v.to_str().ok())
+            != Some(PROTOCOL)
+        {
+            bail!("the API answered with another protocol than {PROTOCOL}");
+        }
+        response.upgrade().await.context("the upgrade failed")
+    }
+
     async fn upgrade(&self, path: &[&str], protocol: &str) -> Result<reqwest::Upgraded> {
         let response = self
             .tcp_client
@@ -1932,6 +1977,8 @@ pub async fn run(args: VmArgs) -> Result<i32> {
                 cpus,
                 memory_mb,
                 disk_gib,
+                shares,
+                gpu,
                 node,
                 no_autostart,
                 restart,
@@ -1986,6 +2033,23 @@ pub async fn run(args: VmArgs) -> Result<i32> {
                 }
                 if let Some(memory_mb) = memory_mb {
                     body["memoryMB"] = json!(memory_mb);
+                }
+                if !shares.is_empty() {
+                    let shares: Result<Vec<Value>> = shares
+                        .iter()
+                        .map(|share| {
+                            let (name, path) = share.split_once('=').with_context(|| {
+                                format!("--share is NAME=PATH or NAME=PATH,ro, not {share:?}")
+                            })?;
+                            let read_only = path.ends_with(",ro");
+                            let path = path.strip_suffix(",ro").unwrap_or(path);
+                            Ok(json!({"name": name, "path": path, "readOnly": read_only}))
+                        })
+                        .collect();
+                    body["shares"] = json!(shares?);
+                }
+                if gpu {
+                    body["gpu"] = json!(true);
                 }
                 if let Some(node) = node {
                     body["nodeID"] = json!(node);

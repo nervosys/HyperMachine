@@ -176,8 +176,7 @@ fn write_meta_in(root: &std::path::Path, meta: &Meta) -> std::io::Result<()> {
     let dir = root.join(&meta.id);
     let temporary = dir.join(".meta.json");
     let bytes = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
-    std::fs::write(&temporary, bytes)?;
-    std::fs::File::open(&temporary)?.sync_all()?;
+    write_synced(&temporary, &bytes)?;
     std::fs::rename(&temporary, dir.join("meta.json"))
 }
 
@@ -992,9 +991,28 @@ pub(crate) async fn mount_device(
     }
 }
 
+/// Write `bytes` to `path`, replacing what was there, and onto the disk. All
+/// through one handle: Windows flushes only one that may write.
+pub(crate) fn write_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_is_written_and_replaced_on_every_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        for bytes in [b"a longer first one".as_slice(), b"second"] {
+            write_synced(&path, bytes).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn a_disk_id_is_derived_from_its_name() {

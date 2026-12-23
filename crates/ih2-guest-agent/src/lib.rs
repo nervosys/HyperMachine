@@ -33,6 +33,7 @@
 //! that it has none.
 
 pub mod datagram;
+pub mod exec_stream;
 pub mod hook_shield;
 pub mod syscall_shield;
 
@@ -277,6 +278,22 @@ pub enum Operation {
     /// ends the wait. [`OpResult::Failed`] if the port cannot be listened on.
     Listen { port: u16 },
 
+    /// Give the guest a network interface, `eth0`, and carry its Ethernet
+    /// frames over this connection both ways, each after its length (32-bit,
+    /// big-endian). For a guest with no network device of its own; the host
+    /// decides what the frames reach. The interface lasts as long as the
+    /// connection, and a new one replaces it.
+    Network(NetworkConfig),
+
+    /// Mount a folder the host shares, by the name it shares it under, at
+    /// `path`. The guest connects to the host's 9P server itself, over a
+    /// Hyper-V socket, so this works only where Windows runs the VM.
+    MountShare {
+        name: String,
+        path: String,
+        read_only: bool,
+    },
+
     /// Carry length-prefixed datagrams to IPv4 loopback UDP `port`.
     /// Acknowledgement confirms socket setup, not a listening peer.
     /// Framing is defined by [`datagram`]; host inactivity ends the session.
@@ -285,6 +302,32 @@ pub enum Operation {
     /// Carry the same bounded datagrams to IPv6 loopback UDP `port`.
     /// Requires IPv6 support in the guest; never falls back to IPv4.
     ForwardUdp6 { port: u16 },
+
+    /// Run a program with its standard streams carried over *this
+    /// connection* as raw bytes: answered with [`OpResult::Acknowledged`]
+    /// once it runs, or [`OpResult::Failed`] if it could not be started, and
+    /// from then on the connection carries [`exec_stream`] frames.
+    ///
+    /// `program` is executed directly, as for [`Operation::Exec`]; the
+    /// environment, directory and user are as for [`Operation::Start`]. The
+    /// host hanging up before the program ends kills it and its process
+    /// group, and everything it started where the guest has cgroups (v2)
+    /// mounted at `/sys/fs/cgroup`. What it left running when it ended by
+    /// itself is left alone.
+    ///
+    /// An agent from before this operation existed drops the connection
+    /// instead of answering.
+    ExecStream {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        envs: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
 
     /// What the guest is using, as it sees it: CPU time, memory, and its
     /// root filesystem. Answered with [`OpResult::Stats`] -- one round trip,
@@ -663,6 +706,18 @@ pub enum DirEntryKind {
     Symlink,
     /// A device, socket, FIFO...
     Other,
+}
+
+/// The interface [`Operation::Network`] makes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    pub address: std::net::Ipv4Addr,
+    pub prefix: u8,
+    /// The default route.
+    pub gateway: std::net::Ipv4Addr,
+    /// The resolver, unless the guest's own files name another.
+    pub dns: std::net::Ipv4Addr,
+    pub mtu: u16,
 }
 
 /// One filesystem entry, from `lstat` or `stat`.

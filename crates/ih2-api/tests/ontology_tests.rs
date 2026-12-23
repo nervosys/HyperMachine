@@ -803,7 +803,7 @@ fn sandbox_operations_are_described_for_both_components() {
 
 /// Every route described for a machine, a fork, a snapshot or a checkpoint is
 /// one operation per component: the control plane's 35 machine routes and
-/// 10 sandbox routes, and the node's 45 and 10.
+/// 10 sandbox routes, and the node's 46 and 10.
 #[test]
 fn machine_and_checkpoint_operations_are_described_for_both_components() {
     use ih2_api::ontology::IronHypervisorOntology;
@@ -942,8 +942,9 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
         ("snapshot_sandbox", "POST", format!("{sb}/snapshots")),
         ("list_snapshots", "GET", "/snapshots".into()),
     ];
-    // Only the node serves conversations and the desktop.
+    // Only the node serves a program's streams, conversations and the desktop.
     let node_only: Vec<(&str, &str, String)> = vec![
+        ("stream_exec_in_machine", "POST", format!("{m}/exec/stream")),
         (
             "list_machine_conversations",
             "GET",
@@ -1056,7 +1057,7 @@ fn machine_and_checkpoint_operations_are_described_for_both_components() {
             .filter(|o| o.path.starts_with("/machines") && o.id.starts_with(prefix))
             .count()
     };
-    assert_eq!(machine_ops("node_"), 45);
+    assert_eq!(machine_ops("node_"), 46);
     assert_eq!(
         onto.operations
             .iter()

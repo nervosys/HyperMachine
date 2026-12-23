@@ -160,9 +160,9 @@ mod idle;
 mod initramfs;
 mod lit_repos;
 mod local_network;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod machines;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "machines_unsupported.rs"]
 mod machines;
 mod networks;
@@ -171,8 +171,9 @@ mod private_source;
 mod process_backend;
 mod processes;
 mod reboot;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod seed;
+mod shares;
 mod shields;
 mod sized;
 // Volumes are served with openat2 and O_PATH, which only Linux has; see
@@ -268,6 +269,12 @@ impl GuestTransport {
 
 #[derive(Clone)]
 struct Options {
+    /// Folders a machine may mount, by name (`--share`, `--share-ro`). Only
+    /// a Windows node can share one.
+    shares: std::collections::BTreeMap<String, shares::Offered>,
+    /// Whether a machine may ask for this host's GPUs (`--share-gpus`). Only
+    /// a Windows node can share them.
+    share_gpus: bool,
     /// How sandboxes run: microVMs (`vm`, default), Linux namespaces and
     /// overlayfs (`process`, no VM, no KVM, no root), or wasm machines
     /// (`wasm`, no VM, no KVM, no root, no namespaces).
@@ -482,6 +489,8 @@ struct Options {
 
 fn parse_options() -> Result<Options, String> {
     let mut opts = Options {
+        shares: std::collections::BTreeMap::new(),
+        share_gpus: false,
         backend: Backend::default(),
         rootfs: std::env::var("IH2_ROOTFS").ok().filter(|v| !v.is_empty()),
         process_dir: None,
@@ -669,6 +678,9 @@ fn parse_options() -> Result<Options, String> {
             }
             "--disk-dir" => opts.disk_dir = Some(value(&mut i)?),
             "--machine-dir" => opts.machine_dir = Some(value(&mut i)?),
+            "--share" => shares::offer(&mut opts.shares, &value(&mut i)?, false)?,
+            "--share-ro" => shares::offer(&mut opts.shares, &value(&mut i)?, true)?,
+            "--share-gpus" => opts.share_gpus = true,
             "--machine-ports" => {
                 opts.machine_ports = machine_port_range(&value(&mut i)?)?;
             }
@@ -9159,6 +9171,10 @@ async fn main() -> std::process::ExitCode {
                 .patch(machines::resize::patch),
         )
         .route("/machines/{name}/exec", post(machines::exec))
+        .route(
+            "/machines/{name}/exec/stream",
+            post(machines::exec_stream::open),
+        )
         .route("/machines/{name}/processes", get(machines::processes))
         .route(
             "/machines/{name}/runs",
@@ -10723,6 +10739,8 @@ mod wasm_cluster_private_network_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -11510,6 +11528,8 @@ mod wasm_egress_secrets_tests {
         let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -12430,6 +12450,8 @@ mod wasm_identity_and_git_credentials_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -12930,6 +12952,8 @@ mod wasm_control_plane_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
