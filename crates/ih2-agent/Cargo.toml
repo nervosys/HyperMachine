@@ -36,6 +36,22 @@ rhai = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# VMs run by Windows' Host Compute Service, and the Hyper-V sockets that reach
+# them (hcs_guest, guest_agent::HvSocketChannel).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_HostComputeSystem",
+    "Win32_System_Hypervisor",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [features]
 default = []
 

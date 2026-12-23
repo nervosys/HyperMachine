@@ -143,6 +143,25 @@ enum GuestBackend {
     Vm(Arc<VM>),
     #[cfg(target_os = "linux")]
     Process(ProcessState),
+    #[cfg(windows)]
+    Hcs(HcsState),
+}
+
+/// A guest in a VM Windows runs, reached over a Hyper-V socket.
+#[cfg(windows)]
+struct HcsState {
+    guest: parking_lot::Mutex<Option<crate::hcs_guest::HcsGuest>>,
+    id: windows_sys::core::GUID,
+    name: String,
+    vcpu_count: u32,
+    memory_size: u64,
+}
+
+#[cfg(windows)]
+impl HcsState {
+    fn channel(&self) -> ChannelTarget {
+        ChannelTarget::HvSocket(self.id)
+    }
 }
 
 /// A guest run by a host process and reached over a Unix socket: a
@@ -208,6 +227,9 @@ impl HostedGuest {
 /// How to open a fresh connection to the guest agent.
 #[derive(Clone)]
 enum ChannelTarget {
+    /// The agent's vsock port in a VM Windows runs.
+    #[cfg(windows)]
+    HvSocket(windows_sys::core::GUID),
     Vsock(Arc<parking_lot::Mutex<ih2_core::devices::virtio_vsock::VsockDevice>>),
     #[cfg(target_os = "linux")]
     Unix(std::path::PathBuf),
@@ -225,6 +247,10 @@ impl ChannelTarget {
     fn connect(&self, timeout: Duration) -> Result<GuestAgent> {
         match self {
             Self::Vsock(device) => GuestAgent::over_vsock(Arc::clone(device), timeout),
+            #[cfg(windows)]
+            Self::HvSocket(vm) => {
+                GuestAgent::over_hvsocket(*vm, ih2_guest_agent::GUEST_AGENT_PORT, timeout)
+            }
             #[cfg(target_os = "linux")]
             Self::Unix(path) => GuestAgent::over_unix(path),
             #[cfg(target_os = "linux")]
@@ -309,6 +335,35 @@ impl AgentVM {
         )
     }
 
+    /// Wrap a running [`crate::hcs_guest::HcsGuest`] so every guest agent
+    /// operation drives it the same way as a microVM.
+    #[cfg(windows)]
+    pub fn from_hcs(
+        guest: crate::hcs_guest::HcsGuest,
+        capabilities: CapabilitySet,
+        vcpu_count: u32,
+        memory_size: u64,
+    ) -> Self {
+        let sandbox_config = SandboxConfig::default();
+        Self {
+            script_engine: Arc::new(ScriptEngine::with_limits(
+                capabilities.clone(),
+                &sandbox_config,
+            )),
+            sandbox: Arc::new(Sandbox::new(sandbox_config)),
+            backend: GuestBackend::Hcs(HcsState {
+                id: guest.id(),
+                name: guest.name().to_string(),
+                guest: parking_lot::Mutex::new(Some(guest)),
+                vcpu_count,
+                memory_size,
+            }),
+            script_timeout: Duration::from_secs(300),
+            started_at: RwLock::new(Some(Instant::now())),
+            capabilities,
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[allow(clippy::too_many_arguments)]
     fn hosted(
@@ -347,6 +402,8 @@ impl AgentVM {
     pub fn namespace_process(&self) -> Option<(u32, u64, u32)> {
         match &self.backend {
             GuestBackend::Vm(_) => None,
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => None,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => match &*proc.guest.lock() {
                 Some(HostedGuest::Process(guest)) => guest
@@ -363,6 +420,8 @@ impl AgentVM {
     pub fn is_process(&self) -> bool {
         match &self.backend {
             GuestBackend::Vm(_) => false,
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => false,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(_) => true,
         }
@@ -373,17 +432,24 @@ impl AgentVM {
     pub fn try_vm(&self) -> Option<Arc<VM>> {
         match &self.backend {
             GuestBackend::Vm(vm) => Some(Arc::clone(vm)),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => None,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(_) => None,
         }
     }
 
     fn require_vm(&self, what: &str) -> Result<&Arc<VM>> {
-        // Only a process sandbox, which is Linux's alone, is refused.
-        #[cfg(not(target_os = "linux"))]
+        // Only the backends of these two platforms are refused.
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = what;
         match &self.backend {
             GuestBackend::Vm(vm) => Ok(vm),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => Err(AgentError::Script(format!(
+                "{what} requires IronHypervisor's own microVM backend (not available on a VM \
+                 Windows runs)"
+            ))),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(_) => Err(AgentError::Script(format!(
                 "{what} requires a microVM backend (not available on a process sandbox or \
@@ -431,6 +497,14 @@ impl AgentVM {
     pub fn state(&self) -> VMState {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.state(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => {
+                if hcs.guest.lock().is_some() {
+                    VMState::Running
+                } else {
+                    VMState::Stopped
+                }
+            }
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => {
                 let guard = proc.guest.lock();
@@ -639,6 +713,8 @@ impl AgentVM {
     pub fn has_boot_source(&self) -> bool {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.config().boot.is_some(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => false,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(_) => false,
         }
@@ -649,6 +725,15 @@ impl AgentVM {
         match &self.backend {
             GuestBackend::Vm(vm) => {
                 vm.stop().await?;
+            }
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => {
+                let guest = hcs.guest.lock().take();
+                if let Some(guest) = guest {
+                    tokio::task::spawn_blocking(move || guest.stop())
+                        .await
+                        .map_err(|e| AgentError::Script(format!("stopping the VM: {e}")))??;
+                }
             }
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => {
@@ -752,6 +837,10 @@ impl AgentVM {
                 vm.standby().await?;
                 Ok(())
             }
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => Err(AgentError::Script(
+                "standby is not available on a VM Windows runs".into(),
+            )),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => match &proc.standby {
                 Some(standby) => standby.standby(),
@@ -768,6 +857,8 @@ impl AgentVM {
     pub fn in_standby(&self) -> bool {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.in_standby(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => false,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc.standby.as_ref().is_some_and(|s| s.in_standby()),
         }
@@ -777,6 +868,8 @@ impl AgentVM {
     pub async fn wake(&self) -> Result<bool> {
         match &self.backend {
             GuestBackend::Vm(vm) => Ok(vm.wake().await?),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => Ok(false),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => match &proc.standby {
                 Some(standby) => standby.wake(),
@@ -790,6 +883,8 @@ impl AgentVM {
     pub fn standby_wakes(&self) -> (u64, Duration) {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.standby_wakes(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => (0, Duration::ZERO),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc
                 .standby
@@ -804,6 +899,8 @@ impl AgentVM {
     pub fn wasm_waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         match &self.backend {
             GuestBackend::Vm(_) => None,
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => None,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => {
                 let standby = proc.standby.clone()?;
@@ -830,6 +927,8 @@ impl AgentVM {
     pub async fn get_metrics(&self) -> Result<VMMetrics> {
         let (vcpu_count, memory_size) = match &self.backend {
             GuestBackend::Vm(vm) => (vm.vcpus().len() as u32, vm.memory().total_size()),
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => (hcs.vcpu_count, hcs.memory_size),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => (proc.vcpu_count, proc.memory_size),
         };
@@ -903,6 +1002,8 @@ impl AgentVM {
                         .collect(),
                 )
             }
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => hcs.guest.lock().as_ref().map(|g| g.console_text()),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc.guest.lock().as_ref().map(|g| g.log_text()),
         }
@@ -913,6 +1014,8 @@ impl AgentVM {
     pub fn powered_off(&self) -> bool {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.powered_off(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(_) => false,
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc.guest.lock().as_ref().is_some_and(|g| match g {
                 HostedGuest::Wasm(wasm) => wasm.powered_off(),
@@ -936,6 +1039,11 @@ impl AgentVM {
                     .map_err(|e| AgentError::Script(format!("console input: {e}")))?;
                 Ok(true)
             }
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => match hcs.guest.lock().as_ref() {
+                Some(guest) => guest.write_console(bytes).map(|()| true),
+                None => Ok(false),
+            },
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => {
                 let guard = proc.guest.lock();
@@ -1072,6 +1180,38 @@ impl AgentVM {
         tokio::task::spawn_blocking(move || target.connect(timeout)?.forward(port, timeout))
             .await
             .map_err(|e| AgentError::Script(format!("guest forward task failed: {e}")))?
+    }
+
+    /// Run a program in the guest with its streams as raw bytes: see
+    /// [`GuestAgent::exec_stream`]. `timeout` bounds starting it, not how
+    /// long it runs.
+    ///
+    /// # Errors
+    ///
+    /// Requires the `GuestExec` capability; the program could not be started,
+    /// or the guest could not be reached.
+    pub async fn exec_stream(
+        &self,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        envs: std::collections::BTreeMap<String, String>,
+        user: Option<String>,
+        timeout: Duration,
+    ) -> Result<(crate::guest_agent::VsockStream, Vec<u8>)> {
+        let target = self.guest_channel("run a program in the guest")?;
+        tokio::task::spawn_blocking(move || {
+            target.connect(timeout)?.exec_stream(
+                &program,
+                &args,
+                cwd.as_deref(),
+                envs,
+                user.as_deref(),
+                timeout,
+            )
+        })
+        .await
+        .map_err(|e| AgentError::Script(format!("guest exec task failed: {e}")))?
     }
 
     /// The next connection a guest program makes to its TCP `port`, carried
@@ -1498,6 +1638,8 @@ impl AgentVM {
             }),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => Ok(proc.channel()),
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => Ok(hcs.channel()),
         }
     }
 
@@ -1714,12 +1856,16 @@ impl AgentVM {
             }),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => Ok(proc.channel()),
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => Ok(hcs.channel()),
         }
     }
 
     fn guest_name(&self) -> String {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.config().name.clone(),
+            #[cfg(windows)]
+            GuestBackend::Hcs(hcs) => hcs.name.clone(),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc.socket.display().to_string(),
         }

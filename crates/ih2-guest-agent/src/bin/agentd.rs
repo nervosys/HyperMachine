@@ -26,6 +26,9 @@
 //! whose host you do not trust with the account it runs as.
 
 #[cfg(target_os = "linux")]
+#[path = "agentd/exec_stream.rs"]
+mod exec_stream;
+#[cfg(target_os = "linux")]
 #[path = "agentd/hooks.rs"]
 mod hooks;
 #[cfg(target_os = "linux")]
@@ -498,7 +501,7 @@ mod linux {
     /// another thread does not inherit. -1 on failure, like `dup`. (A copy
     /// handed to a child as its stdio is still inherited: the child's
     /// `dup2` onto 0, 1 or 2 clears the flag on the target.)
-    fn dup_cloexec(fd: libc::c_int) -> libc::c_int {
+    pub(super) fn dup_cloexec(fd: libc::c_int) -> libc::c_int {
         // SAFETY: F_DUPFD_CLOEXEC reads no memory; a bad `fd` gives -1.
         unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) }
     }
@@ -642,6 +645,20 @@ mod linux {
                     let Ok(tcp) = target else { return Ok(()) };
                     splice(fd, tcp, &buf);
                     return Ok(());
+                }
+                // A streamed program takes it too, until the program ends.
+                if let Operation::ExecStream {
+                    program,
+                    args,
+                    cwd,
+                    envs,
+                    user,
+                } = &request.op
+                {
+                    let prepared = |group| {
+                        prepare(program, args, cwd.as_deref(), envs, user.as_deref(), group)
+                    };
+                    return super::exec_stream::serve(fd, request.id, program, prepared, &buf);
                 }
                 // A listen takes it too: answered, then held until a guest
                 // program connects, then spliced.
@@ -1168,7 +1185,7 @@ mod linux {
         Ok(())
     }
 
-    fn read_fd(fd: libc::c_int, buf: &mut [u8]) -> std::io::Result<usize> {
+    pub(super) fn read_fd(fd: libc::c_int, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n < 0 {
@@ -1182,7 +1199,7 @@ mod linux {
         }
     }
 
-    fn write_all_fd(fd: libc::c_int, mut data: &[u8]) -> std::io::Result<()> {
+    pub(super) fn write_all_fd(fd: libc::c_int, mut data: &[u8]) -> std::io::Result<()> {
         while !data.is_empty() {
             let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
             if n < 0 {
@@ -1308,9 +1325,10 @@ mod linux {
             // Served in `serve`, which owns the connection it takes.
             Operation::Forward { .. }
             | Operation::Listen { .. }
+            | Operation::ExecStream { .. }
             | Operation::ForwardUdp { .. }
             | Operation::ForwardUdp6 { .. } => OpResult::Failed {
-                message: "a forward must be the connection's own request".into(),
+                message: "this must be the connection's own request, not one of several".into(),
             },
             // Served in `serve`, which owns the connection it takes.
             Operation::MountVolume { .. } => OpResult::Failed {
@@ -2146,36 +2164,48 @@ mod linux {
         }
     }
 
-    fn start(
+    /// A command for `program` as [`Operation::Start`] describes it, without
+    /// its stdio, and what must live until it has been spawned. `group`, a
+    /// cgroup's `cgroup.procs`, is joined before it runs.
+    fn prepare(
         program: &str,
         args: &[String],
         cwd: Option<&str>,
         envs: &BTreeMap<String, String>,
-        pty: Option<PtySize>,
         user: Option<&str>,
-    ) -> OpResult {
+        group: Option<std::fs::File>,
+    ) -> Result<(Command, Option<super::shield::Attached>), String> {
+        use std::os::fd::AsRawFd;
         let mut command = Command::new(program);
         command.args(args);
         default_signals(&mut command);
+        if let Some(group) = group {
+            // Before anything drops to another user, who may not do this.
+            // SAFETY: runs in the child between fork and exec, and calls only
+            // `write`, which is async-signal-safe, on a descriptor it holds.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::write(group.as_raw_fd(), b"0".as_ptr().cast(), 1) == 1 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
+                });
+            }
+        }
         // Installed while the child is still the agent's own user (root), and
         // before the closure below drops to the account: see shield.rs.
-        let shielded = match super::shield::attach(&mut command) {
-            Ok(shielded) => shielded,
-            Err(message) => return OpResult::Failed { message },
-        };
+        let shielded = super::shield::attach(&mut command)?;
         // Added to the agent's own environment rather than replacing it:
         // `env_clear` would leave the program without a `PATH`, and the first
         // thing most of them do is look something up in it. The template's
         // defaults go under the request's own.
         let defaults = template_defaults();
-        let account = match user
+        let account = user
             .or(defaults.user.as_deref())
             .map(Account::of)
-            .transpose()
-        {
-            Ok(account) => account.filter(|a| a.uid != 0),
-            Err(message) => return OpResult::Failed { message },
-        };
+            .transpose()?
+            .filter(|a| a.uid != 0);
         if let Some(account) = &account {
             command
                 .env("HOME", &account.home)
@@ -2208,6 +2238,21 @@ mod linux {
                 });
             }
         }
+        Ok((command, shielded))
+    }
+
+    fn start(
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        envs: &BTreeMap<String, String>,
+        pty: Option<PtySize>,
+        user: Option<&str>,
+    ) -> OpResult {
+        let (mut command, shielded) = match prepare(program, args, cwd, envs, user, None) {
+            Ok(prepared) => prepared,
+            Err(message) => return OpResult::Failed { message },
+        };
 
         // Opened before the fork so a failure is reported as a failure to
         // start, rather than leaving a child running against a terminal

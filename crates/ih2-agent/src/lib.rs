@@ -52,6 +52,8 @@ pub mod governed;
 pub mod gpu_host;
 pub mod gpu_sandbox_host;
 pub mod guest_agent;
+#[cfg(windows)]
+pub mod hcs_guest;
 pub mod image_host;
 pub mod learning;
 pub mod limits;

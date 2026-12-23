@@ -33,6 +33,7 @@
 //! that it has none.
 
 pub mod datagram;
+pub mod exec_stream;
 pub mod hook_shield;
 pub mod syscall_shield;
 
@@ -285,6 +286,32 @@ pub enum Operation {
     /// Carry the same bounded datagrams to IPv6 loopback UDP `port`.
     /// Requires IPv6 support in the guest; never falls back to IPv4.
     ForwardUdp6 { port: u16 },
+
+    /// Run a program with its standard streams carried over *this
+    /// connection* as raw bytes: answered with [`OpResult::Acknowledged`]
+    /// once it runs, or [`OpResult::Failed`] if it could not be started, and
+    /// from then on the connection carries [`exec_stream`] frames.
+    ///
+    /// `program` is executed directly, as for [`Operation::Exec`]; the
+    /// environment, directory and user are as for [`Operation::Start`]. The
+    /// host hanging up before the program ends kills it and its process
+    /// group, and everything it started where the guest has cgroups (v2)
+    /// mounted at `/sys/fs/cgroup`. What it left running when it ended by
+    /// itself is left alone.
+    ///
+    /// An agent from before this operation existed drops the connection
+    /// instead of answering.
+    ExecStream {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        envs: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
 
     /// What the guest is using, as it sees it: CPU time, memory, and its
     /// root filesystem. Answered with [`OpResult::Stats`] -- one round trip,
