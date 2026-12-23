@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -45,10 +45,16 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
+use windows_sys::Win32::Storage::Vhd::{
+    CreateVirtualDisk, CREATE_VIRTUAL_DISK_FLAG_NONE, CREATE_VIRTUAL_DISK_PARAMETERS,
+    CREATE_VIRTUAL_DISK_PARAMETERS_0, CREATE_VIRTUAL_DISK_PARAMETERS_0_1,
+    CREATE_VIRTUAL_DISK_VERSION_2, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
+    VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+};
 use windows_sys::Win32::System::HostComputeSystem::{
     HcsCloseComputeSystem, HcsCloseOperation, HcsCreateComputeSystem, HcsCreateOperation,
-    HcsGrantVmAccess, HcsModifyComputeSystem, HcsStartComputeSystem, HcsTerminateComputeSystem,
-    HcsWaitForOperationResult, HCS_OPERATION, HCS_SYSTEM,
+    HcsGrantVmAccess, HcsModifyComputeSystem, HcsRevokeVmAccess, HcsStartComputeSystem,
+    HcsTerminateComputeSystem, HcsWaitForOperationResult, HCS_OPERATION, HCS_SYSTEM,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -89,7 +95,8 @@ pub struct HcsGuestConfig {
     /// An uncompressed Linux kernel with the Hyper-V drivers built in. WSL
     /// installs one: see [`wsl_kernel`].
     pub kernel: PathBuf,
-    pub initrd: PathBuf,
+    /// `None` boots from a disk: `cmdline` says which (`root=/dev/sda ...`).
+    pub initrd: Option<PathBuf>,
     /// Added to the kernel's command line.
     pub cmdline: String,
     pub cpus: u32,
@@ -105,6 +112,68 @@ pub struct HcsGuestConfig {
 pub fn wsl_kernel() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"WSL\tools\kernel");
     path.is_file().then_some(path)
+}
+
+/// The disk image of the small Linux system WSL installs, if it is here. It is
+/// one ext4 filesystem, and holds the `mkfs.ext4` Windows has none of.
+#[must_use]
+pub fn wsl_system_disk() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"WSL\system.vhd");
+    path.is_file().then_some(path)
+}
+
+/// Make a new, empty `.vhdx` that reads as `bytes` long and takes up only
+/// what is written to it.
+///
+/// # Errors
+///
+/// `path` exists already, or could not be made.
+pub fn create_vhdx(path: &Path, bytes: u64) -> Result<()> {
+    let kind = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let parameters = CREATE_VIRTUAL_DISK_PARAMETERS {
+        Version: CREATE_VIRTUAL_DISK_VERSION_2,
+        Anonymous: CREATE_VIRTUAL_DISK_PARAMETERS_0 {
+            Version2: CREATE_VIRTUAL_DISK_PARAMETERS_0_1 {
+                MaximumSize: bytes,
+                // ext4 scatters small writes: large blocks would allocate far
+                // more than is stored.
+                BlockSizeInBytes: 1 << 20,
+                SectorSizeInBytes: 512,
+                PhysicalSectorSizeInBytes: 4096,
+                ..Default::default()
+            },
+        },
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: NUL-terminated path, parameters of the version they say, default
+    // security, no OVERLAPPED, and a place for the handle.
+    let code = unsafe {
+        CreateVirtualDisk(
+            &kind,
+            wide(path).as_ptr(),
+            VIRTUAL_DISK_ACCESS_NONE,
+            std::ptr::null_mut(),
+            CREATE_VIRTUAL_DISK_FLAG_NONE,
+            0,
+            &parameters,
+            std::ptr::null(),
+            &mut handle,
+        )
+    };
+    if code != 0 {
+        return Err(AgentError::Script(format!(
+            "making the disk {}: {}",
+            path.display(),
+            std::io::Error::from_raw_os_error(code as i32)
+        )));
+    }
+    // SAFETY: a new handle nothing else owns; closing it lets the VM open the
+    // file.
+    drop(unsafe { OwnedHandle::from_raw_handle(handle) });
+    Ok(())
 }
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
@@ -170,17 +239,17 @@ fn document(config: &HcsGuestConfig, pipe: &str) -> Value {
             .collect();
         devices["Scsi"] = json!({ "disks": { "Attachments": attachments } });
     }
+    let mut boot = json!({ "KernelFilePath": config.kernel, "KernelCmdLine": cmdline });
+    if let Some(initrd) = &config.initrd {
+        boot["InitRdPath"] = json!(initrd);
+    }
     json!({
         "Owner": "IronHypervisor",
         "SchemaVersion": { "Major": 2, "Minor": 1 },
         "ShouldTerminateOnLastHandleClosed": true,
         "VirtualMachine": {
             "StopOnReset": true,
-            "Chipset": { "LinuxKernelDirect": {
-                "KernelFilePath": config.kernel,
-                "InitRdPath": config.initrd,
-                "KernelCmdLine": cmdline,
-            } },
+            "Chipset": { "LinuxKernelDirect": boot },
             "ComputeTopology": {
                 "Memory": { "SizeInMB": config.memory_mb, "AllowOvercommit": true },
                 "Processor": { "Count": config.cpus },
@@ -253,6 +322,8 @@ struct Console {
     stop: OwnedHandle,
     text: Mutex<VecDeque<u8>>,
     connected: AtomicBool,
+    /// The VM let go of its end: it is over.
+    ended: AtomicBool,
 }
 
 fn event() -> Result<OwnedHandle> {
@@ -312,6 +383,7 @@ impl Console {
             stop: event()?,
             text: Mutex::new(VecDeque::new()),
             connected: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         });
         let reader = Arc::clone(&console);
         std::thread::Builder::new()
@@ -320,6 +392,7 @@ impl Console {
                 if let Err(e) = reader.read_all() {
                     tracing::debug!("guest console ended: {e}");
                 }
+                reader.ended.store(true, Ordering::Release);
             })
             .map_err(|e| AgentError::Script(format!("the console reader: {e}")))?;
         Ok(console)
@@ -425,6 +498,8 @@ pub struct HcsGuest {
     console: Arc<Console>,
     id: GUID,
     name: String,
+    /// What the VM's own account was let open, to be taken back.
+    granted: Vec<PathBuf>,
 }
 
 impl HcsGuest {
@@ -464,6 +539,7 @@ impl HcsGuest {
             console,
             id,
             name,
+            granted: Vec::new(),
         };
         guest.create(config, &pipe)?;
         Ok(guest)
@@ -471,11 +547,20 @@ impl HcsGuest {
 
     fn create(&mut self, config: &HcsGuestConfig, pipe: &str) -> Result<()> {
         let id = wide(&self.name);
-        let files = config.disks.iter().map(|disk| &disk.path);
-        for file in std::iter::once(&config.initrd).chain(files) {
+        let disks = config.disks.iter().map(|d| (&d.path, d.read_only));
+        for (file, read_only) in config.initrd.iter().map(|i| (i, true)).chain(disks) {
             // SAFETY: two NUL-terminated strings.
             let code = unsafe { HcsGrantVmAccess(id.as_ptr(), wide(file).as_ptr()) };
-            check(&format!("letting the VM open {}", file.display()), code, "")?;
+            if code >= 0 {
+                self.granted.push(file.clone());
+            } else if !read_only {
+                check(&format!("letting the VM open {}", file.display()), code, "")?;
+            } else {
+                // A file of Windows' own, whose permissions are not ours to
+                // change, may be readable to every account already. If not,
+                // the VM does not start, and that says so.
+                tracing::debug!("not granting {}: 0x{code:08X}", file.display());
+            }
         }
 
         let text = wide(document(config, pipe).to_string());
@@ -546,6 +631,13 @@ impl HcsGuest {
         &self.name
     }
 
+    /// Whether the VM is still running. It stops by itself when its guest
+    /// turns itself off, restarts, or panics.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.system.is_some() && !self.console.ended.load(Ordering::Acquire)
+    }
+
     /// The end of what the guest printed on its serial console.
     #[must_use]
     pub fn console_text(&self) -> String {
@@ -582,6 +674,14 @@ impl Drop for HcsGuest {
     fn drop(&mut self) {
         drop(self.system.take());
         self.console.close();
+        let id = wide(&self.name);
+        for file in &self.granted {
+            // SAFETY: two NUL-terminated strings.
+            let code = unsafe { HcsRevokeVmAccess(id.as_ptr(), wide(file).as_ptr()) };
+            if code < 0 {
+                tracing::debug!("revoking {}: 0x{code:08X}", file.display());
+            }
+        }
     }
 }
 
@@ -600,7 +700,7 @@ mod tests {
     fn config() -> HcsGuestConfig {
         HcsGuestConfig {
             kernel: r"C:\k".into(),
-            initrd: r"C:\i".into(),
+            initrd: Some(r"C:\i".into()),
             cmdline: "quiet".into(),
             cpus: 2,
             memory_mb: 1024,
@@ -633,6 +733,30 @@ mod tests {
         assert_eq!(disks["0"]["Path"], r"E:\root.vhdx");
         assert_eq!(disks["0"]["ReadOnly"], false);
         assert_eq!(disks["1"]["ReadOnly"], true);
+    }
+
+    #[test]
+    fn a_vm_without_an_initrd_names_none() {
+        let mut config = config();
+        config.initrd = None;
+        let vm = &document(&config, "p")["VirtualMachine"];
+        assert!(vm["Chipset"]["LinuxKernelDirect"]
+            .get("InitRdPath")
+            .is_none());
+    }
+
+    #[test]
+    fn a_new_disk_is_small_and_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("ih2-vhdx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("root.vhdx");
+        create_vhdx(&path, 40 << 30).unwrap();
+        let head = std::fs::read(&path).unwrap();
+        assert!(head.starts_with(b"vhdxfile"));
+        assert!(head.len() < 64 << 20, "{} bytes", head.len());
+        assert!(create_vhdx(&path, 1 << 30).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), head);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

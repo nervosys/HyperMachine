@@ -45,6 +45,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Vhd",
     "Win32_System_HostComputeSystem",
     "Win32_System_Hypervisor",
     "Win32_System_IO",

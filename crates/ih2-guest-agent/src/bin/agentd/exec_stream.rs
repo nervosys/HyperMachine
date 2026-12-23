@@ -8,7 +8,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 use ih2_guest_agent::exec_stream::{Decoder, Frame, MAX_PAYLOAD};
@@ -35,6 +35,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// Mount the guest's cgroups where every Linux system has them. Refused where
+/// this agent is not the guest's own root, and without harm.
+fn mount_cgroups() {
+    // SAFETY: NUL-terminated strings, and no data.
+    let mounted = unsafe {
+        libc::mount(
+            c"cgroup2".as_ptr(),
+            c"/sys/fs/cgroup".as_ptr(),
+            c"cgroup2".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        )
+    };
+    if mounted != 0 {
+        eprintln!(
+            "ih2-guest-agentd: mounting {CGROUPS}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 /// A cgroup of the program's own, so that whatever it starts can be ended
 /// with it, a process that left its process group included.
 struct Group(PathBuf);
@@ -43,7 +64,18 @@ impl Group {
     /// `None` where the guest has no cgroups to give one.
     fn new() -> Option<(Self, File)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        if !Path::new(CGROUPS).join("cgroup.controllers").exists() {
+        static MOUNTED: Once = Once::new();
+        let controllers = Path::new(CGROUPS).join("cgroup.controllers");
+        // A guest whose init is this project's mounts none by itself.
+        MOUNTED.call_once(|| {
+            // Only in a VM: in a sandbox of namespaces they would be the
+            // host's, and the workload could lift its own limits there.
+            let vm = std::env::var_os(ih2_guest_agent::AGENT_UNIX_ENV).is_none_or(|p| p.is_empty());
+            if vm && !controllers.exists() {
+                mount_cgroups();
+            }
+        });
+        if !controllers.exists() {
             return None;
         }
         let name = format!(

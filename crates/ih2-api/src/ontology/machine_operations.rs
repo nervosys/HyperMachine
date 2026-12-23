@@ -57,6 +57,56 @@ fn machine_schema(node: bool) -> Value {
     json!({ "type": "object", "properties": properties })
 }
 
+/// The one machine command only a node serves: its control plane does not
+/// carry the upgrade.
+fn exec_stream_spec() -> Spec {
+    Spec::new(
+        "stream_exec_in_machine",
+        "Run A Program In A Machine With Its Streams",
+        "POST",
+        "/machines/{name}/exec/stream",
+    )
+    .about(
+        "Run one program in a running machine's guest, no shell involved, and carry its standard \
+         streams as raw bytes until it ends: what `ih exec` uses. An HTTP/1.1 POST with \
+         `Connection: Upgrade` and `Upgrade: ih2-exec/1`; the body says what to run. After the \
+         101 both ways carry frames, `kind u8 | length u32 big-endian | bytes`, at most 64 KiB \
+         each: the caller sends 0 (input; empty is end-of-file) and 5 (a signal number, i32); \
+         the guest sends 1 (output), 2 (errors), then one last frame, 3 (exit code, i32) or 4 \
+         (the signal that ended it). A connection that ends without that last frame says the \
+         machine went away, not that the program finished. Nothing is decoded, dropped or \
+         limited in time or size. Closing the connection kills the program and what it started, \
+         including what left its process group where the guest has cgroups. This is arbitrary \
+         code execution in the guest, as root unless `user` is given. Not idempotent.",
+    )
+    .with(machine_param())
+    .takes(
+        json!({
+            "type": "object",
+            "required": ["program"],
+            "additionalProperties": false,
+            "properties": {
+                "program": { "type": "string", "description": "a path, or a name looked up in the guest's PATH" },
+                "args": { "type": "array", "items": { "type": "string" } },
+                "cwd": { "type": ["string", "null"] },
+                "env": { "type": "object", "additionalProperties": { "type": "string" } },
+                "user": { "type": ["string", "null"], "description": "a guest user; root unless given" }
+            }
+        }),
+        true,
+    )
+    .answers(plain(101, "Switching protocols: the program has started."))
+    .answers(fail(400, "the request is not that upgrade, or its body does not parse"))
+    .answers(no_agent("programs"))
+    .answers(fail(
+        502,
+        "the program could not be started, for one because the guest has none of that name, or \
+         the guest could not be reached",
+    ))
+    .answers(fail(500, "this node could not carry the connection"))
+    .answers_all(access(true, true))
+}
+
 /// A run as `Run::describe` gives it, with or without its output.
 fn run_schema(with_output: bool) -> Value {
     let mut properties = json!({
@@ -585,7 +635,7 @@ impl IronHypervisorOntology {
                 json!({ "type": "integer", "minimum": 0 }),
             )
         };
-        vec![
+        let mut specs = vec![
             Spec::new(
                 "exec_in_machine",
                 "Run A Command In A Machine",
@@ -884,7 +934,11 @@ impl IronHypervisorOntology {
             .answers(fail(409, "the run has ended, or the machine is not running or has no agent answering"))
             .answers(fail(502, "the guest could not deliver it"))
             .answers_all(access(node, true)),
-        ]
+        ];
+        if node {
+            specs.push(exec_stream_spec());
+        }
+        specs
     }
 
     fn machine_agent_specs(node: bool) -> Vec<Spec> {

@@ -20,6 +20,9 @@ requires `--backend vm`). Each machine lives in a directory under
 `<temp>/ih2-sandboxd-machines`. The directory holds `machine.json` (what the
 machine is and whether it should be running) and `root.img`.
 
+A Windows node serves them too, with fewer features: see
+[On Windows](#on-windows).
+
 ## Using one
 
 ```sh
@@ -714,6 +717,58 @@ key that is not a name and an action that is not one are refused with 400.
 - noVNC to a WebSocket greeting.
 - Claude Code connecting to the MCP server, Codex listing it, and the
   server taking a picture as an unprivileged user.
+
+## Running a program as if it were local
+
+```sh
+ih exec web-01 -- cc -O2 -c main.c          # its output, errors and exit code
+tar c src | ih exec web-01 -- tar x -C /work  # bytes in, bytes out
+```
+
+`ih exec` starts one program with exactly the arguments given, with no shell,
+and carries its standard streams unchanged for as long as it runs. Calls are
+independent and may run at once.
+
+| Exit code | |
+|---|---|
+| the program's own | It ran and exited. |
+| 128 + N | Signal N ended it. |
+| 125, and a line on standard error starting `ih: exec failed:` | It never started, or the machine went away while it ran. |
+
+A program may itself exit with 125, so check for the line too. When `ih exec`
+ends for any reason, killed included, the program ends with it. So does
+everything the program started, where the guest has cgroups (a machine from a
+template does). `--cwd`, `--user` and `--env NAME=VALUE` go before the machine's
+name.
+
+It talks to a node (`--endpoint` or `IH2_SANDBOX_URL`). A control plane does not
+carry it yet. The route is `POST /machines/{name}/exec/stream`, which other
+clients may use; its frames are in the node's agent ontology.
+
+## On Windows
+
+On Windows, `ih2-sandboxd` runs machines on Windows' own hypervisor stack, the
+Host Compute Service. It does not use the WHPX backend that its sandboxes use.
+
+```powershell
+$env:IH2_KERNEL = "$env:ProgramFiles\WSL\tools\kernel"
+$env:IH2_INITRD = "C:\ih\base.cpio.gz"           # any template's initramfs
+ih2-sandboxd --no-template --guest-kit C:\ih\kit --machine-dir D:\ih\machines
+
+curl.exe -X POST localhost:3980/templates -d '{\"templateID\":\"debian\",\"image\":\"debian:trixie\"}' -H "content-type: application/json"
+```
+
+- **Permission.** The node must run as an administrator, or as a member of the
+  *Hyper-V Administrators* group (which takes effect at the next sign-in).
+  Clients need neither.
+- **Kernel and disk tools** come from an installed WSL (`WSL\tools\kernel` and
+  `WSL\system.vhd` in Program Files). No WSL distribution is needed or used.
+- **The root disk** is `root.vhdx`, which grows as it is written. A first,
+  short-lived VM formats it and copies the template in.
+- **A guest that turns itself off** stays off. One that restarts or panics is
+  started again by its restart policy.
+- **Refused for now:** `network`, `image`, snapshots and growing a disk. A
+  machine there has no network device.
 
 ## How it boots
 

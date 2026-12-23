@@ -89,6 +89,7 @@ fn resized(machine: &Stored, change: &Resize, wasm: bool) -> Result<Stored, Stri
 ///
 /// The image is the guest's: the tool is confined (see `e2fs_jail`) to that
 /// one file, and may write no file larger than `max_file`.
+#[cfg(target_os = "linux")]
 fn e2fs(tool: &str, args: &[&str], image: &FsPath, max_file: u64) -> Result<(i32, String), String> {
     let mut all: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     all.push(image.into());
@@ -105,6 +106,7 @@ fn e2fs(tool: &str, args: &[&str], image: &FsPath, max_file: u64) -> Result<(i32
 }
 
 /// How long a filesystem check or grow may take.
+#[cfg(target_os = "linux")]
 const E2FS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Grow the disk at `image` to `gib`, and with `filesystem` the ext4
@@ -115,6 +117,7 @@ const E2FS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 /// want replaying. Then the file is lengthened, then the filesystem is grown
 /// into it. Stopping after any step leaves a disk that boots as it did: a
 /// file longer than its filesystem is only unused space.
+#[cfg(target_os = "linux")]
 fn grow(image: &FsPath, gib: u64, filesystem: bool) -> Result<(), String> {
     if filesystem {
         // 0 is clean and 1 is errors put right; anything more was not.
@@ -139,6 +142,11 @@ fn grow(image: &FsPath, gib: u64, filesystem: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn grow(_image: &FsPath, _gib: u64, _filesystem: bool) -> Result<(), String> {
+    Err("growing a machine's disk is not available on a Windows node yet".into())
 }
 
 /// `PATCH /machines/{name}`.
@@ -166,7 +174,7 @@ pub(crate) async fn patch(
         );
     }
     if next.disk_gib > machine.disk_gib {
-        let image = dir_of(&state, &machine.id).join("root.img");
+        let image = dir_of(&state, &machine.id).join(super::ROOT_DISK);
         let (gib, filesystem) = (next.disk_gib, machine.image.is_none());
         match tokio::task::spawn_blocking(move || grow(&image, gib, filesystem)).await {
             Ok(Ok(())) => {}
@@ -255,6 +263,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_disk_with_no_filesystem_of_the_node_s_is_only_lengthened() {
         let dir = tempfile::tempdir().unwrap();
@@ -273,6 +282,7 @@ mod tests {
     }
 
     /// The check and the grow of a real ext4 image run confined, and work.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_real_filesystem_is_checked_and_grown_under_confinement() {
         let dir = tempfile::tempdir().unwrap();

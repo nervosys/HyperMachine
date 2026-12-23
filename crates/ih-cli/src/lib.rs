@@ -11,6 +11,7 @@ pub mod build_context;
 pub mod compose;
 /// The Dockerfile parser, shared with the control plane's Daytona API.
 pub use ih2_dockerfile as dockerfile;
+pub mod exec_cmd;
 pub mod jobs_cmd;
 pub mod jobs_profile;
 pub mod jobs_vm_dispatch;

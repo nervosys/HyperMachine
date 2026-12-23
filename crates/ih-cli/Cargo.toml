@@ -40,6 +40,7 @@ ih2-dockerfile = { path = "../ih2-dockerfile", version = "1.2.0" }
 # ih2-api = { path = "../ih2-api" }  # Requires protoc - enable when needed
 
 tokio = { workspace = true }
+ih2-guest-agent = { path = "../ih2-guest-agent", version = "1.2.0" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 colored = { workspace = true }

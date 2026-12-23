@@ -1502,6 +1502,43 @@ impl Api {
         self.upgrade(&path, "ih2-reverse/1").await
     }
 
+    /// Start a program in `machine`; its streams, as `ih2-exec/1` frames.
+    pub(crate) async fn exec_stream(
+        &self,
+        machine: &str,
+        what: &Value,
+    ) -> Result<reqwest::Upgraded> {
+        const PROTOCOL: &str = "ih2-exec/1";
+        let response = self
+            .tcp_client
+            .post(self.url(&["machines", machine, "exec", "stream"])?)
+            .version(reqwest::Version::HTTP_11)
+            .header("connection", "upgrade")
+            .header("upgrade", PROTOCOL)
+            .json(what)
+            .send()
+            .await
+            .context("could not reach the sandbox API")?;
+        let status = response.status();
+        if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            let body = response.text().await.unwrap_or_default();
+            let why = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_string))
+                .unwrap_or(body);
+            bail!("{status}: {}", why.trim());
+        }
+        if response
+            .headers()
+            .get("upgrade")
+            .and_then(|v| v.to_str().ok())
+            != Some(PROTOCOL)
+        {
+            bail!("the API answered with another protocol than {PROTOCOL}");
+        }
+        response.upgrade().await.context("the upgrade failed")
+    }
+
     async fn upgrade(&self, path: &[&str], protocol: &str) -> Result<reqwest::Upgraded> {
         let response = self
             .tcp_client

@@ -104,13 +104,7 @@ pub(crate) async fn reverse_with(
             );
         }
     };
-    let pairing = async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
-        let (server, _) = listener.accept().await?;
-        Ok::<_, std::io::Error>((client, server))
-    };
-    let (client, server) = match pairing.await {
+    let (client, server) = match loopback_pair().await {
         Ok(pair) => pair,
         Err(error) => {
             stream.close();
@@ -153,6 +147,48 @@ pub(crate) async fn reverse_with(
         carry_opened(&relay_state, &sandbox, stream, rest, server).await;
     });
     ih2_api::tcp_tunnel::accept_reverse(request, client)
+}
+
+/// Two ends of one connection of this process's own.
+async fn loopback_pair() -> std::io::Result<(tokio::net::TcpStream, tokio::net::TcpStream)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let ours = client.local_addr()?;
+    loop {
+        // Any program on this host may connect to the port while it listens.
+        let (server, peer) = listener.accept().await?;
+        if peer == ours {
+            return Ok((client, server));
+        }
+    }
+}
+
+/// Carry a program's streams, `stream` with `early` already read from it,
+/// until either end is done. Returns the end to give the caller. Closed with
+/// the machine `id`'s other connections when it stops.
+pub(crate) async fn carry_exec(
+    state: Arc<AppState>,
+    id: String,
+    stream: VsockStream,
+    early: Vec<u8>,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let (client, server) = match loopback_pair().await {
+        Ok(pair) => pair,
+        Err(e) => {
+            stream.close();
+            return Err(e);
+        }
+    };
+    let _ = client.set_nodelay(true);
+    state
+        .forwards
+        .open
+        .lock()
+        .entry(id.clone())
+        .or_default()
+        .push(stream.clone());
+    tokio::spawn(async move { carry_opened(&state, &id, stream, early, server).await });
+    Ok(client)
 }
 
 /// One of a sandbox's waiting reverse connections, counted while it waits.

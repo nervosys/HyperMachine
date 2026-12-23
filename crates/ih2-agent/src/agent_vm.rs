@@ -499,7 +499,7 @@ impl AgentVM {
             GuestBackend::Vm(vm) => vm.state(),
             #[cfg(windows)]
             GuestBackend::Hcs(hcs) => {
-                if hcs.guest.lock().is_some() {
+                if hcs.guest.lock().as_ref().is_some_and(|g| g.running()) {
                     VMState::Running
                 } else {
                     VMState::Stopped
@@ -1014,8 +1014,17 @@ impl AgentVM {
     pub fn powered_off(&self) -> bool {
         match &self.backend {
             GuestBackend::Vm(vm) => vm.powered_off(),
+            // Windows does not say which it was. The guest's kernel does, on
+            // its console at every log level, and speaks only for itself.
             #[cfg(windows)]
-            GuestBackend::Hcs(_) => false,
+            GuestBackend::Hcs(hcs) => hcs.guest.lock().as_ref().is_some_and(|g| {
+                !g.running()
+                    && g.console_text()
+                        .lines()
+                        .rev()
+                        .take(5)
+                        .any(|line| line.contains("reboot: Power down"))
+            }),
             #[cfg(target_os = "linux")]
             GuestBackend::Process(proc) => proc.guest.lock().as_ref().is_some_and(|g| match g {
                 HostedGuest::Wasm(wasm) => wasm.powered_off(),

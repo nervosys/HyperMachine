@@ -84,7 +84,7 @@ async fn a_windows_run_vm_carries_programs_streams_byte_for_byte() {
     let initrd = std::env::var_os("IH2_HCS_INITRD").expect("IH2_HCS_INITRD names an initrd");
     let config = HcsGuestConfig {
         kernel: wsl_kernel().expect("WSL's kernel is installed"),
-        initrd: initrd.into(),
+        initrd: Some(initrd.into()),
         cmdline: "loglevel=4 rdinit=/init".into(),
         cpus: 2,
         memory_mb: 2048,

@@ -160,9 +160,9 @@ mod idle;
 mod initramfs;
 mod lit_repos;
 mod local_network;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod machines;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "machines_unsupported.rs"]
 mod machines;
 mod networks;
@@ -171,7 +171,7 @@ mod private_source;
 mod process_backend;
 mod processes;
 mod reboot;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod seed;
 mod shields;
 mod sized;
@@ -9159,6 +9159,10 @@ async fn main() -> std::process::ExitCode {
                 .patch(machines::resize::patch),
         )
         .route("/machines/{name}/exec", post(machines::exec))
+        .route(
+            "/machines/{name}/exec/stream",
+            post(machines::exec_stream::open),
+        )
         .route("/machines/{name}/processes", get(machines::processes))
         .route(
             "/machines/{name}/runs",

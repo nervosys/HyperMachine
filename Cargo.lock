@@ -3142,6 +3142,7 @@ dependencies = [
  "ih2-agent",
  "ih2-core",
  "ih2-dockerfile",
+ "ih2-guest-agent",
  "ih2-jobs",
  "ih2-net",
  "ih2-sandbox",
