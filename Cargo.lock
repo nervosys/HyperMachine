@@ -312,7 +312,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "windows-sys 0.59.0",
  "x11rb",
@@ -1481,7 +1481,7 @@ dependencies = [
  "bitflags 2.13.2",
  "crossterm_winapi",
  "mio",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rustix 0.38.44",
  "signal-hook",
  "signal-hook-mio",
@@ -1774,7 +1774,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "pollster 1.0.1",
  "profiling",
@@ -1983,7 +1983,7 @@ dependencies = [
  "harfrust",
  "log",
  "nohash-hasher",
- "parking_lot",
+ "parking_lot 0.12.5",
  "profiling",
  "self_cell",
  "serde",
@@ -3243,7 +3243,7 @@ dependencies = [
  "ih2-guest-agent",
  "ih2-sandbox",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "proptest",
  "rand 0.10.5",
  "rhai",
@@ -3286,7 +3286,7 @@ dependencies = [
  "ih2-runtime",
  "ih2-sandbox",
  "ih2-tls",
- "parking_lot",
+ "parking_lot 0.13.0",
  "pbjson",
  "pbjson-build",
  "pbjson-types",
@@ -3348,7 +3348,7 @@ dependencies = [
  "ih2-core",
  "ih2-dockerfile",
  "ih2-tls",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "redis",
  "reqwest",
@@ -3410,7 +3410,7 @@ dependencies = [
  "memmap2",
  "ml-dsa",
  "ml-kem",
- "parking_lot",
+ "parking_lot 0.13.0",
  "proptest",
  "rand 0.10.5",
  "reqwest",
@@ -3523,7 +3523,7 @@ dependencies = [
  "ih2-tls",
  "libc",
  "memchr",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "rustls",
  "serde",
@@ -3557,7 +3557,7 @@ dependencies = [
  "clap",
  "form_urlencoded",
  "ih2-tls",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rand 0.10.5",
  "reqwest",
  "serde",
@@ -3581,7 +3581,7 @@ dependencies = [
  "ih2-core",
  "ih2-gpu",
  "ih2-sandbox",
- "parking_lot",
+ "parking_lot 0.13.0",
  "proptest",
  "serde",
  "serde_json",
@@ -3634,7 +3634,7 @@ dependencies = [
  "ih2-shield",
  "ih2-tls",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "reqwest",
  "ruzstd",
  "serde",
@@ -3684,7 +3684,7 @@ dependencies = [
  "ih2-agent-proto",
  "ih2-core",
  "ih2-infer",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rayon",
  "serde",
  "thiserror 2.0.21",
@@ -4132,6 +4132,15 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -4953,8 +4962,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -4966,6 +4985,18 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.2",
  "smallvec",
  "windows-link",
 ]
@@ -6649,7 +6680,7 @@ version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -6658,7 +6689,7 @@ version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b9eb1a2f4c41445a3a0ff9abc5221c5fcd28e1f13cd7c0397706f9ac938ddb0"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -7007,7 +7038,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -7876,7 +7907,7 @@ dependencies = [
  "js-sys",
  "log",
  "naga",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -7909,7 +7940,7 @@ dependencies = [
  "naga",
  "naga-types",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -7996,7 +8027,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "once_cell",
  "ordered-float",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",

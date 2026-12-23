@@ -119,7 +119,7 @@ ash = "0.38"
 
 # Memory management
 memmap2 = "0.9"
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Error handling
 anyhow = "1.0"
