@@ -10739,6 +10739,8 @@ mod wasm_cluster_private_network_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -11526,6 +11528,8 @@ mod wasm_egress_secrets_tests {
         let store: Arc<dyn ClusterStore> = Arc::new(MemoryStore::new());
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -12446,6 +12450,8 @@ mod wasm_identity_and_git_credentials_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),
@@ -12946,6 +12952,8 @@ mod wasm_control_plane_tests {
 
         let opts = Options {
             backend: Backend::Wasm,
+            shares: std::collections::BTreeMap::new(),
+            share_gpus: false,
             rootfs: None,
             process_dir: Some(proc_dir),
             process_binds: Vec::new(),

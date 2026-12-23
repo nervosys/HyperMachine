@@ -1,7 +1,7 @@
 //! A machine's root disk on Linux: a template's file tree, unpacked from its
 //! `newc` archive, on a fresh ext4 image made with `mkfs.ext4`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path as FsPath;
 
 /// One entry of a `newc` cpio archive.
@@ -528,6 +528,7 @@ mod tests {
 mod tree_tests {
     use super::*;
     use std::io::Write;
+    use std::path::PathBuf;
 
     /// One `newc` record.
     fn record(out: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
@@ -617,7 +618,7 @@ mod tree_tests {
                 ("a/x".into(), FILE, b"* * * * * root id\n".to_vec()),
             ]
         });
-        let err = build_root(&s.initrd, &s.image, 1).unwrap_err();
+        let err = build_root(None, None, &s.initrd, &s.image, 1).unwrap_err();
         assert!(err.contains("symbolic link"), "{err}");
         nothing_escaped(&s);
         assert!(
@@ -637,7 +638,7 @@ mod tree_tests {
                 ("d/a/sub/x".into(), FILE, b"x".to_vec()),
             ]
         });
-        let err = build_root(&s.initrd, &s.image, 1).unwrap_err();
+        let err = build_root(None, None, &s.initrd, &s.image, 1).unwrap_err();
         assert!(err.contains("symbolic link"), "{err}");
         nothing_escaped(&s);
     }
@@ -657,7 +658,7 @@ mod tree_tests {
         // outside the tree is touched.
         let entries = read_cpio(&std::fs::read(&s.initrd).unwrap()).unwrap();
         assert_eq!(entries.len(), 1);
-        let _ = build_root(&s.initrd, &s.image, 1);
+        let _ = build_root(None, None, &s.initrd, &s.image, 1);
         nothing_escaped(&s);
     }
 
