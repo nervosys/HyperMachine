@@ -802,6 +802,26 @@ or `--gpu`). It gets **every** GPU, as WSL does, with the driver's libraries in
 `/usr/lib/wsl/lib`. The guest then talks to the host's graphics driver, a much
 larger surface than a VM otherwise has. Do not run code you do not trust in one.
 
+To use one GPU, set `CUDA_VISIBLE_DEVICES` in the guest. That is a choice the
+program makes, not a limit: nothing stops the guest from using the others.
+
+**Asking for more GPU memory than the card has does not fail.** Windows puts the
+rest in the PC's own memory, and it is far slower. On a 24 GiB card a machine held
+27 GiB with its data intact, at about 8 GB/s in the last of it against about
+800 GB/s in the first. Give a program its own limit rather than waiting for an
+out-of-memory error.
+
+PyTorch 2.15.0 and SGLang 1.0.1, installed from PyPI on `debian:trixie` with
+Python 3.12, ran on one RTX 3090 Ti (2026-12-24, one PC, one 0.5B model; using two
+GPUs together was not tried). SGLang compiles GPU code as it starts, and needs
+more than its own packages bring:
+
+- `gcc`, `g++` and `libc6-dev`, which `torch.compile` needs too;
+- `cuda-toolkit[curand]`, in the version PyTorch pins;
+- `CUDA_HOME` set to `site-packages/nvidia/cu13`, and its `bin` on `PATH`;
+- `LIBRARY_PATH` with that folder's `lib` and `/usr/lib/wsl/lib`, and a
+  `libcudart.so` link beside `libcudart.so.13`.
+
 ## How it boots
 
 At creation, the template's initramfs is unpacked into a fresh sparse ext4 image
