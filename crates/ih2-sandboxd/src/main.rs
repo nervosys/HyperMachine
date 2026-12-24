@@ -9299,8 +9299,14 @@ async fn main() -> std::process::ExitCode {
         .route("/sandboxes/{sandboxID}/commands", get(history::list))
         .route("/sandboxes/{sandboxID}/commands/{n}", get(history::get))
         .route("/sandboxes/{sandboxID}/processes", get(sandbox_processes))
-        .route("/sandboxes/{sandboxID}/private-ports/{port}/tcp",get(forwards::private_tcp_tunnel))
-        .route("/sandboxes/{sandboxID}/private-ports/{port}/udp",get(forwards::private_udp_tunnel))
+        .route(
+            "/sandboxes/{sandboxID}/private-ports/{port}/tcp",
+            get(forwards::private_tcp_tunnel),
+        )
+        .route(
+            "/sandboxes/{sandboxID}/private-ports/{port}/udp",
+            get(forwards::private_udp_tunnel),
+        )
         .route(
             "/sandboxes/{sandboxID}/ports/{port}/reverse",
             get(forwards::reverse_tunnel),
@@ -9313,7 +9319,10 @@ async fn main() -> std::process::ExitCode {
             "/sandboxes/{sandboxID}/ports/{port}/udp",
             get(forwards::udp_tunnel),
         )
-        .route("/sandboxes/{sandboxID}/ports/{port}/udp6", get(forwards::udp_tunnel_ipv6))
+        .route(
+            "/sandboxes/{sandboxID}/ports/{port}/udp6",
+            get(forwards::udp_tunnel_ipv6),
+        )
         .route("/sandboxes/metrics", get(telemetry::latest))
         .route("/sandboxes/{sandboxID}/metrics", get(telemetry::metrics))
         .route("/sandboxes/{sandboxID}/logs", get(telemetry::logs_v1))

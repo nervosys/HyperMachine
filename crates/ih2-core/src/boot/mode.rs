@@ -457,18 +457,18 @@ impl GdtBuilder {
 /// Create a standard boot GDT for 32-bit protected mode
 pub fn create_boot_gdt_32() -> Vec<u8> {
     GdtBuilder::new()
-        .code_32(0)  // Selector 0x08
-        .data_32(0)  // Selector 0x10
+        .code_32(0) // Selector 0x08
+        .data_32(0) // Selector 0x10
         .build()
 }
 
 /// Create a standard boot GDT for 64-bit long mode
 pub fn create_boot_gdt_64() -> Vec<u8> {
     GdtBuilder::new()
-        .code_32(0)  // Selector 0x08 - 32-bit code (for transition)
-        .data_32(0)  // Selector 0x10 - 32-bit data
-        .code_64(0)  // Selector 0x18 - 64-bit code
-        .data_64(0)  // Selector 0x20 - 64-bit data
+        .code_32(0) // Selector 0x08 - 32-bit code (for transition)
+        .data_32(0) // Selector 0x10 - 32-bit data
+        .code_64(0) // Selector 0x18 - 64-bit code
+        .data_64(0) // Selector 0x20 - 64-bit data
         .build()
 }
 

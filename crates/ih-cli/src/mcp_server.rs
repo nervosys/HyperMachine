@@ -353,7 +353,10 @@ pub fn build_router(state: Arc<McpServerState>) -> Router {
         .route("/agentic/schema", get(agentic_schema))
         .route("/agentic/schema/compact", get(agentic_schema_compact))
         .route("/agentic/capabilities", get(agentic_capabilities))
-        .route("/agentic/providers/{provider}", get(agentic_provider_config))
+        .route(
+            "/agentic/providers/{provider}",
+            get(agentic_provider_config),
+        )
         .route("/agentic/tools/openai", get(agentic_openai_tools))
         .route("/agentic/tools/anthropic", get(agentic_anthropic_tools))
         .route("/agentic/tools/gemini", get(agentic_gemini_tools))

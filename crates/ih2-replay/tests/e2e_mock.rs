@@ -64,22 +64,13 @@ async fn spawn_mock_server(state: Arc<MockState>) -> SocketAddr {
         .route("/api/v2/sandboxes/{id}", delete(mock_delete))
         .route("/api/v2/sandboxes/{id}/stop", post(mock_ok_json))
         .route("/api/v2/sandboxes/{id}/start", post(mock_ok_json))
-        .route(
-            "/api/v2/toolbox/{id}/processes",
-            post(mock_processes_v2),
-        )
-        .route(
-            "/api/v2/toolbox/{id}/processes/{pid}",
-            delete(mock_ok_json),
-        )
+        .route("/api/v2/toolbox/{id}/processes", post(mock_processes_v2))
+        .route("/api/v2/toolbox/{id}/processes/{pid}", delete(mock_ok_json))
         .route(
             "/api/v2/toolbox/{id}/processes/{pid}/wait",
             get(mock_wait_v2),
         )
-        .route(
-            "/api/v2/toolbox/{id}/files/upload",
-            post(mock_upload_v2),
-        )
+        .route("/api/v2/toolbox/{id}/files/upload", post(mock_upload_v2))
         .route("/api/v2/toolbox/{id}/files/download", get(mock_download))
         // E2B REST + command history
         .route("/v2/sandboxes", post(mock_create_e2b))
