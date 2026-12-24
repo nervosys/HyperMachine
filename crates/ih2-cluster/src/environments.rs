@@ -244,7 +244,8 @@ fn refused_repository(repo: &Repository, paths: &[&str]) -> Option<String> {
                 || b.starts_with('-')
                 || b.starts_with('/')
                 || b.ends_with('/')
-                || b.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+                || b.split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
         })
     {
         return Some("a branch is a plain name".to_string());

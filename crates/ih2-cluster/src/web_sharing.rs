@@ -149,6 +149,22 @@ impl WebSharingState {
     }
 }
 
+/// Outcome of an owner-authorized atomic sharing update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharingChange {
+    Applied,
+    RevisionConflict,
+    OwnerConflict,
+    SandboxMissing,
+    RecordChanged,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharingAccess<T> {
+    Granted(T),
+    OwnerConflict,
+    SandboxMissing,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,20 +258,4 @@ mod tests {
         let parsed: WebSharingState = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.grants()[0].subject(), "a");
     }
-}
-
-/// Outcome of an owner-authorized atomic sharing update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SharingChange {
-    Applied,
-    RevisionConflict,
-    OwnerConflict,
-    SandboxMissing,
-    RecordChanged,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SharingAccess<T> {
-    Granted(T),
-    OwnerConflict,
-    SandboxMissing,
 }

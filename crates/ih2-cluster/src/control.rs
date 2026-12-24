@@ -603,7 +603,10 @@ pub fn router(control: Arc<ControlPlane>) -> Router {
         .route("/auth/callback", get(crate::sso_login::callback))
         .route("/auth/session", get(crate::sso_login::session))
         .route("/auth/guest", get(crate::sso_guest::guest))
-        .route("/auth/logout", axum::routing::post(crate::sso_login::logout))
+        .route(
+            "/auth/logout",
+            axum::routing::post(crate::sso_login::logout),
+        )
         .route(
             "/auth/cli-token",
             axum::routing::post(crate::sso_login::cli_token),
