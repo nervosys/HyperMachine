@@ -240,18 +240,9 @@ pub struct FabricErrorResponse {
 pub fn create_gpu_fabric_router(state: Arc<GpuFabricAppState>) -> Router {
     Router::new()
         // Topology
-        .route(
-            "/api/v1/gpu-fabric/topology",
-            get(get_topology_overview),
-        )
-        .route(
-            "/api/v1/gpu-fabric/topology/devices",
-            post(add_gpu_device),
-        )
-        .route(
-            "/api/v1/gpu-fabric/topology/links",
-            post(add_topology_link),
-        )
+        .route("/api/v1/gpu-fabric/topology", get(get_topology_overview))
+        .route("/api/v1/gpu-fabric/topology/devices", post(add_gpu_device))
+        .route("/api/v1/gpu-fabric/topology/links", post(add_topology_link))
         .route(
             "/api/v1/gpu-fabric/topology/placement",
             post(find_placement),
@@ -259,10 +250,7 @@ pub fn create_gpu_fabric_router(state: Arc<GpuFabricAppState>) -> Router {
         // Fleet
         .route("/api/v1/gpu-fabric/fleet", get(get_fleet_overview))
         // Capacity
-        .route(
-            "/api/v1/gpu-fabric/capacity",
-            get(get_capacity_overview),
-        )
+        .route("/api/v1/gpu-fabric/capacity", get(get_capacity_overview))
         .route(
             "/api/v1/gpu-fabric/capacity/classes",
             post(register_vm_class),
