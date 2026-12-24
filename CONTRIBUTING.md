@@ -64,7 +64,7 @@ cargo check-ws
 ## Pull Request Process
 
 1. **Sign the CLA** — First-time contributors must sign our [Contributor License Agreement](CLA.md).
-   The CLA bot will prompt you automatically on your first pull request.
+   The `CLA signed` check on your pull request says what to do. You sign by a comment there.
 2. Update documentation for any API changes
 3. Add tests for new features
 4. Ensure all tests pass
