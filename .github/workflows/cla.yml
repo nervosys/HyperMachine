@@ -1,66 +1,67 @@
-# CLA Bot — Contributor License Agreement check
+# Contributor License Agreement check.
 #
-# Requires contributors to sign the CLA before their pull requests can be
-# merged. Uses the CLA Assistant Lite action backed by a signatures file
-# stored in the default branch.
+# Contributors sign CLA.md once, by a comment on their pull request, before it
+# is merged. tools/cla.py does the work and explains the details.
+#
+# This used to be the CLA Assistant action on `pull_request_target`. GitHub now
+# refuses that trigger on public repositories unless a policy allows it, so from
+# 2026-12-03 every run ended in `startup_failure` and nobody was asked to sign.
+# The action is archived besides. The two jobs below need no exception:
+#
+# - `check` runs on `pull_request` with a read-only token. It cannot comment, so
+#   what to do is in the check's own output.
+# - `sign` runs on a comment. It can write, so it takes its code from the default
+#   branch and never from the pull request, and treats the comment as data.
+#
+# A pull request can edit this file and so its own `check`, as with every check
+# on `pull_request`. It cannot reach `sign` or add a signature.
 
 name: CLA
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
   issue_comment:
     types: [created]
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: read
+permissions: {}
 
 jobs:
-  cla-check:
-    # Both comment bodies have to reach the action, not just `recheck`.
-    # While this listed `recheck` alone, the signing phrase was the one
-    # comment body the job refused to run for, so signing was impossible:
-    # the run appears in the Actions list as `issue_comment / skipped` and
-    # signatures/cla.json stays empty. The action's own README guards on
-    # both strings.
-    if: |
-      (github.event_name == 'pull_request_target') ||
-      (github.event_name == 'issue_comment' &&
-        (github.event.comment.body == 'recheck' ||
-         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+  check:
+    name: CLA signed
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - name: CLA Assistant
-        # The action publishes only vX.Y.Z tags; there is no v2, so this step
-        # failed to resolve on every PR and the CLA check has been inert.
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path-to-signatures: "signatures/cla.json"
-          path-to-document: "https://github.com/${{ github.repository }}/blob/master/CLA.md"
-          # NOT master. This action stores signatures by committing
-          # signatures/cla.json to this branch, and master requires a
-          # pull request, so the commit is refused by the ruleset:
-          #
-          #   Error occurred when creating the signed contributors file:
-          #   Repository rule violations found. Changes must be made
-          #   through a pull request. Make sure the branch where
-          #   signatures are stored is NOT protected.
-          #
-          # No amount of signing could have satisfied this check while it
-          # pointed at a protected branch. `cla-signatures` exists for
-          # this and is deliberately unprotected.
-          branch: "cla-signatures"
-          allowlist: "dependabot[bot],github-actions[bot],renovate[bot]"
-          custom-notsigned-prcomment: |
-            Thank you for your contribution! Before we can merge this PR, you
-            need to sign our [Contributor License Agreement](https://github.com/${{ github.repository }}/blob/master/CLA.md).
+          persist-credentials: false
+          sparse-checkout: tools
+      - run: python3 -I tools/cla.py check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
-            Please reply with the following comment to sign:
-
-            > I have read the CLA Document and I hereby sign the CLA
-
-          custom-pr-sign-comment: "I have read the CLA Document and I hereby sign the CLA"
+  sign:
+    name: Record a signature
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      (contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA') ||
+       contains(github.event.comment.body, 'recheck'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # signatures/cla.json on the branch cla-signatures
+      pull-requests: read
+      actions: write # run the failed check again
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: tools
+      - run: python3 -I tools/cla.py sign
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
