@@ -1059,8 +1059,23 @@ fn decide_cpus(asked: Option<u32>, from_image: bool, node: u32) -> Result<u32, S
 pub(crate) async fn create(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(mut req): Json<NewMachine>,
+    Json(req): Json<NewMachine>,
 ) -> Response {
+    to_the_end(make(state, headers, req)).await
+}
+
+/// Do `work` to its end even if the caller hangs up, which drops the handler
+/// where it stands. A machine half made would keep its name, be in no list,
+/// and be impossible to delete.
+async fn to_the_end(
+    work: impl std::future::Future<Output = Response> + Send + 'static,
+) -> Response {
+    tokio::spawn(work)
+        .await
+        .unwrap_or_else(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+async fn make(state: Arc<AppState>, headers: HeaderMap, mut req: NewMachine) -> Response {
     let wasm = crate::is_wasm(&state);
     if state.process.is_some() && !wasm {
         return api_error(
@@ -1702,6 +1717,27 @@ pub(crate) async fn console_input(
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => api_error(StatusCode::CONFLICT, "this machine has no serial console"),
         Err(e) => api_error(StatusCode::BAD_GATEWAY, format!("console input: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod hung_up_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn work_is_finished_though_its_caller_hung_up() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let call = to_the_end(async move {
+            let _ = wait.await;
+            let _ = done.send(());
+            StatusCode::CREATED.into_response()
+        });
+        // Begun, then dropped as a handler is when its connection closes.
+        let hung_up = tokio::time::timeout(Duration::from_millis(1), call).await;
+        assert!(hung_up.is_err());
+        go.send(()).unwrap();
+        finished.await.unwrap();
     }
 }
 
