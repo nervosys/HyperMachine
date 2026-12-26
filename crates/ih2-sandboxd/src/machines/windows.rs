@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use ih2_agent::hcs_guest::{self, HcsDisk, HcsGuest, HcsGuestConfig, HcsShare};
 use ih2_agent::{AgentVM, Capability, CapabilitySet, GuestExec};
+use ih2_core::VMState;
 
 use super::{
     api_error, dir_of, live, now_ms, AppState, Arc, Live, NewMachine, Response, Slot, StatusCode,
@@ -30,6 +31,17 @@ use super::{
 
 /// How long making a root disk's filesystem and copying a template may take.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How long the VM that works on a disk may take to answer. It boots in a few
+/// seconds, but on a host with no processor to spare it has been seen to take
+/// longer than [`BOOT_TIMEOUT`]. A machine's own boot is not given as long:
+/// other machines' starts wait behind it, and do not wait for a new disk.
+const TOOLS_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How long one attempt to reach a guest's agent may take, and how often to
+/// look whether its VM is still there.
+const ATTEMPT: Duration = Duration::from_secs(15);
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Said to every kernel: as little as a sandbox's says, and a panic ends the
 /// VM (which this daemon then restarts by the machine's policy).
@@ -84,15 +96,53 @@ async fn start(config: HcsGuestConfig) -> Result<Arc<AgentVM>, String> {
     )))
 }
 
-/// Wait for the guest's agent; stop the VM and say what it printed if it
-/// never answers.
-async fn answered(vm: &AgentVM) -> Result<(), String> {
-    let Err(e) = vm.ping_guest(BOOT_TIMEOUT).await else {
+/// Wait up to `limit` for the guest's agent; stop the VM and say what it
+/// printed if it never answers.
+async fn answered(vm: &AgentVM, limit: Duration) -> Result<(), String> {
+    let ping = |left| async move { vm.ping_guest(left).await.map_err(|e| e.to_string()) };
+    let Err(why) = wait_for(limit, ping, || vm.state() == VMState::Stopped).await else {
         return Ok(());
     };
-    let report = crate::guest_report(vm).await;
+    let console = crate::console_tail(vm).await;
     let _ = vm.stop().await;
-    Err(format!("the guest never answered: {e}; {report}"))
+    Err(format!("{why}; {console}"))
+}
+
+/// Try `ping`, which is given how long it may take, until it succeeds,
+/// `stopped` says there is nothing left to reach, or `limit` has passed.
+async fn wait_for<P: std::future::Future<Output = Result<String, String>>>(
+    limit: Duration,
+    ping: impl Fn(Duration) -> P,
+    stopped: impl Fn() -> bool,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let attempt = ping(left.min(ATTEMPT));
+        tokio::pin!(attempt);
+        let last = loop {
+            tokio::select! {
+                answer = &mut attempt => match answer {
+                    Ok(_) => return Ok(()),
+                    Err(e) => break e,
+                },
+                () = tokio::time::sleep(LOOK) => {}
+            }
+            if stopped() {
+                return Err("the guest stopped before its agent answered".into());
+            }
+        };
+        if stopped() {
+            return Err("the guest stopped before its agent answered".into());
+        }
+        if tokio::time::Instant::now() + LOOK >= deadline {
+            return Err(format!(
+                "the guest did not answer within {limit:?}. It was still running: this host \
+                 may be too busy to run it (last: {last})"
+            ));
+        }
+        tokio::time::sleep(LOOK).await;
+    }
 }
 
 /// Make `image`, a sparse disk of `size_gib`, from the template whose
@@ -156,7 +206,7 @@ fn beside_tools(
     };
     tokio::runtime::Handle::current().block_on(async {
         let vm = start(config).await?;
-        answered(&vm).await?;
+        answered(&vm, TOOLS_TIMEOUT).await?;
         let ran = vm
             .exec_in_guest("/bin/sh", &["-c".to_string(), script.to_string()], timeout)
             .await;
@@ -330,7 +380,7 @@ pub(super) async fn boot(
         gpu: machine.gpu,
     })
     .await?;
-    answered(&vm).await?;
+    answered(&vm, BOOT_TIMEOUT).await?;
     // Shielded as a sandbox is, before anything is run in it.
     crate::guest_shields::push_now(state, &machine.id, &vm).await;
     let network = match set_up(state, machine, &vm, &mounts, spec).await {
@@ -458,6 +508,39 @@ pub(crate) mod snapshot_files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_guest_is_waited_for_until_it_answers_stops_or_is_late() {
+        use std::cell::Cell;
+        let hour = Duration::from_secs(3600);
+
+        // Refused twice, as while it boots, then answered.
+        let tries = Cell::new(0);
+        let ping = |given| {
+            assert!(given <= ATTEMPT);
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move { (n == 3).then(String::new).ok_or("not yet".into()) }
+        };
+        assert_eq!(wait_for(hour, ping, || false).await, Ok(()));
+        assert_eq!(tries.get(), 3);
+
+        // Its VM is gone: said at once, not after the hour, whether the
+        // attempt fails or hangs.
+        let refused = |_| async { Err("refused".to_string()) };
+        let why = wait_for(hour, refused, || true).await.unwrap_err();
+        assert!(why.contains("stopped before"), "{why}");
+        let hangs = |_| std::future::pending();
+        let why = wait_for(hour, hangs, || true).await.unwrap_err();
+        assert!(why.contains("stopped before"), "{why}");
+
+        // Still running and still silent: late, with the last reason.
+        let why = wait_for(LOOK, refused, || false).await.unwrap_err();
+        assert!(
+            why.contains("too busy") && why.contains("last: refused"),
+            "{why}"
+        );
+    }
 
     #[test]
     fn a_filesystem_that_did_not_grow_is_never_said_to_have() {

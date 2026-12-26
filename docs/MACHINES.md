@@ -766,7 +766,11 @@ curl.exe -X POST localhost:3980/templates -d '{\"templateID\":\"debian\",\"image
 - **Kernel and disk tools** come from an installed WSL (`WSL\tools\kernel` and
   `WSL\system.vhd` in Program Files). No WSL distribution is needed or used.
 - **The root disk** is `root.vhdx`, which grows as it is written. A first,
-  short-lived VM formats it and copies the template in.
+  short-lived VM formats it and copies the template in. That takes seconds, but
+  on a host whose processors are all in use the VM may be slow to answer: it is
+  waited for up to 3 minutes, then creating the machine fails and says so. `ih`
+  itself gives up after 120 seconds unless given a longer `--request-timeout`;
+  the node finishes making the machine all the same.
 - **A guest that turns itself off** stays off. One that restarts or panics is
   started again by its restart policy.
 - **Network.** `network` works [as on Linux](#networking): the same egress
